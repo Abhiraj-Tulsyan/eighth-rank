@@ -110,7 +110,9 @@ export function startOnlineService(deps: OnlineServiceDeps = {}): () => void {
 
   // --- Saving: one at a time per board. Each change notes its game's newest state at once, by
   // its online game id, so a game's end is still saved when a rematch starts on the board while
-  // the save before it is still on its way (the board then holds the new game). ---
+  // the save before it is still on its way (the board then holds the new game). A state is kept
+  // until it is saved: one that failed is tried again with the board's next change, a rematch's
+  // too, and once more when the board is left. ---
   type Pending = { input: GameInput; name: string; json: string };
   const saves = new Map<
     GameId,
@@ -122,7 +124,10 @@ export function startOnlineService(deps: OnlineServiceDeps = {}): () => void {
     if (!board || !session) return;
     // The friend's name when their app sent one (a name that comes later saves the row again).
     const input = onlineGameInput(session, board.friendName);
-    if (!input) return;
+    if (!input) {
+      void flush(id);
+      return;
+    }
     const state = saves.get(id) ?? { saving: false, pending: new Map(), saved: new Map() };
     saves.set(id, state);
     // Its board's name is saved with it: a rename saves it again.
@@ -138,18 +143,22 @@ export function startOnlineService(deps: OnlineServiceDeps = {}): () => void {
     const state = saves.get(id);
     if (!state || state.saving) return;
     state.saving = true;
+    // Each state once a run: a game that cannot be saved does not hold up the other.
+    const tried = new Set<Pending>();
+    // Oldest game first; each game's newest state (a later change replaces it while it waits).
+    const waiting = () => [...state.pending].find(([, p]) => !tried.has(p));
     try {
-      // Oldest game first; each game's newest state (a later change replaces it while it waits).
-      for (let next = state.pending.entries().next(); !next.done; next = state.pending.entries().next()) {
-        const [onlineGameId, pending] = next.value;
-        state.pending.delete(onlineGameId);
-        // Noted again while the same state was being saved: nothing new.
-        if (state.saved.get(onlineGameId) === pending.json) continue;
+      for (let next = waiting(); next; next = waiting()) {
+        const [onlineGameId, pending] = next;
+        tried.add(pending);
         try {
-          await save(pending.input, onlineGameId, id, pending.name);
-          state.saved.set(onlineGameId, pending.json);
+          // Noted again while the same state was being saved: nothing new.
+          if (state.saved.get(onlineGameId) !== pending.json) {
+            await save(pending.input, onlineGameId, id, pending.name);
+            state.saved.set(onlineGameId, pending.json);
+          }
+          if (state.pending.get(onlineGameId) === pending) state.pending.delete(onlineGameId);
         } catch (err) {
-          // Tried again with the game's next change.
           console.warn("the online game could not be saved:", err);
         }
       }
@@ -225,11 +234,12 @@ export function startOnlineService(deps: OnlineServiceDeps = {}): () => void {
         note(id);
       if (board.session !== before?.session || board.connection !== before?.connection) arm(id);
     }
-    // Boards gone: nothing of theirs is kept.
+    // Boards gone: nothing of theirs is kept, once what waits to be saved is.
     for (const id of Object.keys(previous.boards)) {
       if (state.boards[id]) continue;
       disarm(id);
       flags.delete(id);
+      void flush(id);
       saves.delete(id);
     }
   });

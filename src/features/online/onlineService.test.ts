@@ -396,6 +396,68 @@ describe("saving", () => {
     expect(saved.map((g) => g.plyCount)).toEqual([2, 3]);
   });
 
+  describe("a game's end that could not be saved", () => {
+    /** What Games holds, by online game id (only the saves that worked). */
+    let rows: Map<string, GameInput>;
+    /** The game no save of which works. */
+    let failing: string | null;
+    const first = { status: "finished", result: "1-0", plyCount: 2 };
+
+    // 1. e4 e5, then Black resigns while nothing can be written.
+    beforeEach(async () => {
+      vi.spyOn(console, "warn").mockImplementation(() => undefined);
+      rows = new Map();
+      failing = null;
+      stops.push(
+        startOnlineService({
+          save: async (input, onlineGameId) => {
+            if (failing === onlineGameId) throw new Error("disk full");
+            rows.set(onlineGameId, input);
+            return "row";
+          },
+        }),
+      );
+      await createdGame();
+      await play(["e2e4", "e7e5"]);
+      failing = session().onlineGameId;
+      hooks.friendResigns();
+      await settle();
+      expect([...rows.values()]).toMatchObject([{ status: "in_progress", result: "*", plyCount: 2 }]);
+    });
+
+    const rematch = async () => {
+      hooks.friendOffersRematch();
+      await settle();
+      store().answerRematch(true);
+      await settle();
+      expect(session().game).toBe(2);
+    };
+
+    it("is saved when its board is left", async () => {
+      failing = null;
+      await store().leave();
+      await settle();
+      expect(useOnlineStore.getState().order).toEqual([]);
+      expect([...rows.values()]).toMatchObject([first]);
+    });
+
+    it("is saved with the first move of a rematch", async () => {
+      await rematch();
+      failing = null;
+      await play(["e2e4"]);
+      expect([...rows.values()]).toMatchObject([first]);
+    });
+
+    it("does not hold up the rematch's saves, and is saved with its next change", async () => {
+      await rematch();
+      await play(["d2d4", "d7d5"]);
+      expect([...rows.values()]).toMatchObject([{ status: "in_progress" }, { plyCount: 2 }]);
+      failing = null;
+      await play(["c2c4"]);
+      expect([...rows.values()]).toMatchObject([first, { status: "in_progress", plyCount: 3 }]);
+    });
+  });
+
   it("saves each game under the id Rust gave it, never a row's id; a rematch under its own", async () => {
     const saved: [string, GameInput][] = [];
     stops.push(
