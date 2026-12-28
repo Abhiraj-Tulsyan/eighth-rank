@@ -79,7 +79,7 @@ async fn android_update(
             .opener()
             .open_url(url, None::<&str>)
             .map_err(|_| "Could not open the update page.")?,
-        // Its errors are codes: network, space, cancelled or failed (UpdatesPlugin.kt).
+        // Its errors are codes: network, space, blocked, cancelled or failed (UpdatesPlugin.kt).
         Update::Apk(url) => updates
             .0
             .run_mobile_plugin_async(
@@ -88,7 +88,6 @@ async fn android_update(
             )
             .await
             .map_err(|error| {
-                log::warn!("the update did not work: {error}");
                 match error {
                     PluginInvokeError::InvokeRejected(answer) => answer.code,
                     _ => None,
@@ -104,6 +103,16 @@ async fn android_update_cancel(updates: tauri::State<'_, AndroidUpdates>) -> Res
     updates
         .0
         .run_mobile_plugin_async("cancel", ())
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// Shows Android's own question about the update again.
+#[tauri::command]
+async fn android_update_ask(updates: tauri::State<'_, AndroidUpdates>) -> Result<(), String> {
+    updates
+        .0
+        .run_mobile_plugin_async("ask", ())
         .await
         .map_err(|e| e.to_string())
 }
@@ -317,6 +326,7 @@ pub fn run() {
                     open_link,
                     android_update,
                     android_update_cancel,
+                    android_update_ask,
                     import_pgn,
                     export_pgn,
                     speak_move,

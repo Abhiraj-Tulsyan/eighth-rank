@@ -14,7 +14,7 @@ type Step =
   | { kind: "checking" }
   | { kind: "downloading"; percent: number }
   /** Android has the file: it may ask first, then it closes the app. */
-  | { kind: "installing" }
+  | { kind: "installing"; asks: boolean }
   | { kind: "failed"; reason: string; busy?: boolean; github?: boolean };
 
 export const usePhoneUpdate = create<{ step: Step | null }>()(() => ({ step: null }));
@@ -24,6 +24,7 @@ onTestReset(() => usePhoneUpdate.setState({ step: null }));
 const REASONS: Record<string, string> = {
   network: "The download stopped. Check your connection.",
   space: "There is not enough free space on this phone for the update.",
+  blocked: "This phone's protection or settings stopped the update.",
   failed: "Android did not install the update.",
 };
 
@@ -58,7 +59,10 @@ export async function updatePhone() {
     const query = androidUpdate((percent) => {
       if (over) return;
       over = percent < 100 && stopped();
-      if (!over) return show(percent === 100 ? { kind: "installing" } : { kind: "downloading", percent });
+      if (!over)
+        return show(
+          percent >= 100 ? { kind: "installing", asks: percent > 100 } : { kind: "downloading", percent },
+        );
       // Cancelled before the download began, or a friend joined a code that was waiting.
       if (mine === last) stopDownload();
       show(busyOr(null));
@@ -119,7 +123,7 @@ function Steps({ step }: { step: Step }) {
       <Stack>
         <Text size="sm" role="status">
           Downloading, {step.percent}%. It is about 200 MB, so{" "}
-          <span style={{ whiteSpace: "nowrap" }}>Wi-Fi</span> is best.
+          <span style={{ whiteSpace: "nowrap" }}>Wi-Fi</span> is best. Keep 8th Rank open.
         </Text>
         <Progress value={step.percent} aria-label="Downloaded" />
         <Button variant="default" onClick={cancel}>
@@ -134,6 +138,11 @@ function Steps({ step }: { step: Step }) {
           Android is installing it, and may ask you first. 8th Rank closes when it is done: open it again.
           Your games and settings stay.
         </Text>
+        {step.asks && (
+          <Button onClick={() => void invoke("android_update_ask").catch(() => {})}>
+            Show Android's question
+          </Button>
+        )}
         <Button variant="default" onClick={close}>
           Close
         </Button>

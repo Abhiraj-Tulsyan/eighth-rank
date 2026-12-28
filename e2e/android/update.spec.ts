@@ -76,6 +76,8 @@ for (const [width, height] of PHONES) {
       expect(await problems(page, '[role="dialog"]')).toEqual([]);
       await install("percent", 100);
       await expect(update).toContainText("Android is installing it, and may ask you first.");
+      await install("percent", 101);
+      await expect(update.getByRole("button", { name: "Show Android's question" })).toBeVisible();
       expect(await problems(page, '[role="dialog"]')).toEqual([]);
       await install("fail", "space");
       await expect(update).toContainText("There is not enough free space on this phone for the update.");

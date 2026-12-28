@@ -107,6 +107,10 @@ What Android asks, tried by hand on emulators with Android 10, 11, 14 and 16:
   itself; on Android 10 and 11 the user goes back to it. Android 11 closes 8th Rank when it asks,
   but its questions stay and the update goes on.
 - **After that**, Android 14 and 16 install without a question; Android 10 and 11 ask each time.
+- A question left for the home screen is gone when the user opens 8th Rank by its icon: Android closes
+  it without an answer. **Show Android's question** in the update window opens it again.
+- Google Play Protect, Android's check of the developer, or whoever looks after the phone can refuse
+  the update. The window then says so; the reason is in Android's log (`8th Rank`).
 - Android closes 8th Rank when the update is in. The user opens it again; games and settings stay.
 
 Google Play forbids an app to update itself any other way, so the Play bundle has neither the
@@ -119,7 +123,7 @@ back and compares it with that file.
 
 `Update from inside the app keeps the games` in `scripts/android-ui.mjs` tests all of this on the
 emulator with this computer in GitHub's place: an APK that is missing, cut short, broken,
-cancelled half-way, and whole. By hand, the local test build looks for releases at
+cancelled half-way, whole with Android's question left and answered No, and whole. By hand, the local test build looks for releases at
 `http://127.0.0.1:18428` (`adb reverse tcp:18428 tcp:18428`).
 
 Android excludes the Online reconnect files in `online-games/` from cloud

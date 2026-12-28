@@ -63,12 +63,12 @@ function point(box, square, black, scale, frame) {
     Math.round(frame.y + (box.y + ((rank + 0.5) * box.height) / 8) * scale),
   ];
 }
+const onTop = () => shell("dumpsys activity activities | grep ResumedActivity || true");
+// Looks now and then: a call to adb stops this program, and with it the download it serves.
+const installerOnTop = () => expect.poll(onTop, { timeout: 60000 }).toContain("packageinstaller");
 /** Presses a button of Android's installer, once it is on the screen. */
 async function tapInstaller(name) {
-  // Looks now and then: a call to adb stops this program, and with it the download it serves.
-  await expect
-    .poll(() => shell("dumpsys activity activities | grep ResumedActivity || true"), { timeout: 60000 })
-    .toContain("packageinstaller");
+  await installerOnTop();
   slow("uiautomator", "dump", "/sdcard/screen.xml");
   const nodes = [...shell("cat", "/sdcard/screen.xml").matchAll(/<node [^>]*>/g)].map(([node]) => node);
   const button = nodes.find((node) => name.test(node.match(/ text="([^"]*)"/)[1]));
@@ -1907,12 +1907,24 @@ await exercise("Update from inside the app keeps the games", async ({ p, click, 
     await dialog.getByRole("button", { name: "Cancel" }).click();
     await expect(p.getByRole("dialog")).toHaveCount(0);
 
+    // Android's question is left for the home screen and the app opened by its icon: Android closes
+    // the question without an answer. It can be shown again, and a No to it closes the window.
+    answer = "whole";
+    await click("Update");
+    await installerOnTop();
+    shell("input", "keyevent", "KEYCODE_HOME");
+    launch();
+    await expect.poll(onTop).toContain(pkg);
+    await shot(p, "95-update-question");
+    await dialog.getByRole("button", { name: "Show Android's question" }).click();
+    await tapInstaller(/^Cancel$/i);
+    await expect(p.getByRole("dialog")).toHaveCount(0);
+
     // Android asks once whether the app may install (tried by hand: docs/android.md); Android 11
     // closes the app when the answer changes. Then, from Android 12, it installs without a word;
     // before, it asks each time.
     shell("appops", "set", pkg, "REQUEST_INSTALL_PACKAGES", "allow");
     const allowed = await restart();
-    answer = "whole";
     const state = () => shell(`dumpsys package ${pkg} | grep -E "lastUpdateTime|installerPackageName"`);
     const before = state();
     const pid = shell("pidof", pkg);

@@ -21,6 +21,7 @@ function android(others: Record<string, () => unknown> = {}) {
   const installs: Install[] = [];
   mockIPC((command, args) => {
     if (command === "android_update_cancel") return void calls.push("cancel");
+    if (command === "android_update_ask") return void calls.push("ask");
     if (command !== "android_update") return others[command]?.();
     const { install, onProgress } = args as { install: boolean; onProgress: Channel<number> };
     calls.push(install ? "install" : "check");
@@ -52,7 +53,7 @@ describe("updating the GitHub copy", () => {
     expect(calls).toEqual(["check", "install"]);
     act(() => installs[0]?.percent(42));
     expect(within(dialog).getByRole("status")).toHaveTextContent(
-      "Downloading, 42%. It is about 200 MB, so Wi-Fi is best.",
+      "Downloading, 42%. It is about 200 MB, so Wi-Fi is best. Keep 8th Rank open.",
     );
     expect(within(dialog).getByRole("progressbar")).toHaveAttribute("aria-valuenow", "42");
     act(() => installs[0]?.percent(100));
@@ -61,9 +62,14 @@ describe("updating the GitHub copy", () => {
     );
     // Too late to cancel: Android has the file.
     expect(within(dialog).queryByRole("button", { name: "Cancel" })).toBeNull();
+    // Android does not ask each time. When it does, its question can be shown again.
+    expect(within(dialog).queryByRole("button", { name: "Show Android's question" })).toBeNull();
+    act(() => installs[0]?.percent(101));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Show Android's question" }));
+    expect(calls).toEqual(["check", "install", "ask"]);
     fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
     await closed();
-    expect(calls).toEqual(["check", "install"]);
+    expect(calls).toEqual(["check", "install", "ask"]);
   });
 
   it("Android's refusal stays, also when it comes before the end of the download is told", async () => {
@@ -144,6 +150,7 @@ describe("updating the GitHub copy", () => {
   it.each([
     ["network", "The download stopped. Check your connection."],
     ["space", "There is not enough free space on this phone for the update."],
+    ["blocked", "This phone's protection or settings stopped the update."],
     ["failed", "Android did not install the update."],
   ])("%s: says why, and Try again starts over", async (code, reason) => {
     const { installs } = android();

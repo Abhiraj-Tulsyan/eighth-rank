@@ -7,7 +7,7 @@ export type UpdateStatus = "current" | "available" | "preview";
 export const directReports =
   import.meta.env.VITE_ANDROID_RELEASE === "1" && import.meta.env.VITE_ANDROID_LOCAL !== "1";
 
-/** `progress`: the percentage downloaded, and 100 once Android has the file. */
+/** `progress`: the percentage downloaded, 100 once Android has the file, 101 once it has a question. */
 export const androidUpdate =
   (progress: (percent: number) => void = () => {}) =>
   (install: boolean) =>

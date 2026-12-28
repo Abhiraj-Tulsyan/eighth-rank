@@ -9,6 +9,7 @@ import android.content.IntentFilter
 import android.content.pm.PackageInstaller
 import android.content.pm.PackageInstaller.SessionParams
 import android.os.Build
+import android.util.Log
 import android.view.WindowManager
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
@@ -38,7 +39,9 @@ class NewVersion {
 class UpdatesPlugin(private val host: Activity) : Plugin(host) {
     private var running: Download? = null
     private var visible = true
+    /** Android's own question, until it is answered, and whether it still has to be shown. */
     private var question: Intent? = null
+    private var unasked = false
 
     @Command
     fun installer(invoke: Invoke) {
@@ -58,7 +61,7 @@ class UpdatesPlugin(private val host: Activity) : Plugin(host) {
     @Command
     fun install(invoke: Invoke) {
         // Google Play updates its own copies and allows no other way (app/build.gradle.kts).
-        if (!BuildConfig.SELF_UPDATE) return invoke.reject("not in this copy", "failed")
+        if (!BuildConfig.SELF_UPDATE) return refuse(invoke, "not in this copy", "failed")
         val version = invoke.parseArgs(NewVersion::class.java)
         running?.cancelled = true
         running = Download(version.url, version.onProgress, invoke).also { it.start() }
@@ -71,20 +74,32 @@ class UpdatesPlugin(private val host: Activity) : Plugin(host) {
         invoke.resolve()
     }
 
+    /** Again: Android closes its question without an answer when the app's icon is tapped. */
+    @Command
+    fun ask(invoke: Invoke) {
+        question?.let(host::startActivity)
+        invoke.resolve()
+    }
+
     override fun onPause(activity: AppCompatActivity) {
         visible = false
     }
 
     override fun onResume(activity: AppCompatActivity) {
         visible = true
-        ask()
+        show()
     }
 
-    /** Android's own question. An app in the background may not open a screen: it waits. */
-    private fun ask() {
-        if (!visible) return
+    /** An app in the background may not open a screen: the question waits. */
+    private fun show() {
+        if (!visible || !unasked) return
+        unasked = false
         question?.let(host::startActivity)
-        question = null
+    }
+
+    private fun refuse(invoke: Invoke, why: String, code: String) {
+        Log.w("8th Rank", "The update did not work ($code): $why")
+        invoke.reject(why, code)
     }
 
     /** Writes the APK straight into Android's installer: nothing of it stays in the app's files. */
@@ -124,7 +139,8 @@ class UpdatesPlugin(private val host: Activity) : Plugin(host) {
                     }
                     if (cancelled) throw IOException("cancelled")
                     failure = "failed"
-                    listen(id, invoke)
+                    progress.sendObject(100) // Before Android's question (101), which can come at once.
+                    listen(id, invoke, progress)
                     val answer = PendingIntent.getBroadcast(
                         host,
                         id,
@@ -133,10 +149,11 @@ class UpdatesPlugin(private val host: Activity) : Plugin(host) {
                     )
                     session.commit(answer.intentSender)
                 }
-                progress.sendObject(100)
             } catch (e: Exception) {
                 if (id >= 0) runCatching { installer.abandonSession(id) }
-                invoke.reject(e.toString(), if (cancelled) "cancelled" else failure)
+                // Someone who looks after this phone does not allow installing.
+                if (e is SecurityException) failure = "blocked"
+                refuse(invoke, e.toString(), if (cancelled) "cancelled" else failure)
             }
             host.runOnUiThread {
                 if (running === this) host.window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -162,24 +179,21 @@ class UpdatesPlugin(private val host: Activity) : Plugin(host) {
         }
     }
 
-    private fun listen(id: Int, invoke: Invoke) {
+    private fun listen(id: Int, invoke: Invoke, progress: Channel) {
         val answers = object : BroadcastReceiver() {
             override fun onReceive(context: Context, answer: Intent) {
                 val status = answer.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE)
                 if (status == PackageInstaller.STATUS_PENDING_USER_ACTION) {
                     question = IntentCompat.getParcelableExtra(answer, Intent.EXTRA_INTENT, Intent::class.java)
-                    return ask()
+                    unasked = true
+                    progress.sendObject(101) // The window can show it again.
+                    return show()
                 }
                 host.unregisterReceiver(this)
-                when (status) {
-                    PackageInstaller.STATUS_SUCCESS -> invoke.resolve()
-                    PackageInstaller.STATUS_FAILURE_ABORTED -> invoke.reject("not allowed", "cancelled")
-                    PackageInstaller.STATUS_FAILURE_STORAGE -> invoke.reject("no room", "space")
-                    else -> invoke.reject(
-                        answer.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE) ?: "status $status",
-                        "failed",
-                    )
-                }
+                question = null
+                if (status == PackageInstaller.STATUS_SUCCESS) return invoke.resolve()
+                val why = answer.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE) ?: "status $status"
+                refuse(invoke, why, updateRefusal(status, why, answer.hasExtra(UNVERIFIED)))
             }
         }
         ContextCompat.registerReceiver(
@@ -193,5 +207,20 @@ class UpdatesPlugin(private val host: Activity) : Plugin(host) {
     private companion object {
         const val ANSWER = "org.eighthrank.chess.UPDATE_ANSWER."
         const val TIMEOUT_MS = 20_000
+
+        /** PackageInstaller.EXTRA_DEVELOPER_VERIFICATION_FAILURE_REASON (Android 16 QPR2). */
+        const val UNVERIFIED = "android.content.pm.extra.DEVELOPER_VERIFICATION_FAILURE_REASON"
     }
+}
+
+/**
+ * The window's code for Android's refusal. "Aborted" is the user's own No only with this message:
+ * Google Play Protect and Android's check of the developer answer with it too.
+ */
+internal fun updateRefusal(status: Int, message: String, unverified: Boolean): String = when (status) {
+    PackageInstaller.STATUS_FAILURE_STORAGE -> "space"
+    PackageInstaller.STATUS_FAILURE_BLOCKED -> "blocked"
+    PackageInstaller.STATUS_FAILURE_ABORTED ->
+        if (message.startsWith("INSTALL_FAILED_ABORTED") && !unverified) "cancelled" else "blocked"
+    else -> "failed"
 }
