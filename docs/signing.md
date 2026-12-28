@@ -131,13 +131,14 @@ Tauri's updater signs update files with its own key pair
    APK's two `libstockfish.so` files. Their app and engine hashes must agree
    with each other. Separate builds may embed different build paths, so compare
    hashes within each build. Attach the signed APK, Stockfish's and Maia's source
-   archives ([maia.md](maia.md)) and their checksums, and keep the AAB private.
+   archives ([maia.md](maia.md)) and their checksums to the draft before it is published
+   (phones look for the APK as soon as the release is Latest), and keep the AAB private.
    The release workflow builds every desktop installer and update file into a
    **draft** release, then writes `latest.json`, `SHA256SUMS.txt` and the attestations. If a
    signature does not match the key in the app, or an update file is missing, that job fails
    and the draft must not be published (re-run it after fixing the cause).
-3. Check the draft: it has `latest.json`, a `.sig` next to each update file, and
-   `SHA256SUMS.txt`. Optionally run **Actions → Update test → Run workflow** on the tag's commit
+3. Check the draft: it has `latest.json`, a `.sig` next to each update file,
+   `SHA256SUMS.txt`, the APK and `Android-SHA256SUMS.txt`. Optionally run **Actions → Update test → Run workflow** on the tag's commit
    first.
 4. **Publish** it with **Set as the latest release** ticked and **Set as a pre-release**
    unticked (the workflow creates it as a full release). Installed copies of 0.3.0 and later
@@ -151,7 +152,7 @@ Tauri's updater signs update files with its own key pair
    minutes while GitHub starts serving it, checks it is for x.y.z with an update file of this
    release for every platform and that its `critical` and `required` flags match the version's
    CHANGELOG section, then downloads every file and checks its signature against the app's public key and
-   version. **If it fails, installed copies cannot update to this release**:
+   version, and that the phones' APK is the one listed in `Android-SHA256SUMS.txt`. **If it fails, installed copies cannot update to this release**:
    without `latest.json` they say nothing (it looks like being offline), and with a wrong one they
    are not offered x.y.z or refuse to install it. The message names the first problem. Fix it at
    once (a missing `latest.json`: re-run the release workflow's last job, which uploads it,

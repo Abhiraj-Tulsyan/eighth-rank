@@ -87,7 +87,8 @@ Design, data-safety and testing details live in `docs/` (start with
    `/releases/latest`, and every installed copy checks its `latest.json`.
 5. After publishing, the Published update check workflow must pass: it reads
    `latest.json` from `/releases/latest` as installed copies do and checks
-   every file against its signature. If it fails, installed copies cannot
+   every file against its signature, and the phones' APK against
+   `Android-SHA256SUMS.txt`. If it fails, installed copies cannot
    update: fix it at once.
 
 ## Processes

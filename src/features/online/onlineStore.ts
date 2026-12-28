@@ -1201,7 +1201,10 @@ export const useOnlineStore = create<OnlineStore>()((set, get) => {
         else if (get().dialogGame === null) adopt(id, 0, flow);
       } catch (err) {
         if (get().flow !== flow) return;
-        set({ create: { step: "failed", message: message(err) } });
+        const { kind, message: text } = errorOf(err);
+        set({ create: { step: "failed", message: text } });
+        // Too old since the window opened (a phone): the gate says so, with Update.
+        if (kind === "update") void get().checkGate();
       }
     },
 
@@ -1242,6 +1245,7 @@ export const useOnlineStore = create<OnlineStore>()((set, get) => {
         // A typing mistake Rust caught (the box catches them first, with the same rule).
         if (kind === "invalidInput") set({ join: { step: "form", error: codeHint({ kind: "typo" }) } });
         else set({ join: { step: "failed", code: reading.code, message: text } });
+        if (kind === "update") void get().checkGate();
       }
     },
 

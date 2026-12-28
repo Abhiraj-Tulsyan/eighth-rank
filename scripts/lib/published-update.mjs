@@ -254,7 +254,7 @@ export async function checkAndroid({ version, base, log = () => {} }) {
   if (createHash("sha256").update(bytes).digest("hex") !== sum.slice(0, 64)) {
     throw new Error(`${name} is not the file in Android-SHA256SUMS.txt`);
   }
-  log(`  ${name}: ${bytes.length} bytes, as in Android-SHA256SUMS.txt -> phones`);
+  log(`  ${name}: ${bytes.length} bytes, as in Android-SHA256SUMS.txt (Android checks who signed it) -> phones`);
 }
 
 /**

@@ -94,7 +94,8 @@ failed. Offline play stays available. Settings checks the same GitHub release.
 **Update** opens the Google Play page for a copy that came from Google Play. Every other copy
 downloads the release's APK (`8th.Rank_VERSION_android.apk`, about 200 MB) and hands it to
 Android's own installer (`UpdatesPlugin.kt`). The user decides when: nothing downloads by itself,
-and an online game, a call or a session must end first. **Cancel** stops the download. The APK is
+and an online game, a call or a session must end first; if a friend joins a waiting code during the
+download, the download stops. **Cancel** stops it too. The APK is
 written straight into the installer, so a stopped or refused one leaves nothing behind. Android
 refuses a file that is broken, older or signed with another key, and keeps the installed app and
 its data.

@@ -15,11 +15,12 @@ type Step =
   | { kind: "downloading"; percent: number }
   /** Android has the file: it may ask first, then it closes the app. */
   | { kind: "installing" }
-  | { kind: "failed"; reason: string; busy?: boolean };
+  | { kind: "failed"; reason: string; busy?: boolean; github?: boolean };
 
 export const usePhoneUpdate = create<{ step: Step | null }>()(() => ({ step: null }));
 onTestReset(() => usePhoneUpdate.setState({ step: null }));
 
+/** Android's part has begun with these, so this copy is not from Google Play (android.rs). */
 const REASONS: Record<string, string> = {
   network: "The download stopped. Check your connection.",
   space: "There is not enough free space on this phone for the update.",
@@ -36,34 +37,50 @@ export const updateBlocked = () =>
   !!voiceElsewhere(useCallStore.getState().calls, "");
 export const UPDATE_BLOCKED = "Finish your online game, call or session before updating.";
 
-let run = 0;
+/** The last update that was started. Its window may be closed. */
+let last = { closed: false };
+const stopDownload = () => void invoke("android_update_cancel").catch(() => {});
 /** Update, from Settings, Online and Sessions. Google Play copies get their page, others the APK from GitHub. */
 export async function updatePhone() {
-  const mine = ++run;
+  const mine = { closed: false };
+  last.closed = true;
+  last = mine;
   const show = (step: Step | null) => {
-    if (mine === run) usePhoneUpdate.setState({ step });
+    if (!mine.closed) usePhoneUpdate.setState({ step });
   };
+  const busyOr = (step: Step | null): Step | null =>
+    updateBlocked() ? { kind: "failed", reason: UPDATE_BLOCKED, busy: true } : step;
+  const stopped = () => mine.closed || updateBlocked();
   show({ kind: "checking" });
   // The answer can overtake the last of the progress: Android refuses a broken file at once.
-  let answered = false;
+  let over = false;
   try {
     const query = androidUpdate((percent) => {
-      if (!answered) show(percent === 100 ? { kind: "installing" } : { kind: "downloading", percent });
+      if (over) return;
+      over = percent < 100 && stopped();
+      if (!over) return show(percent === 100 ? { kind: "installing" } : { kind: "downloading", percent });
+      // Cancelled before the download began, or a friend joined a code that was waiting.
+      if (mine === last) stopDownload();
+      show(busyOr(null));
     });
-    const status = await requestUpdate(true, updateBlocked, query).finally(() => {
-      answered = true;
+    const status = await requestUpdate(true, stopped, query).finally(() => {
+      over = true;
     });
-    const blocked = status === "available" && updateBlocked();
-    show(blocked ? { kind: "failed", reason: UPDATE_BLOCKED, busy: true } : null);
+    show(status === "available" ? busyOr(null) : null);
   } catch (error) {
     // Rust's codes (android.rs), or its own sentence when it could not check.
     const code = String(error);
-    show(code === "cancelled" ? null : { kind: "failed", reason: REASONS[code] ?? code });
+    if (code === "cancelled") show(busyOr(null));
+    else show({ kind: "failed", reason: REASONS[code] ?? code, github: code in REASONS });
   }
 }
 function close() {
-  run++;
+  last.closed = true;
   usePhoneUpdate.setState({ step: null });
+}
+function cancel() {
+  close();
+  stopDownload();
 }
 
 export function PhoneUpdate() {
@@ -87,10 +104,15 @@ export function PhoneUpdate() {
 function Steps({ step }: { step: Step }) {
   if (step.kind === "checking")
     return (
-      <Group gap="xs">
-        <Loader size="xs" />
-        <Text size="sm">Looking for the newest version…</Text>
-      </Group>
+      <Stack>
+        <Group gap="xs">
+          <Loader size="xs" />
+          <Text size="sm">Looking for the newest version…</Text>
+        </Group>
+        <Button variant="default" onClick={cancel}>
+          Cancel
+        </Button>
+      </Stack>
     );
   if (step.kind === "downloading")
     return (
@@ -100,13 +122,7 @@ function Steps({ step }: { step: Step }) {
           <span style={{ whiteSpace: "nowrap" }}>Wi-Fi</span> is best.
         </Text>
         <Progress value={step.percent} aria-label="Downloaded" />
-        <Button
-          variant="default"
-          onClick={() => {
-            close();
-            void invoke("android_update_cancel").catch(() => {});
-          }}
-        >
+        <Button variant="default" onClick={cancel}>
           Cancel
         </Button>
       </Stack>
@@ -131,9 +147,11 @@ function Steps({ step }: { step: Step }) {
           <Button leftSection={<IconRefresh size={16} />} onClick={() => void updatePhone()}>
             Try again
           </Button>
-          <ExternalLink url={RELEASES_URL}>
-            <IconBrandGithub size={16} /> Download it from GitHub instead
-          </ExternalLink>
+          {step.github && (
+            <ExternalLink url={RELEASES_URL}>
+              <IconBrandGithub size={16} /> Download it from GitHub instead
+            </ExternalLink>
+          )}
         </>
       )}
       <Button variant="default" onClick={close}>

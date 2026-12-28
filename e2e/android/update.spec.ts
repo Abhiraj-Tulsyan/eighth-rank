@@ -26,6 +26,11 @@ async function androidUpdates(page: Page) {
           kind: "updateNeeded",
           update: { version: "0.3.1", currentVersion: "0.1.0" },
         });
+      if (command === "classroom_open")
+        return Promise.reject({
+          kind: "update",
+          message: "Going online needs the newest 8th Rank (0.3.1). You have 0.1.0.",
+        });
       if (command === "android_update_cancel") return Promise.resolve();
       if (command !== "android_update") return invoke(command, args, ...rest);
       const { install, onProgress } = args as {
@@ -69,8 +74,6 @@ for (const [width, height] of PHONES) {
       const bar = update.getByRole("progressbar");
       await expect(bar).toHaveAttribute("aria-valuenow", "42");
       expect(await problems(page, '[role="dialog"]')).toEqual([]);
-      if (process.env.UPDATE_SHOTS)
-        await page.screenshot({ path: `${process.env.UPDATE_SHOTS}/${width}x${height}.png` });
       await install("percent", 100);
       await expect(update).toContainText("Android is installing it, and may ask you first.");
       expect(await problems(page, '[role="dialog"]')).toEqual([]);
@@ -84,6 +87,25 @@ for (const [width, height] of PHONES) {
       await update.getByRole("button", { name: "Cancel" }).click();
       await expect(page.getByRole("dialog")).toHaveCount(0);
       await expect(page.getByText("White to move")).toBeVisible();
+    });
+
+    test("Sessions on an old copy: Update starts it there too", async ({ page }) => {
+      await open(page, [["player.name", '"Asha"']]);
+      await androidUpdates(page);
+      await page.getByRole("button", { name: "Sessions", exact: true }).click();
+      await page.getByTestId("session-code-input").fill("7KQ2-M9XA-3FD8");
+      await page.getByTestId("session-join").click();
+      await expect(page.getByTestId("session-error")).toContainText("needs the newest 8th Rank (0.3.1)");
+      const button = page.getByRole("button", { name: "Update", exact: true });
+      await expect(button).toBeInViewport({ ratio: 0.99 });
+      expect(await problems(page, '[data-testid="sessions-start"]')).toEqual([]);
+      await button.click();
+      const update = page.getByRole("dialog", { name: "Update 8th Rank" });
+      await expect(update).toContainText("Looking for the newest version…");
+      await expect(update).toHaveCSS("opacity", "1");
+      expect(await problems(page, '[role="dialog"]')).toEqual([]);
+      await update.getByRole("button", { name: "Cancel" }).click();
+      await expect(update).toHaveCount(0);
     });
   });
 }
