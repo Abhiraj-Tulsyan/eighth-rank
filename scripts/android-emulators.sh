@@ -110,6 +110,7 @@ boot "$ANDROID_TEST_SERIAL"
 if [[ "$mode" == smoke ]]; then
     ANDROID_CASE='centered Play' pnpm android:test
     ANDROID_CASE='native Stockfish' pnpm android:test
+    ANDROID_CASE='Update from inside' pnpm android:test
     exit 0
 fi
 node --test scripts/android-focus.test.mjs

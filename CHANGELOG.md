@@ -12,9 +12,15 @@ All notable changes are listed here. The format follows
   a game, and for Maia a rating from 600 to 2600. It makes the moves, and the mistakes, that
   players of that rating make, and it does not always answer the same way. It works offline, on
   computers and on Android. Stockfish still gives the eval bar, the hints and the move feedback.
+- On Android, the app from GitHub updates itself: Update downloads the new version and Android
+  installs it, with your games and settings kept. Android asks for your permission the first time.
+  This works from this version on, so install this one from GitHub once more yourself. The app
+  from Google Play still updates through Google Play.
 
 ### Fixed
 
+- On Android, when your version is too old for online games and sessions, the message has an
+  Update button. Before, it only had Retry, which could not help.
 - On Android, when Stockfish could not start or stopped during a game, a new game or a take-back
   starts it again. Before, the message went away and the computer never moved.
 - On Android, a hint is only for the position you asked it in: it goes when you move, open another

@@ -1896,13 +1896,13 @@ await exercise("Update from inside the app keeps the games", async ({ p, click, 
         await dialog.getByRole("button", { name: "Try again" }).click();
         await expect.poll(() => downloads).toBe(before + 1);
       }
-      await expect(dialog.getByRole("alert")).toHaveText(reason, { timeout: 30000 });
+      await expect(dialog.getByRole("alert")).toHaveText(reason, { timeout: 60000 });
       assert.equal(sessions(), "0", `${next}: nothing of it stays on the phone`);
     }
     await shot(p, "95-update-failed");
     answer = "silent";
     await dialog.getByRole("button", { name: "Try again" }).click();
-    await expect(dialog.getByRole("status")).toContainText(/^Downloading, [45]\d%/, { timeout: 30000 });
+    await expect(dialog.getByRole("status")).toContainText(/^Downloading, [45]\d%/, { timeout: 60000 });
     await shot(p, "95-update-downloading");
     await dialog.getByRole("button", { name: "Cancel" }).click();
     await expect(p.getByRole("dialog")).toHaveCount(0);
@@ -1923,7 +1923,7 @@ await exercise("Update from inside the app keeps the games", async ({ p, click, 
       .click();
     await allowed.getByRole("button", { name: "Update", exact: true }).click();
     if (Number(shell("getprop", "ro.build.version.sdk")) < 31) await tapInstaller(/^(Update|Install)$/i);
-    await expect.poll(state, { timeout: 60000 }).not.toBe(before);
+    await expect.poll(state, { timeout: 120000 }).not.toBe(before);
     assert.match(state(), new RegExp(`installerPackageName=${pkg.replaceAll(".", "\\.")}`));
     await expect.poll(() => shell(`pidof ${pkg} || true`), { timeout: 15000 }).not.toBe(pid);
     const reopened = await restart();

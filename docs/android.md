@@ -38,7 +38,8 @@ two `libstockfish.so` files from the APK. Record the
 Android source commit with the release. Keep private keys, passwords and the
 Play bundle out of public downloads. Attach the signed APK, corresponding
 Stockfish source archive, Maia's source archive (see [maia.md](maia.md)) and Android checksums to
-the GitHub draft. No check notices when one of them is missing.
+the GitHub draft. The Published update check needs the APK and its checksum; no check notices when
+a source archive is missing.
 
 Google Play shows no attachments. Its description must say where the source is: 8th Rank, Stockfish
 (GPL-3.0) and Maia (AGPL-3.0), with the link
@@ -85,9 +86,40 @@ The local build uses a loopback relay on port 18427 and skips the release
 check. Without the test feature, Android checks the installed version against
 the same GitHub `latest.json` as desktop before creating or joining an online
 game or joining a class. Older installed versions and failed checks block new
-connections. Offline play stays available. Settings checks the same GitHub release.
-**Update** opens Google Play for Play installations and the GitHub release
-page for direct APK installations. The user decides when to install it.
+connections: Online and Sessions then offer **Update**, or **Retry** when the check itself
+failed. Offline play stays available. Settings checks the same GitHub release.
+
+## Updating
+
+**Update** opens the Google Play page for a copy that came from Google Play. Every other copy
+downloads the release's APK (`8th.Rank_VERSION_android.apk`, about 200 MB) and hands it to
+Android's own installer (`UpdatesPlugin.kt`). The user decides when: nothing downloads by itself,
+and an online game, a call or a session must end first. **Cancel** stops the download. The APK is
+written straight into the installer, so a stopped or refused one leaves nothing behind. Android
+refuses a file that is broken, older or signed with another key, and keeps the installed app and
+its data.
+
+What Android asks, tried by hand on emulators with Android 10, 11, 14 and 16:
+
+- **The first time**, that the phone may not install apps from this source. **Settings**, then
+  **Allow from this source**. On Android 14 and 16 the question whether to update then comes by
+  itself; on Android 10 and 11 the user goes back to it. Android 11 closes 8th Rank when it asks,
+  but its questions stay and the update goes on.
+- **After that**, Android 14 and 16 install without a question; Android 10 and 11 ask each time.
+- Android closes 8th Rank when the update is in. The user opens it again; games and settings stay.
+
+Google Play forbids an app to update itself any other way, so the Play bundle has neither the
+permission nor the code: `selfUpdate` in `app/build.gradle.kts` is true only for an APK, and the
+package check (see GitHub Actions below) refuses a bundle that has them and an APK that does not.
+
+Installed copies look for the APK as soon as a release is Latest: attach it and
+`Android-SHA256SUMS.txt` to the draft before publishing. The Published update check reads the APK
+back and compares it with that file.
+
+`Update from inside the app keeps the games` in `scripts/android-ui.mjs` tests all of this on the
+emulator with this computer in GitHub's place: an APK that is missing, cut short, broken,
+cancelled half-way, and whole. By hand, the local test build looks for releases at
+`http://127.0.0.1:18428` (`adb reverse tcp:18428 tcp:18428`).
 
 Android excludes the Online reconnect files in `online-games/` from cloud
 backup and device transfers. A new phone cannot resume an active seat from
@@ -285,7 +317,7 @@ that emulator and choose the original navigation mode in Android Settings.
 ## GitHub Actions
 
 [Android](../.github/workflows/android.yml) runs on pull requests, main and
-manual dispatch. Android 14 and 15 check Play, restore and Stockfish. A single
+manual dispatch. Android 14 and 15 check Play, restore, Stockfish and the update. A single
 Android 16 emulator runs the complete offline UI suite. The weekly run also checks Android
 10 with an updated WebView from the Android 15 SDK image. Install both
 system images to run that check locally. Set `ANDROID_API` to 29, 34, 35
@@ -313,7 +345,7 @@ Each `libstockfish.so` must also be the universal build for its ABI.
 
 To reproduce Android 16 CI, run
 `bash scripts/android-emulators.sh single /path/to/local.apk`.
-Use `smoke` for Play, restore and Stockfish. Before release, build the
+Use `smoke` for Play, restore, Stockfish and the update. Before release, build the
 local voice service and run `bash scripts/android-emulators.sh full /path/to/local.apk`
 locally for two-device multiplayer, calls, chat and parental controls as well.
 To diagnose this on GitHub, select **Run workflow** and enable **Also run
