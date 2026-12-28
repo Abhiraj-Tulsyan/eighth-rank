@@ -10,9 +10,12 @@ export function usePhoneOpponent(enabled: boolean) {
   useEffect(() => {
     if (!enabled) return;
     let stop: (() => void) | undefined;
+    /** True while this hook's own "could not start" message is showing. */
+    let failed = false;
     function sync() {
       stop?.();
       stop = undefined;
+      failed = false;
       if (document.hidden) return;
       let active = true;
       let stopMoves: (() => void) | undefined;
@@ -34,7 +37,9 @@ export function usePhoneOpponent(enabled: boolean) {
         });
       };
       void start().catch(() => {
-        if (active) useGameStore.getState().setEngineError("Reopen Play to restart Stockfish.");
+        if (!active) return;
+        failed = true;
+        useGameStore.getState().setEngineError("Reopen Play to restart Stockfish.");
       });
       stop = () => {
         active = false;
@@ -43,8 +48,14 @@ export function usePhoneOpponent(enabled: boolean) {
       };
     }
     document.addEventListener("visibilitychange", sync);
+    // A new game or a take-back clears the message: then Stockfish is started again.
+    // If it still cannot start, the message comes back.
+    const unsubscribeGame = useGameStore.subscribe((state, previous) => {
+      if (failed && previous.engineError !== null && state.engineError === null) sync();
+    });
     sync();
     return () => {
+      unsubscribeGame();
       document.removeEventListener("visibilitychange", sync);
       stop?.();
     };
