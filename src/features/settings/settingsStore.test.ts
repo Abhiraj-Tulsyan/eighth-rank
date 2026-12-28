@@ -325,6 +325,29 @@ describe("settings store", () => {
     expect(useSettingsStore.getState().saveError).toBe("database error: disk full");
   });
 
+  it.each([
+    ["the older save first", [0, 1]],
+    ["the newer save first", [1, 0]],
+  ])("a save that fails leaves a newer value alone (answered: %s)", async (_order, order) => {
+    // The database is locked for a moment: the first save fails, the next one is kept.
+    const answers: (() => void)[] = [];
+    mockCommands({
+      settingsSet: ({ valueJson }) =>
+        new Promise<null>((resolve, reject) => {
+          answers.push(() =>
+            valueJson === "5" ? reject({ kind: "database", message: "database is locked" }) : resolve(null),
+          );
+        }),
+    });
+    const { update } = useSettingsStore.getState();
+    const saves = [update("newGameLevel", 5), update("newGameLevel", 6)];
+    for (const i of order) {
+      answers[i]?.();
+      await saves[i];
+    }
+    expect(useSettingsStore.getState().settings.newGameLevel).toBe(6);
+  });
+
   it("reports non-object errors too", async () => {
     mockCommands({
       settingsSet: () => {

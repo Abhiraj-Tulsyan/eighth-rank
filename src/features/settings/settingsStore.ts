@@ -368,8 +368,12 @@ export const useSettingsStore = create<SettingsStore>()((set, get) => ({
       return true;
     } catch (err) {
       const message = typeof err === "object" && err && "message" in err ? String(err.message) : String(err);
-      // Revert only this setting; others may have changed meanwhile.
-      set((s) => ({ settings: { ...s.settings, [name]: previous[name] }, saveError: message }));
+      // Revert only this setting; others may have changed meanwhile. A newer value of this one
+      // stays too: it has a save of its own.
+      set((s) => ({
+        settings: s.settings[name] === value ? { ...s.settings, [name]: previous[name] } : s.settings,
+        saveError: message,
+      }));
       return false;
     }
   },
