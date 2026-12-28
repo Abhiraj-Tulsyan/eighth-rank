@@ -199,10 +199,12 @@ both apps agree on:
   onlineGameId, board, name)` makes the row at the first save and updates it
   after; an online game never names its row by the row's id. A save with fewer
   moves than the row, or one that would make a finished game unfinished again,
-  leaves the row as it is (saves of one game can overlap after a restart). A
-  save that changes nothing of the game itself (the same moves, status and
-  ending: after a restart, or for the board's new name) keeps `updated_at`, so
-  a game's place in Games and the time it says it was played never move by it.
+  leaves the row as it is (saves of one game can overlap after a restart). Only
+  the game's end may have fewer moves: a resignation or an accepted draw that
+  the relay stamped before your last move takes that move back. A save that
+  changes nothing of the game itself (the same moves, status and ending: after
+  a restart, or for the board's new name) keeps `updated_at`, so a game's place
+  in Games and the time it says it was played never move by it.
 - **`online_board` and `name`**: the board the game was played on (Rust's id
   for it, 32 lowercase hex digits, the same for a game and its rematches) and
   the board's name (the code's first group unless renamed). Only this computer
