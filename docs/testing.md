@@ -814,7 +814,7 @@ In-app updates are tested at every layer:
   required release not marked critical, a missing platform, an entry pointing at another version's,
   repository's or platform's file, changed bytes, another key, a signature for another
   version; the phones' APK or `Android-SHA256SUMS.txt` missing, or the APK not the one listed there
-  (who signed it and its version are checked before it is attached, by `scripts/check-android.py`);
+  (the workflow then checks its version and who signed it);
   and the command's exit codes.
 - **End to end** (`scripts/update-test.mjs`, in CI on all three systems): builds an "old" and a
   "new" app (the repository's version and the next patch version) with the test-only cargo

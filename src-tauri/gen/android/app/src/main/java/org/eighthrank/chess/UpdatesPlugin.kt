@@ -102,6 +102,7 @@ class UpdatesPlugin(private val host: Activity) : Plugin(host) {
             var id = -1
             var failure = "network"
             try {
+                progress.sendObject(0) // Connecting can take a while. Cancel works from here on.
                 val connection = URL(url).openConnection() as HttpURLConnection
                 connection.connectTimeout = TIMEOUT_MS
                 connection.readTimeout = TIMEOUT_MS
