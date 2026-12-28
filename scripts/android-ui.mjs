@@ -63,18 +63,18 @@ function point(box, square, black, scale, frame) {
     Math.round(frame.y + (box.y + ((rank + 0.5) * box.height) / 8) * scale),
   ];
 }
-/** Presses a button of Android's own, on whatever screen it shows. */
-async function tapAndroid(name) {
-  for (const end = Date.now() + 60000; Date.now() < end; ) {
-    slow("uiautomator", "dump", "/sdcard/screen.xml");
-    for (const [node] of shell("cat", "/sdcard/screen.xml").matchAll(/<node [^>]*>/g)) {
-      if (!name.test(node.match(/ text="([^"]*)"/)[1])) continue;
-      const [left, top, right, bottom] = node.match(/bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"/).slice(1);
-      shell("input", "tap", `${(+left + +right) >> 1}`, `${(+top + +bottom) >> 1}`);
-      return;
-    }
-  }
-  throw new Error(`Android showed no button ${name}`);
+/** Presses a button of Android's installer, once it is on the screen. */
+async function tapInstaller(name) {
+  // Looks now and then: a call to adb stops this program, and with it the download it serves.
+  await expect
+    .poll(() => shell("dumpsys activity activities | grep ResumedActivity || true"), { timeout: 60000 })
+    .toContain("packageinstaller");
+  slow("uiautomator", "dump", "/sdcard/screen.xml");
+  const nodes = [...shell("cat", "/sdcard/screen.xml").matchAll(/<node [^>]*>/g)].map(([node]) => node);
+  const button = nodes.find((node) => name.test(node.match(/ text="([^"]*)"/)[1]));
+  assert(button, `Android's installer showed no button ${name}`);
+  const [left, top, right, bottom] = button.match(/bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"/).slice(1);
+  shell("input", "tap", `${(+left + +right) >> 1}`, `${(+top + +bottom) >> 1}`);
 }
 let casesRun = 0;
 async function exercise(name, run) {
@@ -1844,8 +1844,10 @@ await exercise("Update from inside the app keeps the games", async ({ p, click, 
   execFileSync("adb", ["-s", serial, "pull", installed, apk], { timeout: 60000 });
   const { size } = statSync(apk);
   let answer = "missing";
+  let downloads = 0;
   const server = createServer((request, response) => {
     if (request.url === "/latest/download/latest.json") return response.end('{"version":"99.0.0"}');
+    downloads++;
     if (request.url !== "/download/v99.0.0/8th.Rank_99.0.0_android.apk" || answer === "missing")
       return response.writeHead(404).end();
     if (answer === "broken") return response.writeHead(200, { "Content-Length": 5000 }).end("x".repeat(5000));
@@ -1882,7 +1884,7 @@ await exercise("Update from inside the app keeps the games", async ({ p, click, 
     await click("Update");
     const dialog = p.getByRole("dialog", { name: "Update 8th Rank" });
     const sessions = () =>
-      shell(`dumpsys package installs | sed '/Finalized/,$d' | grep -c "${pkg}" || true`);
+      shell(`dumpsys package installs | sed -E '/^(Historical|Finalized)/,$d' | grep -c "${pkg}" || true`);
     for (const [next, reason] of [
       ["missing", "The download stopped. Check your connection."],
       ["cut", "The download stopped. Check your connection."],
@@ -1890,8 +1892,9 @@ await exercise("Update from inside the app keeps the games", async ({ p, click, 
     ]) {
       if (next !== "missing") {
         answer = next;
+        const before = downloads;
         await dialog.getByRole("button", { name: "Try again" }).click();
-        await expect(dialog.getByText(/^(Looking|Downloading|Android is)/)).toBeVisible();
+        await expect.poll(() => downloads).toBe(before + 1);
       }
       await expect(dialog.getByRole("alert")).toHaveText(reason, { timeout: 30000 });
       assert.equal(sessions(), "0", `${next}: nothing of it stays on the phone`);
@@ -1919,7 +1922,7 @@ await exercise("Update from inside the app keeps the games", async ({ p, click, 
       .getByRole("button", { name: "Updates" })
       .click();
     await allowed.getByRole("button", { name: "Update", exact: true }).click();
-    if (Number(shell("getprop", "ro.build.version.sdk")) < 31) await tapAndroid(/^(Update|Install)$/i);
+    if (Number(shell("getprop", "ro.build.version.sdk")) < 31) await tapInstaller(/^(Update|Install)$/i);
     await expect.poll(state, { timeout: 60000 }).not.toBe(before);
     assert.match(state(), new RegExp(`installerPackageName=${pkg.replaceAll(".", "\\.")}`));
     await expect.poll(() => shell(`pidof ${pkg} || true`), { timeout: 15000 }).not.toBe(pid);
