@@ -239,7 +239,10 @@ fn all_questions_share_one_worker_thread() {
             .unwrap();
         let said = String::from_utf8_lossy(&run.stdout);
         let why = String::from_utf8_lossy(&run.stderr);
-        assert!(run.status.success() && said.contains("1 passed"), "{said}{why}");
+        assert!(
+            run.status.success() && said.contains("1 passed"),
+            "{said}{why}"
+        );
         return;
     }
     // path-ok: only Linux has it
