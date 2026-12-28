@@ -124,6 +124,7 @@ interface GameStore {
   /** Another game with the same choices as this one (against the computer or a friend). */
   playAgain(random?: () => number): void;
   loadGame(loaded: LoadedGame): void;
+  /** Takes back your last move. After the end of a game, a new game goes on from there. */
   takeBack(): void;
   /**
    * Ends the game: `color` resigns (by default the person against the computer, or
@@ -344,6 +345,8 @@ export const useGameStore = create<GameStore>()((set, get) => ({
     if (mode === "vs_engine" && back.moves.length > 0 && currentPosition(back).turn !== playerColor) {
       back = takeBack(back, 1);
     }
+    // A finished game keeps its result in Games: going on from an earlier move is a new game.
+    const over = outcomeOf(game) !== null;
     set((s) => ({
       game: back,
       pendingPromotion: null,
@@ -351,6 +354,7 @@ export const useGameStore = create<GameStore>()((set, get) => ({
       generation: s.generation + 1,
       thinking: false,
       engineError: null,
+      ...(over && { savedId: null, startedAt: Date.now(), gameSerial: s.gameSerial + 1 }),
     }));
   },
 

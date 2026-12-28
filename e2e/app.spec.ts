@@ -790,6 +790,27 @@ test.describe("the end of a game", () => {
     await expectMoves(page, []);
   });
 
+  test("taking back a move after the end keeps the finished game in Games; playing on is a new game", async ({
+    page,
+  }) => {
+    await openApp(page);
+    await page.evaluate(() =>
+      window.__eighthRankE2e?.startComputerGameFrom("6k1/5ppp/8/8/8/8/5PPP/R5K1 w - - 0 1", "white"),
+    );
+    await playMoves(page, [["a1", "a8"]]); // mate
+    await closeReview(page);
+    await expect(card(page).getByRole("heading")).toHaveText("You won!");
+    await page.getByRole("button", { name: "Take back" }).click();
+    await expect(card(page)).toHaveCount(0);
+    await expect(page.getByTestId("game-status")).toContainText("Your move");
+    await playMoves(page, [["h2", "h3"]]);
+    await page.getByRole("navigation", { name: "Main" }).getByText("Games").click();
+    const rows = page.getByRole("table", { name: "Saved games" }).getByRole("row");
+    await expect(rows).toHaveCount(3); // the headings, then the newest game first
+    await expect(rows.nth(1)).toContainText("In progress");
+    await expect(rows.nth(2)).toContainText("1-0");
+  });
+
   test("a failed result can be saved after starting a rematch", async ({ page }) => {
     await openApp(page, "/?save=fail-first-result");
     await page.evaluate(() =>

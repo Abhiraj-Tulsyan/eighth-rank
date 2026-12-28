@@ -134,8 +134,9 @@ export interface AutosaveDeps {
 /**
  * Saves the game whenever it changes (a move, take-back, resignation or the
  * end). Saves run one at a time; changes made during a save are saved right
- * after it. A game with no moves is not saved until its first move, and moves
- * on the free board are not saved at all.
+ * after it. A game with no moves is not saved until its first move, nor a game
+ * taken back after its end until it goes on; moves on the free board are not
+ * saved at all.
  */
 export function startAutosave(deps: AutosaveDeps): () => void {
   const save = deps.save ?? ((input: GameInput) => commands.gamesSave(input));
@@ -147,6 +148,8 @@ export function startAutosave(deps: AutosaveDeps): () => void {
   const failed = new Map<number, Job>();
   let saving = false;
   let active = true;
+  /** The last game that changed in a way to save. */
+  let begun: number | null = null;
 
   function previousCount() {
     return failed.size - Number(failed.has(useGameStore.getState().gameSerial));
@@ -217,6 +220,10 @@ export function startAutosave(deps: AutosaveDeps): () => void {
     }
     if (state.game === previous.game) return;
     if (state.mode === "two_player" && state.savedId === null) return;
+    // Taking back more moves of a finished game only looks at it: nothing new to save yet.
+    const shorter = state.game.moves.length < previous.game.moves.length;
+    if (shorter && state.savedId === null && begun !== state.gameSerial) return;
+    begun = state.gameSerial;
     pending.set(state.gameSerial, { state, engine: deps.engineName() });
     void flush();
   });

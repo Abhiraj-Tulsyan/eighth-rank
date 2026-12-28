@@ -1,6 +1,7 @@
 import { waitFor } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import { newGame, playUci } from "@/features/game/game";
+import { useGameStore } from "@/features/game/gameStore";
 import { mockCommands } from "@/lib/bindings";
 import { line, ScriptedAnalyser } from "@/test/scriptedAnalyser";
 import type { Analyser } from "./analyser";
@@ -75,6 +76,23 @@ describe("the review store", () => {
       ],
     });
     await waitFor(() => expect(useMyPuzzlesStore.getState().dueCount).toBe(1));
+  });
+
+  it("a game saved for the first time after its review opened is named in its puzzles", async () => {
+    // Taken back after its end, then over again at the next move: that move's save has not answered yet.
+    setAnalyserFactory(engine);
+    const calls = mockCommands({
+      myPuzzlesSave: () => ({ added: 1, again: 0 }),
+      myPuzzlesDueCount: () => 1,
+    });
+    const game = scholarGame();
+    useGameStore.setState({ game, savedId: null });
+    useReviewStore.getState().open(game, "white", { ...source, gameId: null });
+    useGameStore.getState().setSavedId(source.gameId);
+    await waitFor(() => expect(useReviewStore.getState().phase).toBe("ready"));
+    await useReviewStore.getState().save();
+    const save = calls.calls.find((c) => c.command === "myPuzzlesSave");
+    expect(save?.args).toMatchObject({ puzzles: [{ gameId: source.gameId }] });
   });
 
   it("a failed save says why and can be tried again", async () => {

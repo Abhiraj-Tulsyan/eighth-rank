@@ -356,6 +356,73 @@ describe("autosave", () => {
     expect(store().savedId).toBeNull();
   });
 
+  it("a take-back while the game's first save is still running is saved after it", async () => {
+    let release = () => {};
+    const first = new Promise<string>((resolve) => {
+      release = () => resolve("id");
+    });
+    const save = vi.fn(async (input: GameInput) => input.id ?? "id").mockImplementationOnce(() => first);
+    stop = startAutosave({ save, engineName: () => "x" });
+    computerGame();
+    store().tryMove("e2", "e4");
+    computerReplies("e7e5");
+    store().tryMove("g1", "f3");
+    computerReplies("b8c6");
+    store().takeBack();
+    release();
+    await vi.waitFor(() => expect(save).toHaveBeenCalledTimes(2));
+    expect(save.mock.calls[1]?.[0]).toMatchObject({ id: "id", status: "in_progress", plyCount: 2 });
+  });
+
+  it("take back in a finished game leaves it in Games; playing on is a new game, which then keeps its own row", async () => {
+    const save = vi.fn(async (input: GameInput) => input.id ?? "new");
+    computerGame();
+    // Scholar's mate, won and saved, opened again from Games.
+    const mate = ["e2e4", "e7e5", "f1c4", "b8c6", "d1h5", "g8f6", "h5f7"];
+    const won = { ...toGameInput({ ...store(), game: play(mate) }, "x"), id: "won" };
+    expect(won).toMatchObject({ status: "finished", result: "1-0", plyCount: 7 });
+    stop = startAutosave({ save, engineName: () => "x" });
+    store().loadGame(fromRecord(record(won, "won")));
+    // Going back, once and again, is only looking.
+    store().takeBack();
+    store().takeBack();
+    expect(store().game.moves.map((m) => m.san)).toEqual(["e4", "e5", "Bc4", "Nc6"]);
+    await vi.waitFor(() => expect(useAutosaveStore.getState().saving).toBe(false));
+    expect(save).not.toHaveBeenCalled();
+    store().tryMove("g1", "f3");
+    await vi.waitFor(() => expect(store().savedId).toBe("new"));
+    computerReplies("g8f6");
+    store().takeBack();
+    await vi.waitFor(() => expect(save).toHaveBeenCalledTimes(3));
+    expect(save.mock.calls.map(([input]) => input)).toMatchObject([
+      { id: null, status: "in_progress", plyCount: 5 },
+      { id: "new", status: "in_progress", plyCount: 6 },
+      { id: "new", status: "in_progress", plyCount: 4 },
+    ]);
+  });
+
+  it("a resignation by mistake, taken back before it is saved: the resigned game and the new one are both kept", async () => {
+    let release = () => {};
+    const first = new Promise<string>((resolve) => {
+      release = () => resolve("resigned");
+    });
+    const save = vi.fn(async (input: GameInput) => input.id ?? "new").mockImplementationOnce(() => first);
+    stop = startAutosave({ save, engineName: () => "x" });
+    computerGame();
+    store().tryMove("e2", "e4");
+    computerReplies("e7e5");
+    store().resign();
+    store().takeBack();
+    store().tryMove("d2", "d4");
+    release();
+    await vi.waitFor(() => expect(store().savedId).toBe("new"));
+    expect(save.mock.calls.map(([input]) => input)).toMatchObject([
+      { id: null, status: "in_progress", plyCount: 1 },
+      { id: "resigned", status: "finished", result: "0-1", plyCount: 2 },
+      { id: null, status: "in_progress", plyCount: 1, pgn: expect.stringContaining("1. d4") },
+    ]);
+  });
+
   it("does not flag a fresh board as unsaved when the previous game's save fails", async () => {
     let fail = () => {};
     const save = () =>
