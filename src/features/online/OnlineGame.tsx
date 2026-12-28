@@ -588,7 +588,7 @@ export function OnlineGameView({
 
   const promotion = (
     <PromotionDialog
-      opened={session.promotion !== null}
+      opened={session.promotion !== null && !state.end}
       color={you}
       onChoose={(role) => store.promote(id, role)}
       onCancel={() => store.cancelPromotion(id)}

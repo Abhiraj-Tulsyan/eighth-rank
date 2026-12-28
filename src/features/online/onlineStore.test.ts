@@ -14,6 +14,7 @@ import {
   setOnlineBackend,
 } from "./backend";
 import { boardOfFen } from "./board";
+import { CHAT_KEEP } from "./chat";
 
 const FEN_AFTER_E4 = "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1";
 
@@ -1088,6 +1089,24 @@ describe("chat (owner, 2026-12-12)", () => {
     store().sendChat("yes");
     await settle();
     expect(session().chat.unread).toBe(0);
+  });
+
+  it("in a chat longer than the lines kept, what was read stays read: the next logs bring nothing new", async () => {
+    await chatting();
+    for (let i = 1; i <= CHAT_KEEP + 5; i++) hooks.friendChats(`line ${i}`);
+    await settle();
+    expect(session().chat.lines.map((l) => l.text)).toEqual(
+      Array.from({ length: CHAT_KEEP }, (_, i) => `line ${i + 6}`),
+    );
+    store().setChatExpanded(false);
+    for (let sync = 0; sync < 3; sync++) {
+      hooks.friendSyncs(0);
+      await settle();
+    }
+    expect(session().chat.unread).toBe(0);
+    hooks.friendChats("are you there?");
+    await settle();
+    expect(session().chat.unread).toBe(1);
   });
 
   it("a message that could not be sent says why, and its words come back to the box", async () => {

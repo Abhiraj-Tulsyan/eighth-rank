@@ -689,6 +689,34 @@ test.describe("the online game", () => {
     expect((await sent(page)).map((m) => m.type)).toEqual(["move", "rematchOffer", "rematchAccept"]);
   });
 
+  test("a game that ends while you choose a promotion's piece: the choice closes, the end card can be used", async ({
+    page,
+  }) => {
+    await openApp(page);
+    await createAndStart(page);
+    // 1. e4 d5 2. exd5 c6 3. dxc6 Nf6 4. cxb7 Nbd7: b7-b8 promotes.
+    for (const [from, to, answer] of [
+      ["e2", "e4", "d7d5"],
+      ["e4", "d5", "c7c6"],
+      ["d5", "c6", "g8f6"],
+      ["c6", "b7", "b8d7"],
+    ] as const) {
+      await play(page, from, to);
+      await friend(page, "friendMove", answer);
+      await expect(status(page)).toContainText("Your move");
+    }
+    await clickMove(page, "b7", "b8");
+    const choice = page.getByRole("dialog", { name: "Promote pawn to…" });
+    await expect(choice).toBeVisible();
+    await friend(page, "friendResigns");
+    await expect(choice).toHaveCount(0);
+    const card = page.getByTestId("game-over");
+    await expect(card).toContainText("You won!");
+    await card.getByRole("button", { name: "Rematch" }).click();
+    await expect(card).toContainText("Rematch offered. Waiting for your friend…");
+    expect(await moves(page)).toHaveLength(8);
+  });
+
   test("abort before both have moved; an aborted game is not kept in Games", async ({ page }) => {
     await openApp(page);
     await createAndStart(page);

@@ -796,6 +796,26 @@ describe("the online game", () => {
     expect(hooks.sent().at(-1)).toMatchObject({ type: "move", uci: "a7b8q" });
   });
 
+  it("the choice of a promotion's piece closes when the game ends under it", async () => {
+    await openApp();
+    await startGame();
+    for (const [mine, theirs] of [
+      [["b2", "b4"], "a7a5"],
+      [["b4", "a5"], "b7b6"],
+      [["a5", "b6"], "a8a7"],
+      [["b6", "a7"], "h7h6"],
+    ] as const) {
+      await move(mine[0], mine[1]);
+      await friendDoes(() => hooks.friendMove(theirs));
+    }
+    await move("a7", "b8");
+    const picker = () => screen.queryByRole("dialog", { name: /promot/i });
+    await waitFor(() => expect(picker()).toBeInTheDocument());
+    await friendDoes(() => hooks.friendResigns());
+    expect(await screen.findByTestId("game-over")).toHaveTextContent("You won!");
+    await waitFor(() => expect(picker()).not.toBeInTheDocument());
+  });
+
   it("the boards differ: the game stops with why, diagnostics at hand, no rematch", async () => {
     await openApp();
     await startGame();

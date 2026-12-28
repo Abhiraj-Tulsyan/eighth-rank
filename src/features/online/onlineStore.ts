@@ -615,17 +615,14 @@ export function chatWithLog(
   inView: boolean,
 ): ChatState {
   const known = new Set(chat.lines.map((l) => l.id));
-  let unread = chat.unread;
   const lines: ChatLine[] = [];
   const mineSeqs = new Set<number>();
   for (const e of entries) {
     if (e.message.type !== "chat") continue;
     if (e.mine) mineSeqs.add(e.seq);
     if (e.message.text === "") continue;
-    const id = `${game}:${e.mine ? "you" : "friend"}:${e.seq}`;
-    if (!e.mine && !known.has(id) && !inView) unread += 1;
     lines.push({
-      id,
+      id: `${game}:${e.mine ? "you" : "friend"}:${e.seq}`,
       game,
       mine: e.mine,
       text: e.message.text,
@@ -638,11 +635,13 @@ export function chatWithLog(
     ...chat.lines.filter((l) => l.game < game || (l.game === game && !fresh.has(l.id))),
     ...lines,
     ...chat.lines.filter((l) => l.game > game),
-  ];
+  ].slice(-CHAT_KEEP);
+  // Only a line kept can be new: one that scrolled out long ago comes again with every log.
+  const unseen = inView ? [] : all.filter((l) => !l.mine && !known.has(l.id));
   return {
     ...chat,
-    lines: all.slice(-CHAT_KEEP),
-    unread,
+    lines: all,
+    unread: chat.unread + unseen.length,
     pending: chat.pending.filter((p) => !(p.game === game && p.seq !== null && mineSeqs.has(p.seq))),
   };
 }
