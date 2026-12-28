@@ -64,6 +64,19 @@ describe("updating the GitHub copy", () => {
     expect(calls).toEqual(["check", "install"]);
   });
 
+  it("Android's refusal stays, also when it comes before the end of the download is told", async () => {
+    const { installs } = android();
+    renderWithMantine(<PhoneUpdate />);
+    act(() => void updatePhone());
+    await waitFor(() => expect(installs).toHaveLength(1));
+    act(() => installs[0]?.percent(99));
+    act(() => installs[0]?.fail("failed"));
+    await sees("Android did not install the update.");
+    act(() => installs[0]?.percent(100));
+    expect(screen.getByRole("alert")).toHaveTextContent("Android did not install the update.");
+    expect(screen.queryByText(/^Android is installing it/)).toBeNull();
+  });
+
   it("Cancel stops the download, and what still comes of it shows nothing", async () => {
     const { calls, installs } = android();
     renderWithMantine(<PhoneUpdate />);

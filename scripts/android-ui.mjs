@@ -1904,14 +1904,21 @@ await exercise("Update from inside the app keeps the games", async ({ p, click, 
     await dialog.getByRole("button", { name: "Cancel" }).click();
     await expect(p.getByRole("dialog")).toHaveCount(0);
 
-    // Android asks once whether the app may install (tried by hand: docs/android.md). Then, from
-    // Android 12, it installs without a word; before, it asks each time.
+    // Android asks once whether the app may install (tried by hand: docs/android.md); Android 11
+    // closes the app when the answer changes. Then, from Android 12, it installs without a word;
+    // before, it asks each time.
     shell("appops", "set", pkg, "REQUEST_INSTALL_PACKAGES", "allow");
+    const allowed = await restart();
     answer = "whole";
     const state = () => shell(`dumpsys package ${pkg} | grep -E "lastUpdateTime|installerPackageName"`);
     const before = state();
     const pid = shell("pidof", pkg);
-    await click("Update");
+    await allowed.getByRole("button", { name: /Settings$/ }).click();
+    await allowed
+      .getByRole("navigation", { name: "Settings" })
+      .getByRole("button", { name: "Updates" })
+      .click();
+    await allowed.getByRole("button", { name: "Update", exact: true }).click();
     if (Number(shell("getprop", "ro.build.version.sdk")) < 31) await tapAndroid(/^(Update|Install)$/i);
     await expect.poll(state, { timeout: 60000 }).not.toBe(before);
     assert.match(state(), new RegExp(`installerPackageName=${pkg.replaceAll(".", "\\.")}`));

@@ -44,11 +44,15 @@ export async function updatePhone() {
     if (mine === run) usePhoneUpdate.setState({ step });
   };
   show({ kind: "checking" });
+  // The answer can overtake the last of the progress: Android refuses a broken file at once.
+  let answered = false;
   try {
-    const query = androidUpdate((percent) =>
-      show(percent === 100 ? { kind: "installing" } : { kind: "downloading", percent }),
-    );
-    const status = await requestUpdate(true, updateBlocked, query);
+    const query = androidUpdate((percent) => {
+      if (!answered) show(percent === 100 ? { kind: "installing" } : { kind: "downloading", percent });
+    });
+    const status = await requestUpdate(true, updateBlocked, query).finally(() => {
+      answered = true;
+    });
     const blocked = status === "available" && updateBlocked();
     show(blocked ? { kind: "failed", reason: UPDATE_BLOCKED, busy: true } : null);
   } catch (error) {
