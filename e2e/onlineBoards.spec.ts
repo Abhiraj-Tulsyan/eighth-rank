@@ -887,6 +887,34 @@ test.describe("the Games list", () => {
     );
     await page.screenshot({ path: testInfo.outputPath("games-1100.png") });
   });
+
+  test("a game can be deleted once its board is left, not before", async ({ page }) => {
+    await openApp(page);
+    await makeBoard(page, "Rahul 2", "White");
+    await clickMove(page, "e2", "e4");
+    await expect.poll(() => moves(page)).toHaveLength(1);
+    await on(page, 1, "friendMove", "e7e5");
+    await expect.poll(() => moves(page)).toHaveLength(2);
+    await page.getByRole("link", { name: "Games" }).click();
+    const bin = page.getByRole("button", { name: /^Delete the game/ });
+    await expect(bin).toBeDisabled();
+    await expect(bin).toHaveAttribute("title", "Leave this online game before deleting it.");
+    // Over, its board still open: as before.
+    await on(page, 1, "friendResigns");
+    await page.getByRole("link", { name: /^Online/ }).click();
+    await expect(page.getByTestId("online-result")).toContainText("1-0");
+    await page.getByRole("link", { name: "Games" }).click();
+    await expect(bin).toBeDisabled();
+    await page.getByRole("link", { name: /^Online/ }).click();
+    await page.getByTestId("online-leave").click();
+    await page.getByRole("link", { name: "Games" }).click();
+    await bin.click();
+    await page
+      .getByRole("dialog", { name: "Delete this game?" })
+      .getByRole("button", { name: "Delete" })
+      .click();
+    await expect(page.getByTestId("games-none")).toBeVisible();
+  });
 });
 
 // Parallel view (#32): every game a playable board of a fixed size, side by side; the same game as

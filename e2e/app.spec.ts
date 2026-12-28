@@ -453,6 +453,29 @@ test.describe("playing the computer", () => {
     await expectMoves(page, ["e4", "a5", "d4", "a4"]);
   });
 
+  test("a game deleted in Games while it is on the board leaves the board, and does not come back", async ({
+    page,
+  }) => {
+    await openApp(page);
+    await newComputerGame(page, "White");
+    await clickMove(page, "e2", "e4");
+    await expectMoves(page, ["e4", "a5"]);
+    const menu = page.getByRole("navigation", { name: "Main" });
+    await menu.getByText("Games").click();
+    await page.getByRole("button", { name: /^Delete the game/ }).click();
+    await page
+      .getByRole("dialog", { name: "Delete this game?" })
+      .getByRole("button", { name: "Delete" })
+      .click();
+    await expect(page.getByTestId("games-none")).toBeVisible();
+    await menu.getByText("Play", { exact: true }).click();
+    await expect(page.getByText("No moves yet")).toBeVisible();
+    await clickMove(page, "d2", "d4");
+    await expectMoves(page, ["d4"]);
+    await menu.getByText("Games").click();
+    await expect(page.getByTestId("games-none")).toBeVisible();
+  });
+
   test("the buttons under the moves stay put when the first move appears", async ({ page }) => {
     // They used to sit right under "No moves yet" and jump to the bottom with
     // the first move: a click on New game during the computer's reply was lost.

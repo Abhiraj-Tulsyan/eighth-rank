@@ -1,13 +1,20 @@
 // The Games page: each game's board name and both its ids (short, the whole id on hover, copied
-// with a click), and the search by name or id, which Rust answers (src-tauri/src/db/games.rs).
-import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+// with a click), the search by name or id, which Rust answers (src-tauri/src/db/games.rs), and
+// deleting a game whose board is still open.
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it } from "vitest";
-import type { GameSummary_Serialize as GameSummary } from "@/lib/bindings";
+import { useGameStore } from "@/features/game/gameStore";
+import { setOnlineBackend } from "@/features/online/backend";
+import { useOnlineStore } from "@/features/online/onlineStore";
+import type { GameInput, GameSummary_Serialize as GameSummary, MockCommandHandlers } from "@/lib/bindings";
 import { setClipboardWriter } from "@/lib/clipboard";
 import { mockAppCommands } from "@/test/appCommands";
+import { installOnlineMock } from "@/test/e2e/onlineMock";
+import { oneBoard } from "@/test/onlineOneBoard";
 import { renderApp } from "@/test/render";
 import { PAGE_SIZE } from "./GamesPage";
+import { useAutosaveStore } from "./savedGames";
 
 const GAME_ID = "01a272c0-5394-7035-9207-7dcb8bd8ad59";
 const ONLINE_ID = "9f86d081884c7d659a2feaa0c55ad015";
@@ -33,8 +40,11 @@ function row(id: string, name: string | null, onlineGameId: string | null, white
 const online = row(GAME_ID, "Tuesday blitz", ONLINE_ID);
 const computer = row("01a272c0-538d-715d-b08a-703e850873eb", null, null);
 
-/** Starts the app on Games with Rust answering the list with `list`. */
-function start(list: (args: { limit: number; offset: number; search: string | null }) => unknown) {
+/** Starts the app on Games with Rust answering the list with `list` (and `more` commands). */
+function start(
+  list: (args: { limit: number; offset: number; search: string | null }) => unknown,
+  more: Partial<MockCommandHandlers> = {},
+) {
   const asked: { limit: number; offset: number; search: string | null }[] = [];
   mockAppCommands({
     appInfo: () => ({
@@ -50,6 +60,7 @@ function start(list: (args: { limit: number; offset: number; search: string | nu
       return list(args) as GameSummary[];
     },
     myPuzzlesDueCount: () => 0,
+    ...more,
   });
   renderApp("/games");
   return asked;
@@ -202,5 +213,112 @@ describe("the search", () => {
         opponent: "here",
       }),
     );
+  });
+});
+
+describe("deleting a game", () => {
+  /** Starts the app with one saved game at most, kept as games.rs keeps it: a save writes its row
+   * again when it is gone. */
+  function startWithOneRow() {
+    const rust = { saved: null as GameInput | null, full: false };
+    const save = (input: GameInput) => {
+      if (rust.full) throw { kind: "database", message: "database or disk is full" };
+      rust.saved = input;
+      return GAME_ID;
+    };
+    let onlineId: string | null = null;
+    start(() => (rust.saved ? [row(GAME_ID, null, onlineId)] : []), {
+      gamesSave: ({ input }) => save(input),
+      gamesSaveOnline: ({ input, onlineGameId }) => {
+        onlineId = onlineGameId;
+        return save(input);
+      },
+      gamesDelete: () => {
+        rust.saved = null;
+        return true;
+      },
+    });
+    return rust;
+  }
+  const settle = () => act(() => new Promise((r) => setTimeout(r, 20)));
+  const game = () => useGameStore.getState();
+  const bin = () => screen.findByRole("button", { name: /^Delete the game/ });
+  /** Reads the list again, as opening the page does. */
+  async function openGames() {
+    await userEvent.click(await screen.findByRole("link", { name: /^Learn/ }));
+    await userEvent.click(screen.getByRole("link", { name: /^Games/ }));
+  }
+  async function deleteIt() {
+    await userEvent.click(await bin());
+    const dialog = await screen.findByRole("dialog", { name: "Delete this game?" });
+    await userEvent.click(within(dialog).getByRole("button", { name: "Delete" }));
+    expect(await screen.findByText(/^No games yet/)).toBeInTheDocument();
+  }
+
+  it("the game on the Play board does not come back: not with the computer's answer, not by going on", async () => {
+    const rust = startWithOneRow();
+    await screen.findByText(/^No games yet/);
+    act(() => {
+      game().startGame({ color: "white", level: 3 });
+      game().tryMove("e2", "e4");
+    });
+    const asked = game().generation; // The computer thinks about 1.e4 while Games is open.
+    await waitFor(() => expect(game().savedId).toBe(GAME_ID));
+    await openGames();
+    await deleteIt();
+    act(() => void game().applyComputerMove("e7e5", asked));
+    act(() => void game().tryMove("g1", "f3"));
+    await settle();
+    expect(rust.saved).toBeNull();
+  });
+
+  it("nor does a game whose last save failed: there is nothing left to retry", async () => {
+    const rust = startWithOneRow();
+    await screen.findByText(/^No games yet/);
+    act(() => {
+      game().startFriendGame({ timeControl: null, turnBoard: false });
+      game().tryMove("e2", "e4");
+    });
+    await waitFor(() => expect(game().savedId).toBe(GAME_ID));
+    rust.full = true;
+    act(() => void game().tryMove("e7", "e5"));
+    await waitFor(() => expect(useAutosaveStore.getState().error).toContain("disk is full"));
+    rust.full = false;
+    await openGames();
+    await deleteIt();
+    await settle();
+    expect(screen.queryByText("Previous game not saved")).toBeNull();
+    act(() => useAutosaveStore.getState().retryPrevious());
+    await settle();
+    expect(rust.saved).toBeNull();
+  });
+
+  it("an online game can be deleted once its board is left, not before", async () => {
+    const { backend, hooks } = installOnlineMock(new URLSearchParams());
+    setOnlineBackend(backend);
+    const rust = startWithOneRow();
+    await screen.findByText(/^No games yet/);
+    await act(() => oneBoard().createGame({ timeControl: { minutes: 5, increment: 3 }, color: "white" }));
+    await settle();
+    act(() => hooks.friendJoins());
+    await settle();
+    act(() => void oneBoard().tryMove("e2", "e4"));
+    await settle();
+    act(() => void hooks.friendMove("e7e5"));
+    await waitFor(() => expect(rust.saved?.plyCount).toBe(2));
+    await openGames();
+    expect(await bin()).toBeDisabled();
+    expect(await bin()).toHaveAttribute("title", "Leave this online game before deleting it.");
+    // Over, and the friend gone: a new name for the board still saves the game again.
+    act(() => oneBoard().resign());
+    await settle();
+    act(() => hooks.friendLeaves());
+    await waitFor(() => expect(oneBoard().session?.ended).not.toBeNull());
+    expect(await bin()).toBeDisabled();
+    await act(() => useOnlineStore.getState().leave(oneBoard().gameId as string));
+    expect(await bin()).toBeEnabled();
+    await deleteIt();
+    await settle();
+    expect(rust.saved).toBeNull();
   });
 });
