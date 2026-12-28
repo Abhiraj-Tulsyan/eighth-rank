@@ -142,6 +142,33 @@ describe("the Games row (§12)", () => {
     expect(input.pgn).not.toContain("time forfeit");
   });
 
+  it.each([
+    ["a checkmate", "1-0", () => void store().tryMove("h5", "f7")],
+    ["a resignation", "0-1", () => store().resign()],
+  ])(
+    "%s waiting for confirmation is unfinished in the row and in its PGN alike",
+    async (_what, result, finish) => {
+      await createdGame();
+      await play(["e2e4", "e7e5", "f1c4", "b8c6", "d1h5", "g8f6"]);
+      // What is known of the friend's messages stops before the end.
+      hooks.holdHorizon();
+      finish();
+      await settle();
+      expect(stampedState(session()).end).toMatchObject({ kind: "over" });
+      const waiting = onlineGameInput(session()) as GameInput;
+      expect(waiting).toMatchObject({ status: "in_progress", result: "*", termination: null });
+      expect(waiting.pgn).toContain('[Result "*"]');
+      expect(waiting.pgn).not.toContain("[Termination ");
+      expect(waiting.pgn.trimEnd()).toMatch(/ \*$/);
+      hooks.releaseHorizon();
+      await settle();
+      const over = onlineGameInput(session()) as GameInput;
+      expect(over).toMatchObject({ status: "finished", result });
+      expect(over.pgn).toContain(`[Result "${result}"]`);
+      expect(over.pgn).toContain('[Termination "normal"]');
+    },
+  );
+
   it("is kept unfinished, marked abandoned, after a move that is not legal or when the room ended", async () => {
     await createdGame();
     await play(["e2e4", "e7e5"]);

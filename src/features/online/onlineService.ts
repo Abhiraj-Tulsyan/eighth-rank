@@ -42,8 +42,8 @@ export function onlineGameInput(session: Session, friendName: string | null = nu
   const final = isFinal(session);
   const finished = final && end?.kind === "over";
   if (state.game.moves.length < 2 && !finished) return null;
-  // Until a flag is final the game is saved as still going.
-  const game = finished ? state.game : { ...state.game, flagged: undefined };
+  // Until its end is final the game is saved as still going, in its PGN too.
+  const game = state.game;
   const outcome = finished ? outcomeOf(game) : null;
   const stopped =
     end?.kind === "illegal" || end?.kind === "mismatch" || (session.ended !== null && !finished);
@@ -84,6 +84,7 @@ export function onlineGameInput(session: Session, friendName: string | null = nu
       new Date(session.log[0]?.stamp ?? session.startedAt),
       { control: session.setup.timeControl, history: state.clock.history },
       stopped,
+      outcome,
     ),
     result: resultOf(outcome),
     termination,
