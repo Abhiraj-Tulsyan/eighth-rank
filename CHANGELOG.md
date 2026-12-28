@@ -28,8 +28,8 @@ All notable changes are listed here. The format follows
 - On Android, Hint now says so when Stockfish is not running. Before, Show where could stay grey.
 - Online, a friend whose time runs out loses on time, also when they have left for good. Before,
   the game could go on waiting for them.
-- An online game that has ended is always saved with its result, and one you open again after a
-  restart keeps its day in Games.
+- When the result of an online game could not be saved, it is tried again, also when you leave the
+  board or start a rematch. A game you open again after a restart keeps its day in Games.
 - Online, old messages of a long chat no longer count as unread again, and the choice of a
   promotion piece closes when the game ends.
 - Taking back a move after a game against the computer has ended keeps the finished game in Games.
