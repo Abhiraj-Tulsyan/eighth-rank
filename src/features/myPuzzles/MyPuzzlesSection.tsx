@@ -130,8 +130,8 @@ export function MyPuzzlesSection({ tabs, phone = false }: { tabs: ReactNode; pho
   const [error, setError] = useState<string | null>(null);
   const [session, setSession] = useState<MySession | null>(null);
   const [feedback, setFeedback] = useState<Feedback>("your-turn");
-  /** The puzzle as it was recorded after this try (with its next day). */
-  const [recorded, setRecorded] = useState<PersonalPuzzle | null>(null);
+  /** The puzzle as it was recorded after this try (with its next day), or that it could not be. */
+  const [recorded, setRecorded] = useState<PersonalPuzzle | "failed" | null>(null);
   const [hintStep, setHintStep] = useState<HintStep>(0);
   /** The move count chosen with the step buttons once the puzzle is done (null: all of them). */
   const [stepped, setStepped] = useState<number | null>(null);
@@ -149,6 +149,7 @@ export function MyPuzzlesSection({ tabs, phone = false }: { tabs: ReactNode; pho
   function open(p: PersonalPuzzle) {
     if (reply.current) clearTimeout(reply.current);
     setSession(startSession(p));
+    setToday(localDay()); // the page may have been open since yesterday
     setFeedback("your-turn");
     setRecorded(null);
     setHintStep(0);
@@ -199,19 +200,26 @@ export function MyPuzzlesSection({ tabs, phone = false }: { tabs: ReactNode; pho
     setFeedback("done");
     if (!isDue(s.puzzle, today)) return; // practice: nothing changes
     const ms = Math.max(0, Math.min(Date.now() - startedAt.current, 86_400_000));
+    // Another puzzle may be open by the time the answer comes.
+    const show = (saved: PersonalPuzzle | "failed") => {
+      if (current.current?.puzzle.id === s.puzzle.id) setRecorded(saved);
+    };
     commands
-      .myPuzzlesRecord(s.puzzle.id, resultOf(s), ms, today)
+      .myPuzzlesRecord(s.puzzle.id, resultOf(s), ms, localDay())
       .then((updated) => {
-        setRecorded(updated);
+        show(updated);
         void load(); // the list in its new order (and the count in the menu)
       })
-      .catch((err) => setError(`This try could not be saved: ${message(err)}`));
+      .catch((err) => {
+        show("failed");
+        setError(`This try could not be saved: ${message(err)}`);
+      });
   }
 
   async function check(s: MySession, uci: string) {
     setSession(startCheck(s, uci));
     setFeedback("checking");
-    let safe = false;
+    let safe: boolean | null = null;
     try {
       engine.current ??= createAnalyser();
       safe = await checkSafeMove(s.puzzle.fen, uci, bestScore(s.puzzle), engine.current);
@@ -220,7 +228,12 @@ export function MyPuzzlesSection({ tabs, phone = false }: { tabs: ReactNode; pho
     }
     const now = current.current;
     if (!now || now.puzzle.id !== s.puzzle.id || now.status !== "checking") return; // moved on meanwhile
-    if (safe) {
+    if (safe === null) {
+      // Nothing is known about the move: the piece goes back and the try goes on.
+      setSession(s);
+      setFeedback("your-turn");
+      setSync((n) => n + 1);
+    } else if (safe) {
       const done = playRight(now, uci);
       setSession(done);
       finish(done);
@@ -428,12 +441,16 @@ export function MyPuzzlesSection({ tabs, phone = false }: { tabs: ReactNode; pho
                     </Text>
                     <Text size="sm" data-testid="my-puzzle-next">
                       {practice
-                        ? `Practice: it comes back ${dueText(session.puzzle.dueOn, today)} all the same.`
-                        : recorded
-                          ? recorded.learned
-                            ? "Learned! It will not come back."
-                            : `It comes back ${dueText(recorded.dueOn, today)}.`
-                          : "Saving…"}
+                        ? session.puzzle.learned
+                          ? "Practice: you have learned this one."
+                          : `Practice: it comes back ${dueText(session.puzzle.dueOn, today)} all the same.`
+                        : recorded === "failed"
+                          ? "This try was not saved."
+                          : recorded
+                            ? recorded.learned
+                              ? "Learned! It will not come back."
+                              : `It comes back ${dueText(recorded.dueOn, today)}.`
+                            : "Saving…"}
                     </Text>
                   </>
                 )}
