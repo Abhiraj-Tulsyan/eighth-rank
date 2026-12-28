@@ -108,7 +108,8 @@ What Android asks, tried by hand on emulators with Android 10, 11, 14 and 16:
   but its questions stay and the update goes on.
 - **After that**, Android 14 and 16 install without a question; Android 10 and 11 ask each time.
 - A question left for the home screen is gone when the user opens 8th Rank by its icon: Android closes
-  it without an answer. **Show Android's question** in the update window opens it again.
+  it without an answer. **Show Android's question** in the update window opens it again. On Android 10
+  a **Cancel** in the first question gives no answer either, so the window stays there too.
 - Google Play Protect, Android's check of the developer, or whoever looks after the phone can refuse
   the update. The window then says so; the reason is in Android's log (`8th Rank`).
 - Android closes 8th Rank when the update is in. The user opens it again; games and settings stay.
@@ -367,10 +368,11 @@ test that failed now and then, #63, #67):
   emulator, which then restarts, and Android kills our app with it (its WebView
   holds Play services' font provider, #83). So `smoke` and `single` turn the
   emulator's network off after boot; no UI case needs it (`full` keeps it).
-- **`pm clear` finishing late.** It says Success before its clean-up is done,
-  and a late "remove task" killed the app launched right after it. So each case
-  waits for `am wait-for-broadcast-idle` before it starts the app, and checks
-  that `am start -W` said `Status: ok`.
+- **`pm clear` finishing late.** It says Success before its clean-up is done:
+  one second later Android kills what runs of the app ("Destroy timeout of
+  remove-task" in its log), also an app opened in the meantime. So each case
+  waits two seconds, then for `am wait-for-broadcast-idle`, before it starts the
+  app, and checks that `am start -W` said `Status: ok`.
 - **Another app's hang.** On a busy two-core emulator the launcher can stop
   answering, and its "Application Not Responding" dialog covers our app: a real
   touch then goes to the dialog. Before every touch, `checkAppFocus`

@@ -41,8 +41,9 @@ const slow = (...args) =>
   execFileSync("adb", ["-s", serial, "shell", ...args], { encoding: "utf8", timeout: 90000 }).trim();
 const clear = () => {
   assert.equal(shell("pm", "clear", pkg), "Success");
-  // pm clear says Success before its clean-up is done: a "remove task" that came late killed
-  // the app launched right after it (#67). Wait until its broadcasts are delivered.
+  // pm clear says Success before its clean-up is done (#67). One second later Android kills what
+  // runs of the app ("Destroy timeout of remove-task"), also an app that has just been opened.
+  shell("sleep", "2");
   slow("am", "wait-for-broadcast-idle");
 };
 const activity = `${pkg}/org.eighthrank.chess.MainActivity`;

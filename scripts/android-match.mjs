@@ -50,6 +50,7 @@ try {
         execFileSync("adb", ["-s", serial, "shell", ...args], { encoding: "utf8", timeout: 30000 }).trim();
       console.log(`Starting the test app on ${serial}`);
       assert.equal(shell("pm", "clear", pkg), "Success");
+      shell("sleep", "2"); // Android's late clean-up kills an app opened sooner.
       shell("pm", "grant", pkg, "android.permission.RECORD_AUDIO");
       shell("am", "start", "-W", "-n", `${pkg}/org.eighthrank.chess.MainActivity`);
     }
