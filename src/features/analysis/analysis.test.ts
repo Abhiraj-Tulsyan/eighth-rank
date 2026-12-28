@@ -1704,6 +1704,22 @@ describe("hints", () => {
     game().tryMove("e2", "e4");
     expect(analysis().hintStep).toBe(0);
   });
+
+  it("a hint is taken back when its Play page closes", async () => {
+    settings({ showEvalBar: false, showMoveFeedback: false });
+    start();
+    leave = addAnalysisViewer();
+    analysis().requestHint();
+    await vi.waitFor(() => expect(analysis().finished).toBe(true));
+    expect(analysis().hintStep).toBe(1);
+    leave();
+    leave = null;
+    expect(analysis().hintStep).toBe(0);
+    // Another game is opened while the Play page is closed: no hint shows there.
+    game().startGame({ color: "white", level: 3 });
+    leave = addAnalysisViewer();
+    expect(analysis().hintStep).toBe(0);
+  });
 });
 
 describe("move feedback on the analysis board", () => {

@@ -357,10 +357,18 @@ export function analysisEngine<E extends { id: number; isBundled: boolean }>(
   return engines.find((e) => e.id === chosenId) ?? engines.find((e) => e.isBundled) ?? engines[0] ?? null;
 }
 
-/** Counts an open Play page while mounted (analysis runs only while one is open). */
+/**
+ * Counts an open Play page while mounted (analysis runs only while one is open). When the
+ * last one closes, a hint is taken back: it belongs to the position it was asked for, and
+ * another game opened later (while nothing searches) must not show it.
+ */
 export function addAnalysisViewer(): () => void {
   useAnalysisStore.setState((s) => ({ viewers: s.viewers + 1 }));
-  return () => useAnalysisStore.setState((s) => ({ viewers: s.viewers - 1 }));
+  return () =>
+    useAnalysisStore.setState((s) => ({
+      viewers: s.viewers - 1,
+      hintStep: s.viewers <= 1 ? 0 : s.hintStep,
+    }));
 }
 
 /** Follow a board while its page is open. Temporary search options belong
