@@ -6,7 +6,7 @@
  */
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
-import { setTransportFactory } from "@/engine/engineStore";
+import { setTransportFactory, useEngineStore } from "@/engine/engineStore";
 import { FakeEngineTransport } from "@/engine/testing/fakeEngine";
 import { useGameStore } from "@/features/game/gameStore";
 import { mockCommands } from "@/lib/bindings";
@@ -76,6 +76,42 @@ describe("the phone's computer opponent while the app is hidden", () => {
   });
 });
 
+describe("a Stockfish that could not start", () => {
+  it("is started again for the next game or a take-back: the computer moves, or the reason stays", async () => {
+    mockCommands({ enginesList: () => [stockfish] });
+    let broken = true;
+    let starts = 0;
+    setTransportFactory(() => {
+      starts++;
+      if (broken) throw new Error("no such program");
+      return new FakeEngineTransport({ thinkMs: 5 });
+    });
+    renderHook(() => usePhoneOpponent(true));
+    act(() => game().startGame({ color: "black", level: 1 }));
+    const reason = "Reopen Play to restart Stockfish.";
+    await waitFor(() => expect(game().engineError).toBe(reason));
+    // Still broken: tried once more, and said again.
+    const before = starts;
+    act(() => game().startGame({ color: "black", level: 2 }));
+    await waitFor(() => expect(starts).toBeGreaterThan(before));
+    await waitFor(() => expect(game().engineError).toBe(reason));
+    act(() => game().startGame({ color: "white", level: 1 }));
+    await waitFor(() => expect(game().engineError).toBe(reason));
+    act(() => void game().tryMove("e2", "e4"));
+    expect(game().engineError).toBe(reason);
+    // Working again.
+    broken = false;
+    act(() => game().takeBack());
+    act(() => void game().tryMove("d2", "d4"));
+    await waitFor(() => expect(game().game.moves).toHaveLength(2), { timeout: 5_000 });
+    expect(game().engineError).toBeNull();
+    const working = starts;
+    act(() => game().startGame({ color: "black", level: 1 }));
+    await waitFor(() => expect(game().game.moves).toHaveLength(1), { timeout: 5_000 });
+    expect(starts).toBe(working); // the same Stockfish plays on
+  });
+});
+
 describe("Maia on the phone", () => {
   const answered = (move: string) =>
     mockCommands({
@@ -115,6 +151,19 @@ describe("Maia on the phone", () => {
     await new Promise((r) => setTimeout(r, 100));
     expect(game().game.moves).toHaveLength(1);
     expect(started).toHaveLength(0);
+  });
+
+  it("after a Stockfish that waits for your move: Maia is asked once, and moves once", async () => {
+    const { calls } = answered("d2d4");
+    const started = engines();
+    renderHook(() => usePhoneOpponent(true));
+    act(() => game().startGame({ color: "white", level: 1 }));
+    await waitFor(() => expect(useEngineStore.getState().connection).not.toBeNull());
+    await new Promise((r) => setTimeout(r, 50));
+    act(() => game().startGame({ color: "black", level: 1, maia: 600 }));
+    await waitFor(() => expect(game().game.moves.map((m) => m.uci)).toEqual(["d2d4"]), { timeout: 5_000 });
+    expect(calls.filter((c) => c.command === "maiaAnswer")).toHaveLength(1);
+    expect(searches(started[0])).toHaveLength(0);
   });
 
   it("from Stockfish to Maia and back: each game has its own opponent", async () => {

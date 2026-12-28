@@ -14,6 +14,8 @@ export const MAIA_RATINGS: readonly number[] = [
 export const DEFAULT_MAIA_RATING = 1000;
 /** It answers in milliseconds; a move at once feels strange. */
 export const MAIA_MIN_THINK_MS = 700;
+/** Loading its file and answering takes about 1.5 s on a slow phone. */
+const MAIA_TIMEOUT_MS = 20_000;
 
 export const isMaiaRating = (v: unknown): v is number => MAIA_RATINGS.includes(v as number);
 export const maiaName = (rating: number): string => `Maia ${rating}`;
@@ -34,7 +36,14 @@ export function maiaQuestion(game: Game, ply: number): { fens: string[]; moves: 
 /** What players of `rating` choose after `ply` moves, the likeliest first. */
 export async function humanMoves(game: Game, ply: number, rating: number): Promise<HumanMove[]> {
   const { fens, moves } = maiaQuestion(game, ply);
-  const answer = await commands.maiaAnswer(fens, moves, rating);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<never>((_, reject) => {
+    const error = new Error("Maia did not answer. Take your move back or start a new game to ask it again.");
+    timer = setTimeout(() => reject(error), MAIA_TIMEOUT_MS);
+  });
+  const answer = await Promise.race([commands.maiaAnswer(fens, moves, rating), late]).finally(() =>
+    clearTimeout(timer),
+  );
   return moves.map((uci, i) => ({ uci, chance: answer.moves[i] ?? 0 })).sort((a, b) => b.chance - a.chance);
 }
 

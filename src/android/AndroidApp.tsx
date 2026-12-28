@@ -308,6 +308,10 @@ function LocalBoard({ analyse, join }: { analyse: () => void; join: () => void }
   const analysePosition =
     computer && (showEvalBar || linesOn || (!hidden && (showMoveFeedback || analysis.hintStep > 0)));
   const failed = usePhoneAnalysis(analysePosition);
+  // A hint is for the position it was asked in. The analysis takes it back on a move, but it is not
+  // there to see another saved game being opened, nor when Stockfish could not start.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `game` is what the hint belongs to
+  useEffect(() => () => useAnalysisStore.setState({ hintStep: 0 }), [game]);
   // Follow the displayed position, including when stepping through the game.
   const line = useMemo(() => game.moves.slice(0, base.ply).map((move) => move.uci), [game.moves, base.ply]);
   useEngineHelp(analysePosition, game.startFen, line, base.fen, linesOn ? engineLineCount : 1);
@@ -366,7 +370,7 @@ function LocalBoard({ analyse, join }: { analyse: () => void; join: () => void }
   const noHint =
     step === 0 || hintMove
       ? null
-      : analysis.status === "error"
+      : analysis.status === "error" || failed
         ? "No hint: Stockfish is not running."
         : analysis.fen === shown.fen && analysis.timeUp !== null
           ? "Time's up: no move found."

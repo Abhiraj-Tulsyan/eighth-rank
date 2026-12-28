@@ -9,7 +9,7 @@
 //! and run by `rten` (pure Rust, the same on every system).
 use std::sync::{Arc, Mutex};
 
-use rten::{Model, RunOptions, ThreadPool, Value};
+use rten::{Model, Value};
 use rten_tensor::NdTensor;
 use rten_tensor::prelude::*;
 use serde::Serialize;
@@ -104,11 +104,10 @@ fn run(model: &Model, tokens: Vec<f32>, rating: f32) -> AppResult<(Vec<f32>, Vec
         (node("self_elo")?, elo().into()),
         (node("oppo_elo")?, elo().into()),
     ];
-    // One thread: a move takes a few milliseconds, and Stockfish may be judging.
-    let options =
-        RunOptions::default().with_thread_pool(Some(ThreadPool::with_num_threads(1).into()));
+    // On one thread (startup_env.rs, MainActivity.kt): a move takes about 10 ms on a computer and
+    // 250 ms on a slow phone, and Stockfish may be judging.
     let [policy, value] = model
-        .run_n(inputs, [node("policy")?, node("value")?], Some(options))
+        .run_n(inputs, [node("policy")?, node("value")?], None)
         .map_err(failed)?;
     let numbers = |v: Value, n: usize| {
         let v = v.into_tensor::<f32>().map(|t| t.to_vec());

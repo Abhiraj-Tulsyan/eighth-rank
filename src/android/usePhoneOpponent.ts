@@ -38,10 +38,14 @@ export function usePhoneOpponent(enabled: boolean) {
         stopMoves = startComputerOpponent({
           getConnection: () => connection,
           subscribeEngine: () => () => {},
+          stockfishOnly: true,
         });
       };
       void start().catch(() => {
-        if (active) useGameStore.getState().setEngineError("Reopen Play to restart Stockfish.");
+        if (!active) return;
+        useGameStore.getState().setEngineError("Reopen Play to restart Stockfish.");
+        // A new game and a take-back clear that sentence, so they start Stockfish again.
+        stopMoves = useGameStore.subscribe((s) => s.engineError === null && sync());
       });
       stop = () => {
         active = false;

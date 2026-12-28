@@ -291,6 +291,51 @@ describe("Maia as the opponent", () => {
     expect(searches()).toBe(1);
   });
 
+  it("no answer at all: after 20 seconds the page says so, and taking back asks again", async () => {
+    vi.useFakeTimers();
+    try {
+      const asked = slowMaia();
+      stop = startComputerOpponent({ getConnection: () => null, subscribeEngine: () => () => {} });
+      store().startGame({ color: "white", level: 3, maia: 1000 });
+      store().tryMove("e2", "e4");
+      await vi.advanceTimersByTimeAsync(19_900);
+      expect(store()).toMatchObject({ thinking: true, engineError: null });
+      await vi.advanceTimersByTimeAsync(200);
+      expect(store()).toMatchObject({
+        thinking: false,
+        engineError: "Maia did not answer. Take your move back or start a new game to ask it again.",
+      });
+      asked[0]?.answer("e7e5"); // too late
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(sans()).toEqual(["e4"]);
+      store().takeBack();
+      store().tryMove("d2", "d4");
+      await vi.advanceTimersByTimeAsync(0);
+      expect(asked).toHaveLength(2);
+      asked[1]?.answer("d7d5");
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(sans()).toEqual(["d4", "d5"]);
+      expect(vi.getTimerCount()).toBe(0); // nothing goes on waiting after an answer
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("an old question that fails during a Stockfish game does not reset Stockfish", async () => {
+    const asked = slowMaia();
+    const { engine } = await setup();
+    store().startGame({ color: "black", level: 2, maia: 1000 });
+    await vi.waitFor(() => expect(asked).toHaveLength(1));
+    store().startGame({ color: "black", level: 2 });
+    await vi.waitFor(() => expect(sans()).toEqual(["a3"]));
+    asked[0]?.fail(new Error("too late"));
+    await settle();
+    store().tryMove("e7", "e5");
+    await vi.waitFor(() => expect(sans()).toHaveLength(3));
+    expect(engine.newGames).toBe(1);
+    expect(store().engineError).toBeNull();
+  });
+
   it("a failure is told and Stockfish does not step in; a take-back tries again", async () => {
     const asked = slowMaia();
     const { engine } = await setup();

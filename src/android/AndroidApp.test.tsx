@@ -770,6 +770,75 @@ it("a hint says there is none when Stockfish is not running", async () => {
   expect(screen.getByText("No hint: Stockfish is not running.")).toBeVisible();
   expect(screen.queryByRole("button", { name: "Show where" })).toBeNull();
 });
+it("a hint says there is none when Stockfish cannot even be found, only for the position it was asked in", async () => {
+  mockCommands({
+    settingsGetAll: () => [],
+    gamesList: () => [],
+    gamesSave: () => "g",
+    enginesList: () => Promise.reject(new Error("the list cannot be read")),
+    maiaAnswer: ({ moves }) => ({
+      moves: moves.map((m) => (m === "c7c5" ? 1 : 0)),
+      win: 0,
+      draw: 0,
+      loss: 1,
+    }),
+  });
+  renderWithMantine(<AndroidApp />);
+  await screen.findByText("White to move");
+  act(() => useGameStore.getState().startGame({ color: "white", level: 3, maia: 1000 }));
+  await screen.findByText("Stockfish analysis could not start.");
+  fireEvent.click(screen.getByRole("button", { name: "Hint" }));
+  expect(screen.getByText("No hint: Stockfish is not running.")).toBeVisible();
+  expect(screen.queryByRole("button", { name: "Show where" })).toBeNull();
+  // Your next turn: nobody asked for a hint there.
+  act(() => void useGameStore.getState().tryMove("e2", "e4"));
+  expect(await screen.findByRole("button", { name: "Hint" }, { timeout: 5_000 })).toBeEnabled();
+  expect(useGameStore.getState().game.moves.map((m) => m.san)).toEqual(["e4", "c5"]);
+  expect(screen.queryByText("No hint: Stockfish is not running.")).toBeNull();
+});
+it("a hint stays with its game: another saved game opens without one", async () => {
+  const store = useGameStore.getState();
+  store.startGame({ color: "white", level: 3, maia: 1000 });
+  for (const [from, to, answer] of [["d2", "d4", "d7d5"]] as const) {
+    store.tryMove(from, to);
+    store.applyComputerMove(answer, useGameStore.getState().generation);
+  }
+  const saved = toGameInput(useGameStore.getState(), "Stockfish");
+  store.newBoard();
+  setTransportFactory(() => new FakeEngineTransport({ thinkMs: 5 }));
+  const row = {
+    ...saved,
+    id: "saved",
+    createdAt: 123,
+    updatedAt: 456,
+    engineSetupJson: saved.engineSetupJson ?? null,
+    startFen: null,
+    termination: null,
+  };
+  mockCommands({
+    settingsGetAll: () => [],
+    enginesList: () => [
+      { id: 1, name: "Stockfish 19", path: "bundled:stockfish", isBundled: true, optionsJson: "{}" },
+    ],
+    gamesList: () => [{ ...row, moveCount: 2, online: false, source: null } as never],
+    gamesGet: () => row as never,
+    gamesSave: () => "g",
+  });
+  const { container } = renderWithMantine(<AndroidApp />);
+  await screen.findByText("White to move");
+  act(() => useGameStore.getState().startGame({ color: "white", level: 3 }));
+  fireEvent.click(await screen.findByRole("button", { name: "Hint" }));
+  await waitFor(() => expect(screen.getByRole("button", { name: "Show where" })).toBeEnabled());
+  fireEvent.click(screen.getByRole("button", { name: "Show where" }));
+  await waitFor(() => expect(useAnalysisStore.getState().hintStep).toBe(2));
+  fireEvent.click(screen.getByRole("button", { name: "Games" }));
+  fireEvent.click(await screen.findByRole("button", { name: /Maia 1000/ }));
+  await waitFor(() => expect(useGameStore.getState().game.moves.map((m) => m.san)).toEqual(["d4", "d5"]));
+  await waitFor(() => expect(screen.getByTestId("play-score")).toHaveTextContent(/\d/));
+  expect(await screen.findByRole("button", { name: "Hint" })).toBeEnabled();
+  expect(useAnalysisStore.getState().hintStep).toBe(0);
+  expect(container.querySelector("cg-board square.hint, svg.cg-shapes line")).toBeNull();
+});
 it("names the engines, their licences and their source in Help and about", async () => {
   const open = vi.fn(async () => {});
   setLinkOpener(open);

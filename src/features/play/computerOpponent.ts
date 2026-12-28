@@ -18,6 +18,8 @@ export interface ComputerOpponentDeps {
   getConnection: () => EngineConnection | null;
   /** Re-checks whenever this fires (e.g. the engine becomes ready). */
   subscribeEngine: (listener: () => void) => () => void;
+  /** Leaves games against Maia alone: on a phone they have an opponent without a Stockfish. */
+  stockfishOnly?: boolean;
   sleep?: (ms: number) => Promise<void>;
   now?: () => number;
   /**
@@ -105,7 +107,7 @@ export function startComputerOpponent(deps: ComputerOpponentDeps): () => void {
         // Never empty: without an error, check() would ask again at once, for ever.
         store.getState().setEngineError(errorMessage(err) || "It gave no reason.");
       }
-      configured = null;
+      if (connection) configured = null;
     } finally {
       if (running?.generation === generation) running = null;
       // Stopped, the page may already be thinking with another opponent.
@@ -131,6 +133,7 @@ export function startComputerOpponent(deps: ComputerOpponentDeps): () => void {
       running = null; // Maia's old answer is dropped whenever it comes: the new game does not wait for it
     }
     if (running || s.mode !== "vs_engine" || outcomeOf(s.game) || s.engineError) return;
+    if (deps.stockfishOnly && s.maia !== null) return;
     if (currentPosition(s.game).turn === s.playerColor) return;
     const connection = s.maia === null ? deps.getConnection() : null;
     if (s.maia === null && !connection) return; // waits until the engine is ready

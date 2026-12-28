@@ -222,3 +222,52 @@ fn answers_again_after_a_panic() {
     assert!(panicked.is_err());
     maia.answer(shipped, &r.fens, &moves, 1000).unwrap();
 }
+
+/// One worker thread for all questions together: Stockfish may need the other cores.
+/// It runs in a program of its own, where nothing else has started the workers.
+#[cfg(target_os = "linux")]
+#[test]
+fn all_questions_share_one_worker_thread() {
+    const ALONE: &str = "MAIA_THREADS_ALONE";
+    if std::env::var_os(ALONE).is_none() {
+        let name = "maia::tests::all_questions_share_one_worker_thread";
+        let run = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([name, "--exact", "--nocapture"])
+            .env(ALONE, "1")
+            .env(crate::startup_env::RTEN_THREADS_ENV, "1")
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&run.stdout);
+        assert!(run.status.success() && said.contains("1 passed"), "{said}");
+        return;
+    }
+    // path-ok: only Linux has it
+    let workers = || {
+        let tasks = std::fs::read_dir("/proc/self/task").unwrap();
+        tasks
+            .filter_map(|t| std::fs::read_to_string(t.ok()?.path().join("comm")).ok())
+            .filter(|name| name.starts_with("rten"))
+            .count()
+    };
+    let maia = Maia::default();
+    let r = &references()[2];
+    let moves: Vec<String> = r.moves.keys().cloned().collect();
+    let done = std::sync::atomic::AtomicUsize::new(0);
+    let most = std::thread::scope(|s| {
+        for _ in 0..4 {
+            s.spawn(|| {
+                for _ in 0..10 {
+                    maia.answer(shipped, &r.fens, &moves, r.rating).unwrap();
+                }
+                done.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            });
+        }
+        let mut most = 0;
+        while done.load(std::sync::atomic::Ordering::SeqCst) < 4 {
+            most = most.max(workers());
+            std::thread::yield_now();
+        }
+        most
+    });
+    assert_eq!(most, 1);
+}
