@@ -788,7 +788,7 @@ pub fn pre_update_backup(
     };
     log::info!("pre-update backup written and verified: {}", dest.display());
     // Old backups going is housekeeping: it never stops the update.
-    match backup::prune(backups_dir, BACKUP_KIND, BACKUPS_KEPT) {
+    match backup::prune(backups_dir, BACKUP_KIND, BACKUPS_KEPT, Some(&dest)) {
         Ok(removed) => {
             for path in removed {
                 log::info!("removed an older pre-update backup: {}", path.display());

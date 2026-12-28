@@ -113,8 +113,9 @@ fn taken_at(name: &str) -> Option<(String, u32)> {
 
 /// Keeps the newest `keep` backups whose names start with `<kind>-` in `dir`
 /// and deletes the older ones. Files of other kinds, and files whose names do
-/// not carry a backup time, are never touched. Returns what was deleted.
-pub fn prune(dir: &Path, kind: &str, keep: usize) -> AppResult<Vec<PathBuf>> {
+/// not carry a backup time, are never touched. `made`, the one just written,
+/// is always kept. Returns what was deleted.
+pub fn prune(dir: &Path, kind: &str, keep: usize, made: Option<&Path>) -> AppResult<Vec<PathBuf>> {
     if !valid_prefix(kind) {
         return Err(AppError::InvalidInput(format!("bad backup kind: {kind:?}")));
     }
@@ -137,7 +138,8 @@ pub fn prune(dir: &Path, kind: &str, keep: usize) -> AppResult<Vec<PathBuf>> {
             found.push((at, entry.path()));
         }
     }
-    found.sort();
+    // The one just made is the newest, whatever its name says: the clock may have gone back.
+    found.sort_by_key(|(at, path)| (Some(path.as_path()) == made, at.clone()));
     let excess = found.len().saturating_sub(keep);
     let mut removed = Vec::new();
     for (_, path) in found.into_iter().take(excess) {
@@ -236,7 +238,7 @@ mod tests {
         for name in names {
             std::fs::write(dir.path().join(name), b"x").unwrap();
         }
-        let removed = prune(dir.path(), "pre-update", 3).unwrap();
+        let removed = prune(dir.path(), "pre-update", 3, None).unwrap();
         let removed: Vec<_> = removed
             .iter()
             .map(|p| p.file_name().unwrap().to_str().unwrap().to_owned())
@@ -252,14 +254,14 @@ mod tests {
         assert_eq!(left, expected);
 
         // Fewer than `keep`: nothing goes. A missing folder is not an error.
-        assert!(prune(dir.path(), "pre-update", 3).unwrap().is_empty());
+        assert!(prune(dir.path(), "pre-update", 3, None).unwrap().is_empty());
         assert!(
-            prune(&dir.path().join("none"), "pre-update", 3)
+            prune(&dir.path().join("none"), "pre-update", 3, None)
                 .unwrap()
                 .is_empty()
         );
         assert!(matches!(
-            prune(dir.path(), "../x", 3),
+            prune(dir.path(), "../x", 3, None),
             Err(AppError::InvalidInput(_))
         ));
     }

@@ -451,6 +451,29 @@ fn after_a_migration_only_the_newest_three_pre_migration_backups_are_kept() {
 }
 
 #[test]
+fn the_backup_just_made_is_kept_when_the_clock_went_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let db_path = dir.path().join(DB_FILE_NAME);
+    std::fs::copy(fixture_path(1), &db_path).unwrap();
+    let backups = dir.path().join(BACKUPS_DIR_NAME);
+    std::fs::create_dir_all(&backups).unwrap();
+    // Made while the computer's clock was ahead (2027); it says December 2025 now.
+    for month in 1..=3 {
+        std::fs::write(
+            backups.join(format!(
+                "pre-migration-v1-to-v2-20270{month}01-000000-000.db"
+            )),
+            b"x",
+        )
+        .unwrap();
+    }
+    let (_conn, report) = open(&db_path, &backups, 1_765_372_500_042).unwrap();
+    let made = report.backup.expect("a backup before migrating");
+    assert!(made.exists(), "{} is gone", made.display());
+    assert_eq!(names_in(&backups).len(), 3);
+}
+
+#[test]
 fn without_a_migration_no_backup_is_removed() {
     let dir = tempfile::tempdir().unwrap();
     let db_path = dir.path().join(DB_FILE_NAME);

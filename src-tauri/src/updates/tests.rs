@@ -310,6 +310,21 @@ fn the_pre_update_backup_is_verified_named_by_versions_and_only_the_last_three_a
     );
 }
 
+#[test]
+fn the_pre_update_backup_just_made_is_kept_when_the_clock_went_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = state_with_marker(dir.path());
+    let backups = state.data_dir.join(crate::db::BACKUPS_DIR_NAME);
+    let db = state.db.as_ref().unwrap();
+    // Three made while the computer's clock was ahead, then one after it was put right.
+    for day in 400..403 {
+        pre_update_backup(db, &backups, "0.3.0", "0.3.1", NOW + day * 86_400_000).unwrap();
+    }
+    let made = pre_update_backup(db, &backups, "0.3.1", "0.4.0", NOW).unwrap();
+    assert!(made.exists(), "{} is gone", made.display());
+    assert_eq!(file_names(&backups).len(), 3);
+}
+
 // ---------------------------------------------------------------------------
 // Download, then backup, then install: in that order, and nothing after a failure
 // ---------------------------------------------------------------------------
