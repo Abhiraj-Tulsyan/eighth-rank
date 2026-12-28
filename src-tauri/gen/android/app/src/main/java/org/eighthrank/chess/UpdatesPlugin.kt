@@ -1,15 +1,45 @@
 package org.eighthrank.chess
 
 import android.app.Activity
+import android.app.PendingIntent
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.content.pm.PackageInstaller
+import android.content.pm.PackageInstaller.SessionParams
 import android.os.Build
+import android.view.WindowManager
+import androidx.appcompat.app.AppCompatActivity
+import androidx.core.content.ContextCompat
+import androidx.core.content.IntentCompat
 import app.tauri.annotation.Command
+import app.tauri.annotation.InvokeArg
 import app.tauri.annotation.TauriPlugin
+import app.tauri.plugin.Channel
 import app.tauri.plugin.Invoke
 import app.tauri.plugin.Plugin
+import java.io.IOException
+import java.net.HttpURLConnection
+import java.net.URL
 
-/** Android supplies only the install source. Rust checks the same release for both packages. */
+@InvokeArg
+class NewVersion {
+    lateinit var url: String
+    lateinit var onProgress: Channel
+}
+
+/**
+ * Android's part of an update: where this copy came from, and installing a newer APK over it.
+ * Rust decides if there is one and gives its address. Android itself refuses a file that is
+ * broken, older, or signed with another key, and keeps the installed copy and its data.
+ */
 @TauriPlugin
 class UpdatesPlugin(private val host: Activity) : Plugin(host) {
+    private var running: Download? = null
+    private var visible = true
+    private var question: Intent? = null
+
     @Command
     fun installer(invoke: Invoke) {
         val manager = host.packageManager
@@ -20,5 +50,145 @@ class UpdatesPlugin(private val host: Activity) : Plugin(host) {
             manager.getInstallerPackageName(host.packageName)
         }
         invoke.resolveObject(source.orEmpty())
+    }
+
+    /** Answers only when it did not work: an update that did closes the app. */
+    @Command
+    fun install(invoke: Invoke) {
+        // Google Play updates its own copies and allows no other way (app/build.gradle.kts).
+        if (!BuildConfig.SELF_UPDATE) return invoke.reject("not in this copy", "failed")
+        val version = invoke.parseArgs(NewVersion::class.java)
+        running?.cancelled = true
+        running = Download(version.url, version.onProgress, invoke).also { it.start() }
+        host.runOnUiThread { host.window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
+    }
+
+    @Command
+    fun cancel(invoke: Invoke) {
+        running?.cancelled = true
+        invoke.resolve()
+    }
+
+    override fun onPause(activity: AppCompatActivity) {
+        visible = false
+    }
+
+    override fun onResume(activity: AppCompatActivity) {
+        visible = true
+        ask()
+    }
+
+    /** Android's own question. An app in the background may not open a screen: it waits. */
+    private fun ask() {
+        if (!visible) return
+        question?.let(host::startActivity)
+        question = null
+    }
+
+    /** Writes the APK straight into Android's installer: nothing of it stays in the app's files. */
+    private inner class Download(
+        private val url: String,
+        private val progress: Channel,
+        private val invoke: Invoke,
+    ) : Thread("update") {
+        @Volatile var cancelled = false
+
+        override fun run() {
+            val installer = host.packageManager.packageInstaller
+            // One that nobody answered stays for ever, with its 200 MB.
+            for (old in installer.mySessions) runCatching { installer.abandonSession(old.sessionId) }
+            var id = -1
+            var failure = "network"
+            try {
+                val connection = URL(url).openConnection() as HttpURLConnection
+                connection.connectTimeout = TIMEOUT_MS
+                connection.readTimeout = TIMEOUT_MS
+                connection.setRequestProperty("Accept-Encoding", "identity")
+                val size = connection.contentLengthLong
+                if (connection.responseCode != 200 || size <= 0) throw IOException("no APK")
+                val wanted = SessionParams(SessionParams.MODE_FULL_INSTALL)
+                wanted.setAppPackageName(host.packageName)
+                wanted.setSize(size)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S)
+                    wanted.setRequireUserAction(SessionParams.USER_ACTION_NOT_REQUIRED)
+                failure = "space" // Android makes room for `size` now, or refuses.
+                id = installer.createSession(wanted)
+                failure = "network"
+                installer.openSession(id).use { session ->
+                    session.openWrite("8th-rank.apk", 0, size).use { file ->
+                        connection.inputStream.use { copy(it, file, size) }
+                        session.fsync(file)
+                    }
+                    if (cancelled) throw IOException("cancelled")
+                    failure = "failed"
+                    listen(id, invoke)
+                    val answer = PendingIntent.getBroadcast(
+                        host,
+                        id,
+                        Intent(ANSWER + id).setPackage(host.packageName),
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) PendingIntent.FLAG_MUTABLE else 0,
+                    )
+                    session.commit(answer.intentSender)
+                }
+                progress.sendObject(100)
+            } catch (e: Exception) {
+                if (id >= 0) runCatching { installer.abandonSession(id) }
+                invoke.reject(e.toString(), if (cancelled) "cancelled" else failure)
+            }
+            host.runOnUiThread {
+                if (running === this) host.window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            }
+        }
+
+        private fun copy(from: java.io.InputStream, to: java.io.OutputStream, size: Long) {
+            val part = ByteArray(1 shl 16)
+            var done = 0L
+            var told = -1
+            while (true) {
+                val read = from.read(part)
+                if (cancelled) throw IOException("cancelled")
+                if (read < 0) break
+                to.write(part, 0, read)
+                done += read
+                // 100 is for a finished download that Android has taken over.
+                val percent = (done * 100 / size).toInt().coerceAtMost(99)
+                if (percent != told) progress.sendObject(percent)
+                told = percent
+            }
+            if (done != size) throw IOException("cut short")
+        }
+    }
+
+    private fun listen(id: Int, invoke: Invoke) {
+        val answers = object : BroadcastReceiver() {
+            override fun onReceive(context: Context, answer: Intent) {
+                val status = answer.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE)
+                if (status == PackageInstaller.STATUS_PENDING_USER_ACTION) {
+                    question = IntentCompat.getParcelableExtra(answer, Intent.EXTRA_INTENT, Intent::class.java)
+                    return ask()
+                }
+                host.unregisterReceiver(this)
+                when (status) {
+                    PackageInstaller.STATUS_SUCCESS -> invoke.resolve()
+                    PackageInstaller.STATUS_FAILURE_ABORTED -> invoke.reject("not allowed", "cancelled")
+                    PackageInstaller.STATUS_FAILURE_STORAGE -> invoke.reject("no room", "space")
+                    else -> invoke.reject(
+                        answer.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE) ?: "status $status",
+                        "failed",
+                    )
+                }
+            }
+        }
+        ContextCompat.registerReceiver(
+            host,
+            answers,
+            IntentFilter(ANSWER + id),
+            ContextCompat.RECEIVER_NOT_EXPORTED,
+        )
+    }
+
+    private companion object {
+        const val ANSWER = "org.eighthrank.chess.UPDATE_ANSWER."
+        const val TIMEOUT_MS = 20_000
     }
 }

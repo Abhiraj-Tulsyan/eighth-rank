@@ -14,7 +14,7 @@ import {
   IconVersions,
 } from "@tabler/icons-react";
 import { getVersion } from "@tauri-apps/api/app";
-import { type ReactNode, useEffect, useRef, useState } from "react";
+import { type ReactNode, useEffect, useState } from "react";
 import { ExternalLink } from "@/app/ExternalLink";
 import { EngineSettingsFields, MoveFeedbackSwitch } from "@/features/analysis/EngineSettings";
 import { CreditEntry } from "@/features/credits/CreditsPage";
@@ -22,9 +22,9 @@ import { ENGINE_CREDITS } from "@/features/credits/credits";
 import { ChesscomAccount } from "@/features/imports/ChesscomAccount";
 import { online } from "@/features/online/backend";
 import { useCallStore, voiceElsewhere } from "@/features/online/callStore";
-import { onlineGameInProgress, useOnlineStore } from "@/features/online/onlineStore";
+import { useOnlineStore } from "@/features/online/onlineStore";
 import { useReportIssueStore, useRequestFeatureStore } from "@/features/report/userReportStore";
-import { useClassroom, useSessionInProgress } from "@/features/sessions/classroom";
+import { useSessionInProgress } from "@/features/sessions/classroom";
 import { BoardSoundSettings } from "@/features/settings/BoardSoundSettings";
 import { GameSettings } from "@/features/settings/GameSettings";
 import { PlayerNameSetting } from "@/features/settings/PlayerNameSetting";
@@ -33,6 +33,7 @@ import { allowed, useFamily } from "@/lib/family";
 import { openLink, PRIVACY_URL, RELEASES_URL, SUPPORT_URL } from "@/lib/links";
 import classes from "./AndroidApp.module.css";
 import { ParentControls } from "./FamilyControls";
+import { onlineBusy, UPDATE_BLOCKED, updateBlocked, updatePhone } from "./PhoneUpdate";
 import { directReports, requestUpdate, type UpdateStatus } from "./phoneServices";
 
 /** The parts of Settings, in the order of its menu. */
@@ -69,10 +70,6 @@ export function EvaluationSwitches() {
   );
 }
 
-function onlineBusy(s: ReturnType<typeof useOnlineStore.getState>) {
-  return s.dialogOpen || !!s.dialogGame || onlineGameInProgress(s);
-}
-
 const FEEDBACK_KEY = "android.feedback.v1";
 const DAY = 86_400_000;
 const SUPPORT_KEY = "android.support.v1";
@@ -102,9 +99,7 @@ export async function reminderOnLaunch(resuming: boolean, onlineEnabled: boolean
       (!feedbackDue && !supportDue) ||
       resuming ||
       (onlineEnabled && (await online().games()).some((g) => g.running && !g.over)) ||
-      onlineBusy(useOnlineStore.getState()) ||
-      useClassroom.getState().phase !== "idle" ||
-      voiceElsewhere(useCallStore.getState().calls, "")
+      updateBlocked()
     )
       return null;
     // Closing the app with the question still open also dismisses it.
@@ -225,32 +220,16 @@ export function PhoneSettings({
         ({ chatConsent }) => chatConsent?.phase === "open" || chatConsent?.phase === "inviting",
       ),
   );
-  const mounted = useRef(true);
-  useEffect(() => {
-    mounted.current = true;
-    return () => {
-      mounted.current = false;
-    };
-  }, []);
   const saveError = useSettingsStore((s) => s.saveError);
   const { settings, update } = useSettingsStore();
   const [status, setStatus] = useState<UpdateStatus | "checking" | "error" | null>(
     available ? "available" : null,
   );
   async function check() {
-    const install = status === "available";
+    if (status === "available") return updatePhone();
     setStatus("checking");
     try {
-      setStatus(
-        await requestUpdate(
-          install,
-          () =>
-            !mounted.current ||
-            onlineBusy(useOnlineStore.getState()) ||
-            useClassroom.getState().phase !== "idle" ||
-            !!voiceElsewhere(useCallStore.getState().calls, ""),
-        ),
-      );
+      setStatus(await requestUpdate(false, updateBlocked));
     } catch {
       setStatus("error");
     }
@@ -285,13 +264,13 @@ export function PhoneSettings({
       </Button>
       <Text role="status" size="sm" mt={6}>
         {status === "available" && blocked
-          ? "Finish your online game, call or session before updating."
+          ? UPDATE_BLOCKED
           : status === "preview"
             ? "This preview updates by installing a newer APK."
             : status === "current"
               ? "You’re up to date."
               : status === "error"
-                ? "Could not check or open the update. Try again."
+                ? "Could not check for an update. Try again."
                 : null}
       </Text>
     </Paper>

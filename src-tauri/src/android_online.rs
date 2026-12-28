@@ -10,45 +10,33 @@ pub(super) async fn latest_version<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
 ) -> Result<semver::Version, String> {
     let version = app.package_info().version.to_string();
-    let endpoint = app
-        .config()
-        .plugins
-        .0
-        .get("updater")
-        .and_then(|config| config["endpoints"][0].as_str())
-        .filter(|url| url.starts_with("https://"))
-        .ok_or(android_release::UNAVAILABLE)?
-        .to_owned();
     tauri::async_runtime::spawn_blocking(move || {
-        android_release::latest_version(&version, &endpoint)
+        android_release::latest_version(&version, &android_release::manifest_url())
     })
     .await
     .map_err(|_| android_release::UNAVAILABLE)?
 }
 
 // Only a debug build with the loopback relay can skip the release check.
-async fn require_current<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> Result<(), String> {
+async fn required_version<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+) -> Result<semver::Version, String> {
     if cfg!(feature = "online-test") {
-        return Ok(());
+        return Ok(app.package_info().version.clone());
     }
-    android_release::require_current(&app.package_info().version, &latest_version(app).await?)
+    latest_version(app).await
 }
 
 #[tauri::command]
 pub async fn online_gate(app: tauri::AppHandle) -> serde_json::Value {
-    match require_current(&app).await {
-        Ok(()) => serde_json::json!({"kind":"ok","version":env!("CARGO_PKG_VERSION")}),
-        Err(reason) => serde_json::json!({"kind":"checkFailed","reason":reason}),
-    }
+    android_release::gate(&app.package_info().version, required_version(&app).await)
 }
 
 pub(super) async fn checked_online_env<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     state: &AppState,
 ) -> Result<Env, crate::error::CommandError> {
-    require_current(app)
-        .await
-        .map_err(super::play_online::online_error)?;
+    android_release::require_current(&app.package_info().version, required_version(app).await)?;
     Ok(online_env(app, state))
 }
 

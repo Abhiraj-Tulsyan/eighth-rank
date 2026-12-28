@@ -36,6 +36,12 @@ androidComponents.onVariants { variant ->
     variant.sources.assets?.addGeneratedSourceDirectory(assetsTask, SharedAssets::output)
 }
 
+// The APK (assemble…) updates itself. The Google Play bundle (bundle…) must not even be able to:
+// without the two permissions, and R8 drops the code. Anything unclear counts as Google Play.
+val selfUpdate = gradle.startParameter.taskNames.let { tasks ->
+    tasks.isNotEmpty() && tasks.all { it.substringAfterLast(":").startsWith("assemble") }
+}
+
 android {
     compileSdk = 37
     ndkVersion = "29.0.14206865"
@@ -47,7 +53,10 @@ android {
         targetSdk = 37
         versionCode = tauriProperties.getProperty("tauri.android.versionCode", "1").toInt()
         versionName = tauriProperties.getProperty("tauri.android.versionName", "1.0")
+        buildConfigField("boolean", "SELF_UPDATE", "$selfUpdate")
     }
+    if (selfUpdate) for (type in listOf("debug", "release"))
+        sourceSets.getByName(type).manifest.srcFile("src/selfUpdate/AndroidManifest.xml")
     sourceSets.getByName("main").jniLibs.srcDir("../../../target/android-stockfish/19-universal/jniLibs")
     packaging {
         // Android must install the UCI executable into nativeLibraryDir.

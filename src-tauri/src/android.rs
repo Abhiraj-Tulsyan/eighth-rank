@@ -54,32 +54,58 @@ async fn android_update(
     app: tauri::AppHandle,
     updates: tauri::State<'_, AndroidUpdates>,
     install: bool,
+    on_progress: tauri::ipc::Channel<u8>,
 ) -> Result<String, String> {
-    use crate::online::android_release;
+    use crate::online::android_release::{self, Update};
+    use tauri::plugin::mobile::PluginInvokeError;
     use tauri_plugin_opener::OpenerExt;
-    if cfg!(debug_assertions) {
+    if cfg!(all(debug_assertions, not(feature = "online-test"))) {
         return Ok("preview".into());
     }
+    let latest = local::latest_version(&app).await?;
+    if !android_release::update_available(&app.package_info().version, &latest) {
+        return Ok("current".into());
+    }
     if !install {
-        let latest = local::latest_version(&app).await?;
-        return Ok(
-            if android_release::update_available(&app.package_info().version, &latest) {
-                "available"
-            } else {
-                "current"
-            }
-            .into(),
-        );
+        return Ok("available".into());
     }
     let installer: String = updates
         .0
         .run_mobile_plugin_async("installer", ())
         .await
         .map_err(|_| "Could not identify the installer.")?;
-    app.opener()
-        .open_url(android_release::update_page(&installer), None::<&str>)
-        .map_err(|_| "Could not open the update page.")?;
+    match android_release::update_from(&installer, &latest) {
+        Update::Page(url) => app
+            .opener()
+            .open_url(url, None::<&str>)
+            .map_err(|_| "Could not open the update page.")?,
+        // Its errors are codes: network, space, cancelled or failed (UpdatesPlugin.kt).
+        Update::Apk(url) => updates
+            .0
+            .run_mobile_plugin_async(
+                "install",
+                serde_json::json!({"url": url, "onProgress": on_progress}),
+            )
+            .await
+            .map_err(|error| {
+                log::warn!("the update did not work: {error}");
+                match error {
+                    PluginInvokeError::InvokeRejected(answer) => answer.code,
+                    _ => None,
+                }
+                .unwrap_or_else(|| "failed".into())
+            })?,
+    }
     Ok("available".into())
+}
+
+#[tauri::command]
+async fn android_update_cancel(updates: tauri::State<'_, AndroidUpdates>) -> Result<(), String> {
+    updates
+        .0
+        .run_mobile_plugin_async("cancel", ())
+        .await
+        .map_err(|e| e.to_string())
 }
 
 struct Documents(tauri::plugin::PluginHandle<tauri::Wry>);
@@ -290,6 +316,7 @@ pub fn run() {
                     user_report_about,
                     open_link,
                     android_update,
+                    android_update_cancel,
                     import_pgn,
                     export_pgn,
                     speak_move,

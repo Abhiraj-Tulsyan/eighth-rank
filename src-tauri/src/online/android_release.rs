@@ -1,11 +1,25 @@
 //! The mobile app uses the desktop release manifest to decide if it can go online.
 //! Google Play only controls delivery, which may be staged or absent on APK installs.
 
+use crate::error::{CommandError, ErrorKind};
 use semver::Version;
 use std::time::Duration;
 
+/// Where the releases are. The local test build (never a release: android.rs) has them on this computer.
+const RELEASES: &str = if cfg!(feature = "online-test") {
+    "http://127.0.0.1:18428"
+} else {
+    "https://github.com/Abhiraj-Tulsyan/eighth-rank/releases"
+};
+const PLAY: &str = "https://play.google.com/store/apps/details?id=org.eighthrank.chess";
+
 pub(crate) const UNAVAILABLE: &str =
     "Could not check the latest 8th Rank release. Check your connection and try again.";
+
+/// The manifest of the newest release, which desktop copies ask too.
+pub(crate) fn manifest_url() -> String {
+    format!("{RELEASES}/latest/download/latest.json")
+}
 
 pub(crate) fn latest_version(version: &str, url: &str) -> Result<Version, String> {
     let agent = crate::error_reports::relay_agent(version, Duration::from_secs(15));
@@ -30,21 +44,51 @@ pub(crate) fn update_available(installed: &Version, latest: &Version) -> bool {
     latest.cmp_precedence(installed).is_gt()
 }
 
-pub(crate) fn require_current(version: &Version, latest: &Version) -> Result<(), String> {
-    if update_available(version, latest) {
-        return Err(format!(
-            "Online play needs 8th Rank {latest}. You have {version}. Check for updates in Settings."
-        ));
+/// What the window gets when it asks to go online: `OnlineGate` (src/lib/bindings.ts), as
+/// much of it as a phone needs. Too old and not checked are two answers: Update and Retry.
+pub(crate) fn gate(installed: &Version, latest: Result<Version, String>) -> serde_json::Value {
+    match latest {
+        Err(reason) => serde_json::json!({"kind": "checkFailed", "reason": reason}),
+        Ok(latest) if update_available(installed, &latest) => serde_json::json!({
+            "kind": "updateNeeded",
+            "update": {"version": latest.to_string(), "currentVersion": installed.to_string()},
+        }),
+        Ok(_) => serde_json::json!({"kind": "ok", "version": installed.to_string()}),
     }
-    Ok(())
 }
 
-// No URL comes from the release manifest or the webview.
-pub(crate) fn update_page(installer: &str) -> &'static str {
+/// The same for a command about to go online. The kind says if an update helps.
+pub(crate) fn require_current(
+    installed: &Version,
+    latest: Result<Version, String>,
+) -> Result<(), CommandError> {
+    let refused = |kind, message| Err(CommandError { kind, message });
+    match latest {
+        Err(reason) => refused(ErrorKind::Online, reason),
+        Ok(latest) if update_available(installed, &latest) => refused(
+            ErrorKind::Update,
+            format!("Going online needs the newest 8th Rank ({latest}). You have {installed}."),
+        ),
+        Ok(_) => Ok(()),
+    }
+}
+
+/// How this copy gets the new version. No address comes from the release manifest or the webview.
+#[derive(Debug, PartialEq)]
+pub(crate) enum Update {
+    /// Google Play installed it: its page updates it.
+    Page(&'static str),
+    /// Android installs this file over the app.
+    Apk(String),
+}
+
+pub(crate) fn update_from(installer: &str, latest: &Version) -> Update {
     if installer == "com.android.vending" {
-        "https://play.google.com/store/apps/details?id=org.eighthrank.chess"
+        Update::Page(PLAY)
     } else {
-        "https://github.com/Abhiraj-Tulsyan/eighth-rank/releases/latest"
+        Update::Apk(format!(
+            "{RELEASES}/download/v{latest}/8th.Rank_{latest}_android.apk"
+        ))
     }
 }
 
@@ -73,8 +117,8 @@ mod tests {
         result
     }
 
-    fn check(response: &str, body: &str) -> Result<(), String> {
-        require_current(&Version::new(0, 9, 1), &fetch(response, body)?)
+    fn check(response: &str, body: &str) -> Result<(), CommandError> {
+        require_current(&Version::new(0, 9, 1), fetch(response, body))
     }
 
     #[test]
@@ -93,9 +137,10 @@ mod tests {
 
     #[test]
     fn only_the_install_source_selects_the_update_destination() {
+        let latest = Version::new(0, 9, 10);
         assert_eq!(
-            update_page("com.android.vending"),
-            "https://play.google.com/store/apps/details?id=org.eighthrank.chess"
+            update_from("com.android.vending", &latest),
+            Update::Page("https://play.google.com/store/apps/details?id=org.eighthrank.chess")
         );
         for installer in [
             "",
@@ -104,8 +149,8 @@ mod tests {
             "com.android.shell",
         ] {
             assert_eq!(
-                update_page(installer),
-                "https://github.com/Abhiraj-Tulsyan/eighth-rank/releases/latest"
+                update_from(installer, &latest),
+                Update::Apk("https://github.com/Abhiraj-Tulsyan/eighth-rank/releases/download/v0.9.10/8th.Rank_0.9.10_android.apk".into())
             );
         }
     }
@@ -114,24 +159,56 @@ mod tests {
     fn online_and_sessions_accept_current_or_newer_installs() {
         let config: serde_json::Value =
             serde_json::from_str(include_str!("../../tauri.conf.json")).unwrap();
-        assert_eq!(
-            config["plugins"]["updater"]["endpoints"][0],
-            "https://github.com/Abhiraj-Tulsyan/eighth-rank/releases/latest/download/latest.json"
-        );
+        assert_eq!(config["plugins"]["updater"]["endpoints"][0], manifest_url());
         for version in ["0.9.1", "v0.9.1", "0.9.0", "0.9.1-beta.1", "0.9.1+build.1"] {
             assert!(check("200 OK", &format!(r#"{{"version":"{version}"}}"#)).is_ok());
         }
         for version in ["0.9.2", "0.9.10", "0.10.0"] {
             let error = check("200 OK", &format!(r#"{{"version":"{version}"}}"#)).unwrap_err();
-            assert!(error.contains(version) && error.contains("0.9.1"));
+            assert_eq!(error.kind, ErrorKind::Update);
+            assert!(error.message.contains(version) && error.message.contains("0.9.1"));
         }
     }
 
     #[test]
     fn failure_does_not_grant_online_access() {
-        for body in ["{}", "invalid", r#"{"version":"malformed"}"#] {
-            assert!(check("200 OK", body).is_err());
+        for (response, body) in [
+            ("200 OK", "{}"),
+            ("200 OK", "invalid"),
+            ("200 OK", r#"{"version":"malformed"}"#),
+            ("503 Unavailable", r#"{"version":"0.9.2"}"#),
+        ] {
+            let error = check(response, body).unwrap_err();
+            assert_eq!(error.kind, ErrorKind::Online, "an update would not help");
+            assert_eq!(error.message, UNAVAILABLE);
         }
-        assert!(check("503 Unavailable", r#"{"version":"0.9.1"}"#).is_err());
+    }
+
+    /// Update is offered only when it helps, and Retry only when it can.
+    #[test]
+    fn the_window_is_told_apart_too_old_and_not_checked() {
+        let installed = Version::new(0, 9, 8);
+        let ask = |latest: Result<&str, &str>| {
+            gate(
+                &installed,
+                latest
+                    .map(|v| Version::parse(v).unwrap())
+                    .map_err(String::from),
+            )
+        };
+        assert_eq!(
+            ask(Ok("0.9.9")),
+            serde_json::json!({"kind": "updateNeeded", "update": {"version": "0.9.9", "currentVersion": "0.9.8"}})
+        );
+        for current in ["0.9.8", "0.9.7"] {
+            assert_eq!(
+                ask(Ok(current)),
+                serde_json::json!({"kind": "ok", "version": "0.9.8"})
+            );
+        }
+        assert_eq!(
+            ask(Err(UNAVAILABLE)),
+            serde_json::json!({"kind": "checkFailed", "reason": UNAVAILABLE})
+        );
     }
 }

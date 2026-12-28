@@ -76,6 +76,7 @@ import { OnlineAlerts } from "./OnlineAlerts";
 import { PhoneAnalysis, usePhoneAnalysis } from "./PhoneAnalysis";
 import { PhoneLearn } from "./PhoneLearn";
 import { EvaluationSwitches, FeedbackReminder, PhoneSettings, reminderOnLaunch } from "./PhoneSettings";
+import { PhoneUpdate, updatePhone } from "./PhoneUpdate";
 import { requestUpdate } from "./phoneServices";
 import { SavedGames } from "./SavedGames";
 import { usePhoneOpponent } from "./usePhoneOpponent";
@@ -174,7 +175,7 @@ function Play({ analyse }: { analyse: () => void }) {
   if (onlineEnabled && ((joining && !board) || phase !== "idle"))
     return (
       <div className={classes.online}>
-        <SessionsPage studentOnly onBack={() => setJoining(false)} />
+        <SessionsPage studentOnly onBack={() => setJoining(false)} onUpdate={updatePhone} />
       </div>
     );
   if (!board) return <LocalBoard join={() => setJoining(true)} analyse={analyse} />;
@@ -957,7 +958,8 @@ export function AndroidApp() {
           {ask && <AgeQuestion />}
           {!ask && reminder && <FeedbackReminder reminder={reminder} close={() => setReminder(null)} />}
           {onlineEnabled && <OnlineAlerts playing={page === "Play"} openPlay={() => setPage("Play")} />}
-          {onlineEnabled && <OnlineDialog phone />}
+          {onlineEnabled && <OnlineDialog phone onUpdate={updatePhone} />}
+          <PhoneUpdate />
           <main data-android-page={page.toLowerCase()}>
             <ErrorBoundary resetKey={page}>
               {page === "Play" && <Play analyse={() => setPage("Analysis")} />}

@@ -1,4 +1,4 @@
-import { invoke } from "@tauri-apps/api/core";
+import { Channel, invoke } from "@tauri-apps/api/core";
 import { nativeOnline, type OnlineBackend } from "@/features/online/backend";
 import { canCommunicate, lockedMessage } from "@/lib/family";
 
@@ -7,10 +7,16 @@ export type UpdateStatus = "current" | "available" | "preview";
 export const directReports =
   import.meta.env.VITE_ANDROID_RELEASE === "1" && import.meta.env.VITE_ANDROID_LOCAL !== "1";
 
+/** `progress`: the percentage downloaded, and 100 once Android has the file. */
+export const androidUpdate =
+  (progress: (percent: number) => void = () => {}) =>
+  (install: boolean) =>
+    invoke<UpdateStatus>("android_update", { install, onProgress: new Channel(progress) });
+
 export async function requestUpdate(
   install: boolean,
   blocked: () => boolean,
-  query = (apply: boolean) => invoke<UpdateStatus>("android_update", { install: apply }),
+  query = androidUpdate(),
 ): Promise<UpdateStatus> {
   if (install && blocked()) return "available";
   const status = await query(false);

@@ -42,6 +42,8 @@ interface Session {
   me: number | null;
   people: Participant_Serialize[];
   error: string | null;
+  /** The error is that this copy of 8th Rank is too old. */
+  outdated: boolean;
   showCode: boolean;
   expiresAt: number | null;
   muted: boolean;
@@ -57,6 +59,7 @@ const initial: Session = {
   me: null,
   people: [],
   error: null,
+  outdated: false,
   showCode: false,
   expiresAt: null,
   muted: false,
@@ -89,7 +92,8 @@ function enqueue(id: number, run: () => Promise<unknown>) {
       await run();
     })
     .catch((e) => {
-      if (generation === id) leaveSession(errorOf(e).message);
+      const { kind, message } = errorOf(e);
+      if (generation === id) leaveSession(message, kind === "update");
     });
 }
 
@@ -462,10 +466,10 @@ export function openSession(code: string | null, mobile = false) {
   });
 }
 
-export function leaveSession(error: string | null = null) {
+export function leaveSession(error: string | null = null, outdated = false) {
   resetPuzzles();
   const id = generation++;
-  useClassroom.setState({ ...initial, error });
+  useClassroom.setState({ ...initial, error, outdated });
   useSessionStore.getState().end();
   enqueue(id, () => commands.classroomLeave(id));
 }

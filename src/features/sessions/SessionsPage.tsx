@@ -21,6 +21,7 @@ import {
   IconArrowLeft,
   IconArrowsUpDown,
   IconChalkboard,
+  IconDownload,
   IconEraser,
   IconLogout,
   IconPassword,
@@ -55,16 +56,21 @@ import { MAX_STUDENTS, type SessionTab, useSessionStore } from "./sessionStore";
 
 const store = useSessionStore.getState;
 
-type SessionProps = { studentOnly?: boolean; onBack?: () => void };
+type SessionProps = {
+  studentOnly?: boolean;
+  onBack?: () => void;
+  /** Installs the newest version (a phone). */
+  onUpdate?: () => void;
+};
 
-export function SessionsPage({ studentOnly = false, onBack }: SessionProps) {
+export function SessionsPage({ studentOnly = false, ...actions }: SessionProps) {
   const live = useClassroom((s) => s.phase === "live");
-  return live ? <Session /> : <SessionsStart studentOnly={studentOnly} onBack={onBack} />;
+  return live ? <Session /> : <SessionsStart studentOnly={studentOnly} {...actions} />;
 }
 
-function SessionsStart({ studentOnly, onBack }: SessionProps) {
+function SessionsStart({ studentOnly, onBack, onUpdate }: SessionProps) {
   const sharing = useFamily(allowed);
-  const { phase, error } = useClassroom();
+  const { phase, error, outdated } = useClassroom();
   const name = useSettingsStore((s) => s.settings.playerName);
   const [input, setInput] = useState("");
   const reading = readCode(input);
@@ -109,6 +115,11 @@ function SessionsStart({ studentOnly, onBack }: SessionProps) {
       {error && (
         <Alert color="orange" data-testid="session-error">
           {error}
+          {outdated && onUpdate && (
+            <Button mt="sm" display="block" leftSection={<IconDownload size={16} />} onClick={onUpdate}>
+              Update
+            </Button>
+          )}
         </Alert>
       )}
       {!studentOnly && (
