@@ -41,6 +41,9 @@ export const MOTIFS = [
   "Overloading",
 ];
 export const ROUND_SECONDS = [60, 180, 300, 600];
+/** A student's clock starts when Start arrives, and an answer takes time to
+ * travel: a move that arrives this soon after zero still counts. */
+const LATE_MS = 1000;
 export type PreparedPuzzle = { fen: string; line: string[]; saved: boolean };
 
 type Link = {
@@ -242,7 +245,7 @@ export function createPuzzleRoom(link: Link) {
     const expired = (at = now()) => {
       const { phase, deadline } = get();
       if (phase !== "playing") return true;
-      if (deadline === null || at < deadline) return false;
+      if (deadline === null || at < deadline + LATE_MS) return false;
       get().finish();
       return true;
     };
@@ -363,7 +366,7 @@ export function createPuzzleRoom(link: Link) {
           review: null,
           visible: true,
         });
-        timer = setTimeout(() => get().finish(), seconds * 1000);
+        timer = setTimeout(() => get().finish(), seconds * 1000 + LATE_MS);
         for (const seat of seats) add(seat);
       },
       allow(allowed, id) {
@@ -381,6 +384,7 @@ export function createPuzzleRoom(link: Link) {
       handle(id, { round, seq, step, action }) {
         // Grade at receipt. Processing a last-millisecond solve can cross the deadline.
         const received = now();
+        const { deadline, seconds } = get();
         const p = get().players[id];
         if (
           !p ||
@@ -393,6 +397,8 @@ export function createPuzzleRoom(link: Link) {
         )
           return;
         if (action.kind === "hint") {
+          // Past zero a hint finds the student's board locked: it would cost a point and never be seen.
+          if (deadline !== null && received >= deadline) return;
           const move = expectedMove(p.play);
           if (!p.allowed || p.grant !== action.grant || !move || p.mark.length > 2) return;
           const mark = move.slice(0, p.mark ? 4 : 2);
@@ -411,7 +417,8 @@ export function createPuzzleRoom(link: Link) {
           play,
           mark: correct ? "" : p.mark,
           mistakes: p.mistakes + Number(!correct),
-          elapsed: result === "solved" ? Math.round(received - p.joined) : null,
+          // Counted in the extra second, it was still played in time: never longer than the round.
+          elapsed: result === "solved" ? Math.min(Math.round(received - p.joined), seconds * 1000) : null,
         });
         send(id, { kind: "answer", seq, step, correct, reply });
       },

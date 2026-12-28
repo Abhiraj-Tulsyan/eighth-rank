@@ -228,7 +228,8 @@ test("keeps a copied round and its timer preset when the original is deleted", a
   await page.getByTestId("round-start").click();
   await expect(page.getByTestId("round-clock")).toBeVisible();
   await expect(page.getByTestId("board-footer").getByRole("button", { name: "End round" })).toBeVisible();
-  await page.clock.fastForward(180_000);
+  // The round ends a second after zero: an answer on its way still counts.
+  await page.clock.fastForward(181_000);
   await expect(page.getByTestId("round-reveal")).toBeVisible();
   await page.getByRole("button", { name: "View results" }).click();
   const title = page.getByRole("columnheader", { name: "Session total" });
