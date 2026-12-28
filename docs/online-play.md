@@ -660,9 +660,9 @@ and no take-backs.
 | Network drops | "Reconnecting…", reconnect with the ticket, pending frames resent. Your friend sees "away". |
 | Laptop sleeps | The same as a drop, on waking. Your clock ran in relay time. Local think time does not count sleep, so the `elapsed − LAG` floor charges it. |
 | Reconnect on another network | The ticket takes the seat and the old connection is closed. |
-| Both disconnect | Nothing is decided while both are away. When one comes back, the stamps settle any flag that fell meanwhile. |
+| Both disconnect | Nothing is decided while either is away. When both are back, the stamps settle any flag that fell meanwhile. |
 | Flag falls while disconnected | It counts at `T_prev + left + 0.5 s`, settled by the next stamped frame from either side. There is no extra wait. It is a draw if the other side cannot mate. |
-| Friend away on their move | "Your friend is away (1:23)" is shown. The game waits; their clock keeps running, and a flag falls as usual ([§9](#9-game-rules-online)). |
+| Friend away on their move | "Your friend is away (1:23)" is shown. The game waits; their clock keeps running, and a flag falls as usual ([§9](#9-game-rules-online)), whether they come back or not. When their line dies without the relay noticing, that takes up to 45 s more. |
 | Draw offer while a move is in flight | Stamps decide the order. An offer stamped after the friend's move is still standing; a move stamped after the offer declines it. |
 | Resign and flag at the same moment | The one stamped first. |
 | Versions differ | Unknown URL version: refused with "Update". Different protocol in `hello`: both apps stop before the game starts. |

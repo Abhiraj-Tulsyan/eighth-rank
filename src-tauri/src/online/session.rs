@@ -2071,6 +2071,12 @@ impl Session {
         if seq == 0 {
             self.receipt_due = None;
             self.measured(now, seq, stamp, probe);
+            // The relay's time moved the horizon, which decides the friend's flag. A friend who
+            // is there answers with a sync of its own, which brings the window the log; for one
+            // who is gone (or whose line died without a word) nothing else would (H3).
+            if !here || self.friend_quiet {
+                self.emit_log(game);
+            }
             return;
         }
         self.receipt_due = None;

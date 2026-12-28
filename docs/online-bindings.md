@@ -502,7 +502,8 @@ type OnlineEvent =
   // digits), the same on both apps; its Games row is saved under it.
   | { type: "started"; game: number; role: Role; you: Color; setup: GameSetup; startedAt: number;
       onlineGameId: string }
-  // The whole ordered log of game `game`, sent again whenever it changes.
+  // The whole ordered log of game `game`, sent again whenever it changes, and with the
+  // receipt of each of our syncs while the friend is away or silent (the horizon moved).
   | { type: "log"; game: number; entries: OnlineLogEntry[]; settled: boolean; horizon: number | null;
       friendBoard: { plies: number; board: string } | null } // the friend's position in its latest sync of this game
   // Your own connection to the relay; `latencyMs` is the median round trip
@@ -589,9 +590,12 @@ promised yet.
 - Send `flagClaim` when your estimate of relay time passes `D` (online-play.md
   §6). It is **not logged** (it returns `seq: 0`): it sends an asking sync, so
   the relay's receipt and the friend's answer move `horizon` past `D` within a
-  round trip. Both apps decide the flag the same way from the log and their
-  horizon; nothing needs repeating while the friend is away (the horizon moves
-  when they come back).
+  round trip. The next `log` brings it: with the friend's answer, or with the
+  receipt itself when the friend is away or has been silent for 45 s, so a friend
+  who never comes back still loses on time. Both apps decide the flag the same way
+  from the log and their horizon. If your own connection dropped since your last
+  move, the horizon waits below `D` until the friend is back: only then is it known
+  that no move of theirs is still on its way.
 - Rust computes it from the friend's frames held in full up to a stamped frame,
   the friend's `sync` (it says how many frames were sent), and relay messages on
   the connection that delivered the receipt of your last move (online-testing.md,
