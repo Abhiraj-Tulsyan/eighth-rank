@@ -116,8 +116,8 @@ Talk in Settings. [Android installation and build guide](docs/android.md).
 
 ## Features
 
-- **Play the computer:** Stockfish 19 at eight levels, as White, Black or a random colour. Take
-  back, resign, and draws by repetition and the 50-move rule. A card over the board tells you who
+- **Play the computer:** Stockfish 19 at eight levels, or Maia at a rating from 600 to 2600, as
+  White, Black or a random colour. Take back, resign, and draws by repetition and the 50-move rule. A card over the board tells you who
   won.
 - **Learn while you play:**
   - a two-step **hint** (first which piece, then where it goes);
@@ -235,8 +235,8 @@ Stockfish 19 is included; nothing else to install.
 - **macOS 14 and earlier:** Control-click the app → **Open** → **Open**.
 - **Linux:** no warning.
 
-**Check your download (optional).** The desktop release includes `SHA256SUMS.txt`. For the APK and Stockfish
-source archive, use `Android-SHA256SUMS.txt`. Compare it with `sha256sum <file>` (Linux), `shasum -a 256 <file>` (macOS) or
+**Check your download (optional).** The desktop release includes `SHA256SUMS.txt`. For the APK and the
+Stockfish and Maia source archives, use `Android-SHA256SUMS.txt`. Compare it with `sha256sum <file>` (Linux), `shasum -a 256 <file>` (macOS) or
 `Get-FileHash <file>` (Windows PowerShell). With the [GitHub CLI](https://cli.github.com) you
 can also confirm that a desktop file was built by this repository's release workflow:
 

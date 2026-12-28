@@ -166,10 +166,10 @@ beforeEach(() => {
 });
 
 /** You are White in the position where the queen is attacked; you leave it (3.Nc3??), 3...a5, and resign. */
-async function blunderAndResign() {
+async function blunderAndResign(maia: number | null = null) {
   await screen.findByTestId("board");
   act(() => {
-    useGameStore.getState().startGame({ color: "white", level: 1 });
+    useGameStore.getState().startGame({ color: "white", level: 1, maia });
     useGameStore.setState((s) => ({ game: newGame(QUEEN_ATTACKED), boardSync: s.boardSync + 1 }));
   });
   act(() => {
@@ -222,6 +222,16 @@ describe("the game review", () => {
     );
     expect(screen.getByRole("tab", { name: /^My puzzles/ })).toHaveAttribute("aria-selected", "true");
     expect(screen.queryByRole("dialog", { name: "Review of your game" })).toBeNull();
+  });
+
+  it("after a game against Maia: the puzzle says so, and Stockfish judged", async () => {
+    const calls = backend();
+    renderApp("/");
+    await blunderAndResign(1400);
+    const review = await screen.findByRole("dialog", { name: "Review of your game" });
+    await userEvent.click(await within(review).findByRole("button", { name: "Save 1 puzzle" }));
+    const save = calls.calls.find((c) => c.command === "myPuzzlesSave");
+    expect(save?.args).toMatchObject({ puzzles: [{ opponent: "Maia 1400", engine: "Stockfish 19" }] });
   });
 
   it("switched off, it waits for 'Review this game' on the card; the switch is stored", async () => {

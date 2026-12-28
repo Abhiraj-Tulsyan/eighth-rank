@@ -9,6 +9,7 @@ import { Chess } from "chessops/chess";
 import { parseSan } from "chessops/san";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { aLegalMove } from "../scripts/a-legal-move.mjs";
+import type { MaiaAnswer } from "../src/lib/bindings";
 import reference from "../src-tauri/tests/fixtures/maia/reference.json";
 import {
   type App,
@@ -115,49 +116,21 @@ describe("Maia in the real app", () => {
       expect(threadNames(appPid()).filter((name) => name.startsWith("rten"))).toEqual(["rten-0"]);
   });
 
-  it("Analysis shows what players rated 800 play, as the original Maia says", async () => {
-    // 1. e4 e5 2. Qh5 Nc6 3. Bc4: answered by the original code (scripts/maia/reference.py).
-    const original = reference.find((r) => r.name === "Scholar's mate threatened");
-    if (original?.rating !== 800) throw new Error("the reference table has changed");
-    const chances = new Map(Object.entries(original.moves));
-    const share = (uci: string) => `${Math.round((chances.get(uci) ?? 0) * 100)}%`;
-    const expected = [`g6${share("g7g6")}`, `Nf6${share("g8f6")}played`, `Nh6${share("g8h6")}`];
-
-    await openPage("Analysis");
-    await clickButton(app, "Load");
-    const load = await dialog();
-    await (await load.$("textarea")).setValue("1. e4 e5 2. Qh5 Nc6 3. Bc4 Nf6 4. Qxf7#");
-    await (await load.$('.//button[normalize-space(.)="Load"]')).click();
-    await dialogGone();
-    for (let i = 0; i < 5; i++) await (await app.$('[aria-label="Forward"]')).click();
-    await app.waitUntil(async () => (await app.$$('[data-testid="engine-line"]').length) === 3, {
-      timeout: 20_000,
-      timeoutMsg: "Stockfish's three lines are not there",
-    });
-    expect(await app.$('[data-testid="human-moves"]').isExisting()).toBe(false);
-    await shot("analysis-off");
-
-    await (await app.$('[aria-label="Analysis settings"]')).click();
-    const control = await app.$('//label[contains(normalize-space(.), "What players play")]');
-    await control.waitForClickable({ timeout: 5_000 });
-    await waitUntilStill(app, control as unknown as WebdriverIO.Element, "the settings");
-    await control.click();
-    await shot("analysis-settings");
-    await (await app.$('[aria-label="Analysis settings"]')).click();
-    const rating = await app.$('input[aria-label="Players rated"]');
-    await rating.waitForClickable({ timeout: 5_000 });
-    await rating.click();
-    const choice = await app.$('//*[@role="option"][normalize-space(.)="800"]');
-    await choice.waitForClickable({ timeout: 5_000 });
-    await choice.click();
-    const rows = () =>
-      app.execute(() =>
-        [...document.querySelectorAll('[data-testid="human-move"]')].map((e) => e.textContent ?? ""),
-      );
-    await app.waitUntil(async () => (await rows()).join() === expected.join(), {
-      timeout: 10_000,
-      timeoutMsg: `expected ${expected.join(", ")}`,
-    });
-    await shot("analysis-on");
+  it("answers all the positions of the reference table as the original Maia does", async () => {
+    // Made with the original code (scripts/maia/reference.py); the shipped file has 16-bit numbers.
+    const asked = reference.map((r) => ({ fens: r.fens, moves: Object.keys(r.moves), rating: r.rating }));
+    const answers = (await app.execute((questions) => {
+      const ipc = (
+        window as unknown as { __TAURI_INTERNALS__: { invoke: (c: string, a: object) => Promise<unknown> } }
+      ).__TAURI_INTERNALS__;
+      return Promise.all(questions.map((q) => ipc.invoke("maia_answer", q)));
+    }, asked)) as MaiaAnswer[];
+    expect(answers).toHaveLength(20);
+    for (const [i, original] of reference.entries()) {
+      const chances = Object.values(original.moves);
+      expect(answers[i]?.moves).toHaveLength(chances.length);
+      for (const [j, chance] of chances.entries())
+        expect(Math.abs((answers[i]?.moves[j] ?? 9) - chance), original.name).toBeLessThan(0.002);
+    }
   });
 });

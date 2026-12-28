@@ -53,7 +53,6 @@ import { useAnalysisBoard } from "./analysisBoard";
 import { EngineLines } from "./EngineLines";
 import { EngineSettingsFields, MoveFeedbackSwitch, useMoveFeedback } from "./EngineSettings";
 import { EvalBar } from "./EvalBar";
-import { HumanMoves } from "./HumanMoves";
 import { type MoveQuality, moveKey, QUALITY_LABEL } from "./moveQuality";
 import { parsePosition } from "./parsePosition";
 import { TreeMoves } from "./TreeMoves";
@@ -129,12 +128,6 @@ function AnalysisSettings({ phone }: { phone: boolean }) {
           />
           <MoveFeedbackSwitch />
           <EngineSettingsFields phone={phone} />
-          <Switch
-            label="What players play"
-            description="Maia's estimate for a rating"
-            checked={settings.showHumanMoves}
-            onChange={(e) => void update("showHumanMoves", e.currentTarget.checked)}
-          />
         </Stack>
       </Popover.Dropdown>
     </Popover>
@@ -276,8 +269,7 @@ export function AnalysisBoardPage({
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const target = e.target instanceof Element ? e.target : null;
-      // A list's box ("Players rated") is read-only: these keys do nothing in it.
-      if (target?.closest("input:not([readonly]), textarea, [role=slider], [role=dialog]")) return;
+      if (target?.closest("input, textarea, [role=slider], [role=dialog]")) return;
       const s = useAnalysisBoard.getState();
       const action = { ArrowLeft: s.back, ArrowRight: s.forward, Home: s.toStart, End: s.toEnd }[e.key];
       if (!action) return;
@@ -364,14 +356,6 @@ export function AnalysisBoardPage({
       New board
     </Button>
   );
-  const humans = settings.showHumanMoves && (
-    <HumanMoves
-      game={shownGame}
-      next={here.children[0] && node(tree, here.children[0]).move?.uci}
-      onPlay={board.play}
-      phone={phone}
-    />
-  );
   const heading = (
     <>
       {" "}
@@ -402,7 +386,6 @@ export function AnalysisBoardPage({
         </Text>
       )}
       <EngineLines fen={here.fen} selected={null} onSelect={(line) => board.playLine(line.pv)} />
-      {!phone && humans}
     </>
   );
   const navigation = (
@@ -473,7 +456,6 @@ export function AnalysisBoardPage({
             qualityOf={qualityOf}
             coach={coach}
           />
-          {phone && humans}
           {!phone && (
             <Group
               data-analysis-actions=""

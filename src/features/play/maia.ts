@@ -18,7 +18,7 @@ export const MAIA_MIN_THINK_MS = 700;
 export const isMaiaRating = (v: unknown): v is number => MAIA_RATINGS.includes(v as number);
 export const maiaName = (rating: number): string => `Maia ${rating}`;
 
-export interface HumanMove {
+interface HumanMove {
   uci: string;
   /** 0–1: the share of players Maia expects to choose it. */
   chance: number;

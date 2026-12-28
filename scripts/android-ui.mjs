@@ -3,6 +3,7 @@
 import { strict as assert } from "node:assert";
 import { execFileSync } from "node:child_process";
 import { _android as android, expect } from "@playwright/test";
+import reference from "../src-tauri/tests/fixtures/maia/reference.json" with { type: "json" };
 import { aLegalMove } from "./a-legal-move.mjs";
 import { checkAppFocus } from "./android-focus.mjs";
 import { capture } from "./android-screens.mjs";
@@ -478,6 +479,16 @@ await exercise("native Stockfish, move, variation, back and stop", async ({ p, c
 });
 // The network that ships with the app, run by the phone itself (docs/maia.md).
 await exercise("Maia plays, is saved and goes on after a restart", async ({ p, click, touch, restart }) => {
+  // It answers as the original Maia code did (scripts/maia/reference.py), on this processor too.
+  const asked = reference.map((r) => ({ fens: r.fens, moves: Object.keys(r.moves), rating: r.rating }));
+  const chances = await p.evaluate(
+    (questions) => Promise.all(questions.map((q) => window.__TAURI_INTERNALS__.invoke("maia_answer", q))),
+    asked,
+  );
+  assert.equal(chances.length, 20);
+  for (const [i, original] of reference.entries())
+    for (const [j, [move, chance]] of Object.entries(original.moves).entries())
+      assert(Math.abs(chances[i].moves[j] - chance) < 0.002, `${original.name}: ${move}`);
   await click("Computer");
   const dialog = p.getByRole("dialog", { name: "Play the computer" });
   await expect(dialog).toHaveCSS("opacity", "1");
@@ -510,32 +521,6 @@ await exercise("Maia plays, is saved and goes on after a restart", async ({ p, c
   await touch(...aLegalMove(moves), screen);
   await answers(6);
   return screen;
-});
-await exercise("Analysis shows what players rated 800 play", async ({ p, click }) => {
-  await click("Analysis");
-  await click("Load");
-  await p.getByLabel("FEN or PGN").fill("1. e4 e5 2. Qh5 Nc6 3. Bc4 Nf6 4. Qxf7#");
-  await p.getByRole("dialog").getByRole("button", { name: "Load", exact: true }).click();
-  await expect(p.getByRole("dialog")).toHaveCount(0);
-  for (let i = 0; i < 5; i++) await click("Forward");
-  await expect(p.getByTestId("engine-line")).toHaveCount(2, { timeout: 15000 });
-  await expect(p.getByTestId("human-moves")).toHaveCount(0);
-  await shot(p, "44-analysis-off");
-  const board = await p.locator("cg-board").boundingBox();
-  await click("Analysis settings");
-  await p.getByRole("switch", { name: "What players play" }).check({ force: true });
-  await shot(p, "45-analysis-settings");
-  await p.keyboard.press("Escape");
-  await p.getByRole("combobox", { name: "Players rated" }).click();
-  await p.getByRole("option", { name: "800", exact: true }).click();
-  // As the original Maia answers it: "Scholar's mate threatened" in
-  // src-tauri/tests/fixtures/maia/reference.json.
-  await expect(p.getByTestId("human-move")).toHaveText(["g663%", "Nf612%played", "Nh611%"], {
-    timeout: 18000,
-  });
-  assert.deepEqual(await p.locator("cg-board").boundingBox(), board, "The board moved");
-  await fits(p);
-  await shot(p, "46-analysis-on");
 });
 await exercise("Analysis header stays fixed as Stockfish updates", async ({ p, click, touch }) => {
   await click("Analysis");

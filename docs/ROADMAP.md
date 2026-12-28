@@ -17,7 +17,7 @@ no account, and play a friend online when you want to.
 2. **Private online play.** No accounts. Games and chat with a friend go through a small relay
    that only passes them on; calls go through Cloudflare Realtime. All of it is encrypted end
    to end, so neither can read or hear it, and nothing is recorded.
-3. **Any engine.** Stockfish ships with the app, and any UCI engine can be added.
+3. **Any engine.** Stockfish and Maia ship with the app; adding any UCI engine is planned.
 4. **Your data is never lost.** Upgrades, migrations and crashes must not destroy games or
    progress; a backup is made before every update. See [database.md](database.md).
 5. **Free.** Nothing is ever paid; donations help the project and unlock nothing.

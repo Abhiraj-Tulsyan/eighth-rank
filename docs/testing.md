@@ -138,7 +138,7 @@ app, unchanged.
 - **What it covers** (`e2e-mac/app.test.ts`): the app opens (window, sidebar,
   engine ready, version); a game against the computer at level 1, a move made
   with two clicks and Stockfish's answer read from the move list (checked as
-  legal with chessops); a bundled lichess puzzle solved with its first move
+  legal with chessops); the same against Maia; a bundled lichess puzzle solved with its first move
   (read from the puzzle set by the id the app shows); Learn → Basics, the first
   step done on the board; Settings and its tabs (About shows the test's own
   data folder); ⌘Q quits the app and its Stockfish stops with it.

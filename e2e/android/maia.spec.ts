@@ -4,8 +4,7 @@ import { clickMove, likeliestDraws } from "../helpers";
 
 /**
  * Maia on the phone (e2e/maia.spec.ts says how the test Maia plays): the same choice of
- * opponent, its name beside the score, and what players play in one row under the moves.
- * Everything must be whole on every phone, and the board where it was.
+ * opponent, and its name beside the score. Everything must be whole on every phone.
  */
 async function open(page: Page, settings: [string, string][] = [], path = "./") {
   await likeliestDraws(page);
@@ -98,52 +97,20 @@ for (const [width, height] of [
       await expect(page.getByTestId("move-strip").getByRole("button")).toHaveCount(1);
     });
 
-    test("Analysis, its file missing: the reason fits in the row, no line of it cut", async ({ page }) => {
-      await open(page, [["analysis.humanMoves", "true"]], "./?maia=missing");
-      await page.getByRole("button", { name: "Analysis", exact: true }).click();
-      const said = page.getByTestId("human-moves").getByText("Maia's file cannot be read.");
-      await expect(said).toBeVisible();
-      const [text, row] = await said.evaluate((e) => [
-        e.getBoundingClientRect(),
-        (e.parentElement as HTMLElement).getBoundingClientRect(),
-      ]);
-      expect(text.top).toBeGreaterThanOrEqual(row.top);
-      expect(text.bottom).toBeLessThanOrEqual(row.bottom);
-      await expect(said).toBeInViewport({ ratio: 1 });
-    });
-
-    test("Analysis: what players play fits in one row and moves nothing", async ({ page }) => {
-      await open(page);
-      await page.getByRole("button", { name: "Analysis", exact: true }).click();
-      await page.getByRole("button", { name: "Load", exact: true }).click();
-      await page.getByLabel("FEN or PGN").fill("1. e4 e5 2. Bc4 Nc6 3. Qh5 Nf6 4. Qxf7#");
-      await page.getByRole("dialog").getByRole("button", { name: "Load", exact: true }).click();
-      await expect(page.getByRole("dialog")).toHaveCount(0);
-      for (let i = 0; i < 5; i++) await page.getByRole("button", { name: "Forward" }).click();
-      await expect(page.getByTestId("engine-line").first()).toBeVisible();
-      await expect(page.getByTestId("human-moves")).toHaveCount(0);
-      const board = await page.locator("cg-board").boundingBox();
-
-      await page.getByRole("button", { name: "Analysis settings" }).click();
-      const control = page.getByRole("switch", { name: "What players play" });
-      await expect(control).toBeInViewport({ ratio: 1 });
-      await control.check({ force: true });
-      await page.keyboard.press("Escape");
-      const rows = page.getByTestId("human-move");
-      await expect(rows).toHaveText(["Nge760%", "Nh625%", "Nf615%played"]);
-      for (let i = 0; i < 3; i++) await expect(rows.nth(i)).toBeInViewport({ ratio: 1 });
-      expect(await page.locator("cg-board").boundingBox()).toEqual(board);
-      // The rating and the three moves are one row: the same top and height.
-      const line = [page.getByRole("combobox", { name: "Players rated" }), ...(await rows.all())];
-      const boxes = await Promise.all(line.map((el) => el.boundingBox()));
-      expect(new Set(boxes.map((b) => `${Math.round(b?.y ?? 0)}, ${b?.height} high`)).size).toBe(1);
-      expect(await problems(page, '[data-testid="human-moves"]')).toEqual([]);
-      // The panel under the board does not have to be scrolled for it.
-      expect(
-        await page.locator("[data-board-panel]").evaluate((p) => p.scrollHeight - p.clientHeight),
-      ).toBeLessThanOrEqual(1);
-      await rows.first().click();
-      await expect(page.getByRole("button", { name: "Nge7", exact: true })).toBeVisible();
+    test("Stockfish missing: Maia still plays, and the reason there is no hint is whole", async ({
+      page,
+    }) => {
+      await open(page, [["play.opponent", '"maia"']], "./?engine=missing");
+      await page.getByRole("button", { name: "Computer", exact: true }).click();
+      const dialog = page.getByRole("dialog", { name: "Play the computer" });
+      await dialog.getByText("White", { exact: true }).click();
+      await dialog.getByRole("button", { name: "Start game" }).click();
+      await expect(dialog).toHaveCount(0);
+      await clickMove(page, "e2", "e4");
+      await expect(page.getByRole("button", { name: "Nh6", exact: true })).toBeVisible();
+      await page.getByRole("button", { name: "Hint" }).click();
+      await expect(page.getByText("No hint: Stockfish is not running.")).toBeVisible();
+      expect(await problems(page, '[data-board-page="play"]')).toEqual([]);
     });
   });
 }

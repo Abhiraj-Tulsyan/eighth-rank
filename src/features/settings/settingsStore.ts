@@ -44,9 +44,6 @@ export interface Settings {
   analysisDepth: number;
   /** The engine the analysis uses (an id in the Engines list); null = the bundled Stockfish. */
   analysisEngineId: number | null;
-  /** The analysis board also shows what players of a rating would play (Maia). */
-  showHumanMoves: boolean;
-  humanMovesRating: number;
   /** Mark your moves as best / good / inaccuracy / mistake / blunder (and say why a move was bad). */
   showMoveFeedback: boolean;
   /** Safety view: mark your pieces that can be taken for free and draw the opponent's threats. */
@@ -118,8 +115,6 @@ export const DEFAULT_SETTINGS: Readonly<Settings> = Object.freeze({
   engineLineCount: 3,
   analysisDepth: 15,
   analysisEngineId: null,
-  showHumanMoves: false,
-  humanMovesRating: DEFAULT_MAIA_RATING,
   showMoveFeedback: true,
   showSafetyView: false,
   listenKey: DEFAULT_LISTEN_KEY,
@@ -203,8 +198,8 @@ export const SETTING_DEFINITIONS: Definitions = {
     parse: (v) => (v === "white" || v === "black" || v === "random" ? v : undefined),
   },
   // Retired keys must never be reused (an old stored value would be misread):
-  // "play.opponent", "play.online.savedGame" (0.7.0: an online game's Games row;
-  // 0.8.0 finds it by the game's online game id).
+  // "play.online.savedGame" (0.7.0: an online game's Games row; 0.8.0 finds it by
+  // the game's online game id).
   showEvalBar: {
     key: "display.evalBar",
     parse: (v) => (typeof v === "boolean" ? v : undefined),
@@ -226,14 +221,6 @@ export const SETTING_DEFINITIONS: Definitions = {
       typeof v === "number" && Number.isInteger(v) && v >= 5 && v <= 40
         ? Math.min(v, MAX_ANALYSIS_DEPTH)
         : undefined,
-  },
-  showHumanMoves: {
-    key: "analysis.humanMoves",
-    parse: (v) => (typeof v === "boolean" ? v : undefined),
-  },
-  humanMovesRating: {
-    key: "analysis.humanRating",
-    parse: (v) => (isMaiaRating(v) ? v : undefined),
   },
   analysisEngineId: {
     key: "analysis.engine",

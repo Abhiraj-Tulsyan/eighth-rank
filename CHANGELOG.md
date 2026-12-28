@@ -12,9 +12,6 @@ All notable changes are listed here. The format follows
   a game, and for Maia a rating from 600 to 2600. It makes the moves, and the mistakes, that
   players of that rating make, and it does not always answer the same way. It works offline, on
   computers and on Android. Stockfish still gives the eval bar, the hints and the move feedback.
-- In Analysis, "What players play" (off until you switch it on in the settings there) shows up to
-  three moves that players of a rating you choose are likely to make, and the one that was played:
-  Maia's estimate, under Stockfish's lines.
 
 ## [0.9.8] — 2026-12-23
 

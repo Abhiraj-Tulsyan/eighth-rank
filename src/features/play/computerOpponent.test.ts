@@ -159,6 +159,17 @@ describe("the computer opponent", () => {
     await vi.waitFor(() => expect(engine.sent).toContain("stop"));
   });
 
+  it("a new game while it is thinking waits for the old search, then gets one move of its own", async () => {
+    await setup({ thinkMs: 60 });
+    store().startGame({ color: "black", level: 1 });
+    await vi.waitFor(() => expect(store().thinking).toBe(true));
+    store().startGame({ color: "black", level: 8 });
+    await vi.waitFor(() => expect(sans()).toHaveLength(1));
+    await new Promise((r) => setTimeout(r, 200)); // the old search's answer has come by now
+    expect(sans()).toHaveLength(1);
+    expect(store()).toMatchObject({ thinking: false, engineError: null });
+  });
+
   it("asks a busy engine to stop only once, however often things change (no loop)", async () => {
     const { engine } = await setup({ silentSearch: true });
     store().startGame({ color: "black", level: 1 }); // the computer (White) starts thinking

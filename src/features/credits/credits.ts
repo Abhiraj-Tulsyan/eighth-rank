@@ -58,7 +58,7 @@ export const ENGINE_CREDITS: Credit[] = [
   },
   {
     name: "Maia-3 5M",
-    usedFor: "The human-like opponent, and what players of a rating play in analysis",
+    usedFor: "The human-like opponent",
     source: { label: "github.com/CSSLab/maia3", url: "https://github.com/CSSLab/maia3" },
     licence: LICENCES.agpl3,
     note: "By the Computational Social Science Lab of the University of Toronto. Changed on 27 December 2026: the network is converted to another file format, with its numbers stored in 16 bits. The scripts that do it are in 8th Rank's source code (scripts/maia); the original network and its code are attached to each release on GitHub.",

@@ -139,6 +139,18 @@ test.describe("a game against Maia", () => {
     await expectMoves(page, ["e4", "Nh6", "d4", "Rg8"]);
   });
 
+  test("Analyse on a Maia game: Stockfish's lines", async ({ page }) => {
+    await openApp(page);
+    await playMaia(page, 2);
+    await playMoves(page, [["e2", "e4"]]);
+    await expectMoves(page, ["e4", "Nh6"]);
+    await mainMenu(page, "Games");
+    const row = page.getByRole("row").filter({ hasText: "Maia 1000" });
+    await row.getByRole("button", { name: "Analyse" }).click();
+    await expect(page.getByTestId("engine-line")).toHaveCount(3);
+    await expect(page.locator('[aria-label="Moves"]')).toContainText("Nh6");
+  });
+
   test("its file missing: the page says what to do, and Stockfish never moves for it", async ({ page }) => {
     await openApp(page, "/?maia=missing");
     await playMaia(page, 2);
@@ -211,123 +223,3 @@ test.describe("a game against Maia", () => {
       );
   });
 });
-
-test.describe("what players play, on the analysis board", () => {
-  const block = (page: Page) => page.getByTestId("human-moves");
-  const rows = (page: Page) => page.getByTestId("human-move");
-
-  async function openAnalysis(page: Page) {
-    await mainMenu(page, "Analysis");
-    await page.getByRole("button", { name: "Load", exact: true }).click();
-    const load = page.getByRole("dialog", { name: "Load a position or game" });
-    await load.getByLabel("FEN or PGN").fill("1. e4 e5 2. Bc4 Nc6 3. Qh5 Nf6 4. Qxf7#");
-    await load.getByRole("button", { name: "Load", exact: true }).click();
-    await expect(load).toBeHidden();
-  }
-  async function switchOn(page: Page) {
-    await page.getByRole("button", { name: "Analysis settings" }).click();
-    const control = page.getByRole("switch", { name: "What players play" });
-    await expect(control).not.toBeChecked();
-    await control.check({ force: true });
-    await page.keyboard.press("Escape");
-  }
-
-  test("off at first; switched on it follows the board, and a click plays the move", async ({ page }) => {
-    await openApp(page);
-    await openAnalysis(page);
-    await expect(page.getByTestId("engine-line")).toHaveCount(3);
-    await expect(block(page)).toHaveCount(0);
-    await switchOn(page);
-    await expect(block(page)).toContainText("Maia's estimate");
-    for (let i = 0; i < 5; i++) await page.getByRole("button", { name: "Forward" }).click();
-    // After 3. Qh5; 3... Nf6 was played.
-    await expect(rows(page)).toHaveText(["Nge760%", "Nh625%", "Nf615%played"]);
-    // Stockfish's lines stay as they were.
-    await expect(page.getByTestId("engine-line")).toHaveCount(3);
-    await rows(page).first().click();
-    await expect(
-      page.locator('[aria-label="Moves"] [aria-current="true"], [data-current="true"]').first(),
-    ).toContainText("Nge7");
-    await page.getByRole("button", { name: "Back", exact: true }).click();
-    // The end of the game: nothing to ask.
-    await page.getByRole("button", { name: "Last move" }).click();
-    await expect(block(page)).toContainText("No moves: the game is over.");
-  });
-
-  test("the rating and the switch are remembered; never shown in a game", async ({ page }) => {
-    await openApp(page);
-    await openAnalysis(page);
-    await switchOn(page);
-    const rating = page.getByRole("combobox", { name: "Players rated" });
-    await expect(rating).toHaveValue("1000");
-    await rating.click();
-    await expect(page.getByRole("option")).toHaveCount(11);
-    await page.getByRole("option", { name: "1800", exact: true }).click();
-    await expect(rating).toHaveValue("1800");
-    await expect(rows(page)).toHaveCount(3);
-    // The keys still step through the game, though the list just used keeps the focus.
-    const shown = page.locator('[aria-label="Moves"] [aria-current="true"], [data-current="true"]').first();
-    for (const [key, move] of [
-      ["End", "Qxf7#"],
-      ["ArrowLeft", "Nf6"],
-      ["Home", null],
-      ["ArrowRight", "e4"],
-    ] as const) {
-      await page.keyboard.press(key);
-      if (move) await expect(shown).toContainText(move);
-      else await expect(shown).toHaveCount(0);
-    }
-    await expect(rating).toHaveValue("1800");
-    await page.reload();
-    await mainMenu(page, "Analysis");
-    await expect(rating).toHaveValue("1800");
-    await expect(rows(page)).toHaveCount(3);
-    await mainMenu(page, "Play");
-    await playMaia(page, 2);
-    await expect(page.getByTestId("eval-bar")).toBeVisible();
-    await expect(block(page)).toHaveCount(0);
-  });
-
-  for (const [width, height] of [
-    [800, 600],
-    [1280, 820],
-    [1900, 1000],
-  ] as const) {
-    test(`nothing is cut or moves while stepping, at ${width}x${height}`, async ({ page }) => {
-      await page.setViewportSize({ width, height });
-      await openApp(page);
-      await openAnalysis(page);
-      await switchOn(page);
-      // Whole, and always as tall: the moves under it stay where they are.
-      const size = await rowsSize(page);
-      for (let i = 0; i < 7; i++) {
-        await page.getByRole("button", { name: "Forward" }).click();
-        await expect(i < 6 ? rows(page).first() : block(page).getByText("No moves")).toBeVisible();
-        expect(await rowsSize(page)).toEqual(size);
-        expect(await problems(page)).toEqual([]);
-      }
-    });
-  }
-});
-
-/** The block's width and height. */
-const rowsSize = (page: Page) =>
-  page.getByTestId("human-moves").evaluate((e) => [e.clientWidth, e.clientHeight]);
-
-/** Text of the block that is cut, or outside it. */
-function problems(page: Page) {
-  return page.getByTestId("human-moves").evaluate((box) => {
-    const b = box.getBoundingClientRect();
-    return [...box.querySelectorAll<HTMLElement>("p, span, input, button")].flatMap((el) => {
-      const r = el.getBoundingClientRect();
-      if (!r.width) return [];
-      const name = (el as HTMLInputElement).value || el.textContent || el.className;
-      const out =
-        r.left < b.left - 0.5 || r.right > b.right + 0.5 || r.top < b.top - 0.5 || r.bottom > b.bottom + 0.5;
-      return [
-        ...(out ? [`outside: ${name}`] : []),
-        ...(el.scrollWidth > el.clientWidth + 1 && el.clientWidth ? [`cut: ${name}`] : []),
-      ];
-    });
-  });
-}

@@ -159,15 +159,6 @@ describe("settingsFromEntries", () => {
       expect(read("play.maiaRating", bad).newGameMaiaRating).toBe(1000);
   });
 
-  it("what players play: off until switched on, with its own rating", () => {
-    const read = (key: string, valueJson: string) => settingsFromEntries([{ key, valueJson }]);
-    expect(DEFAULT_SETTINGS).toMatchObject({ showHumanMoves: false, humanMovesRating: 1000 });
-    expect(read("analysis.humanMoves", "true").showHumanMoves).toBe(true);
-    expect(read("analysis.humanMoves", '"yes"').showHumanMoves).toBe(false);
-    expect(read("analysis.humanRating", "600").humanMovesRating).toBe(600);
-    expect(read("analysis.humanRating", "650").humanMovesRating).toBe(1000);
-  });
-
   it("keeps database keys stable", () => {
     // Changing a key would silently reset users' settings after an update.
     expect(Object.fromEntries(Object.entries(SETTING_DEFINITIONS).map(([k, d]) => [k, d.key]))).toEqual({
@@ -188,8 +179,6 @@ describe("settingsFromEntries", () => {
       showEngineLines: "display.engineLines",
       engineLineCount: "analysis.lines",
       analysisDepth: "analysis.depth",
-      showHumanMoves: "analysis.humanMoves",
-      humanMovesRating: "analysis.humanRating",
       analysisEngineId: "analysis.engine",
       showMoveFeedback: "display.moveFeedback",
       showSafetyView: "display.safetyView",

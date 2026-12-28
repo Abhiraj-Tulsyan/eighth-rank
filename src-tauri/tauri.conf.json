@@ -32,7 +32,7 @@
     "targets": "all",
     "category": "BoardGame",
     "shortDescription": "Open-source, offline chess learning app",
-    "longDescription": "Play, analyse and learn chess on your own computer with Stockfish or any UCI engine. No account, no server.",
+    "longDescription": "Play, analyse and learn chess on your own computer with Stockfish and Maia. No account.",
     "copyright": "8th Rank contributors. GPL-3.0-or-later.",
     "licenseFile": "../LICENSE",
     "externalBin": [

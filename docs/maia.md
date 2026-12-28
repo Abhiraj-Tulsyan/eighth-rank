@@ -8,8 +8,7 @@ It does not calculate moves ahead, so it cannot say which move is good. Stockfis
 | | Stockfish | Maia |
 |---|---|---|
 | The opponent's moves | Level 1 to 8 | A rating, 600 to 2600 in steps of 200 |
-| Eval bar, engine lines, hints, move feedback, reviews | Always | Never |
-| Analysis | Always | "What players play", off until switched on |
+| Eval bar, hints, move feedback, reviews, Analysis | Always | Never |
 
 The two never stand in for each other. If Maia cannot answer, the game stays and the page says why.
 
@@ -78,17 +77,19 @@ Measured on 2026-12-27 with the original network.
   with them, and 6% without.
 - **The small network.** The larger ones (23M and 79M) scored 45% to 69% against it at the same
   rating, for four and fifteen times the size.
-- **It waits 0.7 seconds** before it moves. The answer itself takes a few milliseconds.
+- **It waits 0.7 seconds** before it moves. The answer itself takes about 10 milliseconds on a computer.
 
 ## A newer Maia
 
 Put its file through a script like `export.py`, make the reference table again with
-`reference.py`, change the name and the hashes here and in `src-tauri/src/maia.rs`, and run the
-tests. Saved games keep `"maia": <rating>` and the network's name in their setup, so old games
+`reference.py`, change the hashes here and in `src-tauri/src/maia.rs`, and the name wherever
+`git grep -E "maia3-5m|Maia-3 5M"` finds it (the installers, saved games and Credits too), and run
+the tests. Saved games keep `"maia": <rating>` and the network's name in their setup, so old games
 still open.
 
 ## Going back to 0.9.8
 
-8th Rank 0.9.8 does not know Maia. It opens finished Maia games as they are. An unfinished one goes
-on there against Stockfish at level 3 and is saved so: back in a newer version it is a Stockfish
-game. Finish Maia games before going back to 0.9.8.
+8th Rank 0.9.8 does not know Maia. Its Games list keeps Maia's name, but a Maia game opened there is
+a game against Stockfish at level 3. Going on with it, or taking a move back in a finished one,
+saves it so: back in a newer version it is a Stockfish game. Finish Maia games before going back to
+0.9.8, and only look at them there.
