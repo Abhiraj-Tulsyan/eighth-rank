@@ -27,7 +27,7 @@ import { OutcomeMark } from "@/features/imports/OutcomeMark";
 import { useOnlineStore } from "@/features/online/onlineStore";
 import { commands, type GameOpponent, type GameSummary } from "@/lib/bindings";
 import { copyText } from "@/lib/clipboard";
-import { fromRecord, useAutosaveStore } from "./savedGames";
+import { fromRecord, gameDeleted } from "./savedGames";
 
 export const PAGE_SIZE = 50;
 
@@ -214,12 +214,7 @@ function GamesList({
     if (!target) return;
     try {
       await commands.gamesDelete(target.id);
-      // Still on the Play board: its next move (or Retry save) would save it again.
-      const board = useGameStore.getState();
-      if (board.savedId === target.id) {
-        useAutosaveStore.getState().discardCurrent();
-        board.newBoard();
-      }
+      gameDeleted(target.id);
       setGames((prev) => prev.filter((g) => g.id !== target.id));
     } catch (err) {
       setError(`The game could not be deleted: ${message(err)}`);
@@ -449,7 +444,11 @@ function GamesList({
                             variant="subtle"
                             color="red"
                             disabled={boardOpen(g)}
-                            title={boardOpen(g) ? "Leave this online game before deleting it." : undefined}
+                            title={
+                              boardOpen(g)
+                                ? "This game's online board is still open. Finish the game and leave its board first."
+                                : undefined
+                            }
                             onClick={() => setToDelete(g)}
                             aria-label={`Delete the game ${g.white} vs ${g.black}`}
                           >

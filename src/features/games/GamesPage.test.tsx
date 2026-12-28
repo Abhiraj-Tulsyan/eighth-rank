@@ -293,6 +293,28 @@ describe("deleting a game", () => {
     expect(rust.saved).toBeNull();
   });
 
+  it("nor does an earlier game whose end was not saved, once another game is on the board", async () => {
+    const rust = startWithOneRow();
+    await screen.findByText(/^No games yet/);
+    act(() => {
+      game().startGame({ color: "white", level: 3 });
+      game().tryMove("e2", "e4");
+    });
+    await waitFor(() => expect(game().savedId).toBe(GAME_ID));
+    rust.full = true;
+    act(() => game().resign());
+    await waitFor(() => expect(useAutosaveStore.getState().error).toContain("disk is full"));
+    rust.full = false;
+    act(() => game().startGame({ color: "white", level: 3 }));
+    expect(await screen.findByText("Previous game not saved")).toBeInTheDocument();
+    await openGames();
+    await deleteIt();
+    await waitFor(() => expect(screen.queryByText("Previous game not saved")).toBeNull());
+    act(() => useAutosaveStore.getState().retryPrevious());
+    await settle();
+    expect(rust.saved).toBeNull();
+  });
+
   it("an online game can be deleted once its board is left, not before", async () => {
     const { backend, hooks } = installOnlineMock(new URLSearchParams());
     setOnlineBackend(backend);
@@ -308,7 +330,10 @@ describe("deleting a game", () => {
     await waitFor(() => expect(rust.saved?.plyCount).toBe(2));
     await openGames();
     expect(await bin()).toBeDisabled();
-    expect(await bin()).toHaveAttribute("title", "Leave this online game before deleting it.");
+    expect(await bin()).toHaveAttribute(
+      "title",
+      "This game's online board is still open. Finish the game and leave its board first.",
+    );
     // Over, and the friend gone: a new name for the board still saves the game again.
     act(() => oneBoard().resign());
     await settle();

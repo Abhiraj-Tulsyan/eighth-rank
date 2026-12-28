@@ -15,7 +15,7 @@ import { useBasicsStore } from "@/features/learn/basics/basicsStore";
 import { nativeOnline, setOnlineBackend } from "@/features/online/backend";
 import { useClassroom } from "@/features/sessions/classroom";
 import { useSettingsStore } from "@/features/settings/settingsStore";
-import { type GameInput, mockCommands } from "@/lib/bindings";
+import { type GameInput, type GameSummary_Serialize as GameSummary, mockCommands } from "@/lib/bindings";
 import { SUPPORT_URL, setLinkOpener } from "@/lib/links";
 import { LICHESS_00008, TWO_MATES } from "@/test/e2e/puzzleFixtures";
 import { renderWithMantine } from "@/test/render";
@@ -376,6 +376,64 @@ it("waits for the result to be saved before listing games that can be reopened o
   expect(list).not.toHaveBeenCalled();
   await act(async () => finish());
   await waitFor(() => expect(list).toHaveBeenCalledOnce());
+});
+
+it("a deleted game does not come back with Retry save, also when its end was not saved", async () => {
+  const id = "01a2a2a2-0000-7000-8000-00000000ad01";
+  const saved: GameSummary = {
+    id,
+    status: "in_progress",
+    mode: "two_player",
+    white: "White",
+    black: "Black",
+    result: "*",
+    termination: null,
+    plyCount: 1,
+    createdAt: 1,
+    updatedAt: 1,
+    online: false,
+    onlineGameId: null,
+    name: null,
+  };
+  let row: GameInput | null = null;
+  let full = false;
+  mockCommands({
+    settingsGetAll: () => [],
+    enginesList: () => [],
+    gamesSave: ({ input }) => {
+      if (full) throw new Error("disk full");
+      row = input;
+      return id;
+    },
+    gamesList: () => (row ? [saved] : []),
+    gamesDelete: () => {
+      row = null;
+      return true;
+    },
+  });
+  renderWithMantine(<AndroidApp />);
+  await screen.findByText("White to move");
+  const store = useGameStore.getState();
+  act(() => {
+    store.startFriendGame({ timeControl: null, turnBoard: false });
+    store.tryMove("e2", "e4");
+  });
+  await waitFor(() => expect(useGameStore.getState().savedId).toBe(id));
+  full = true;
+  act(() => store.resign("black"));
+  await waitFor(() => expect(useAutosaveStore.getState().error).toContain("disk full"));
+  full = false;
+  const press = async (name: string) => fireEvent.click(await screen.findByRole("button", { name }));
+  await press("Close");
+  await press("Games");
+  await press("Local Friend");
+  await press("Saved game actions");
+  await press("Delete game");
+  await press("Delete");
+  await waitFor(() => expect(row).toBeNull());
+  await waitFor(() => expect(useGameStore.getState().savedId).toBeNull());
+  await act(async () => useAutosaveStore.getState().retryPrevious());
+  expect(row).toBeNull();
 });
 
 it("warns before Home discards a failed save, and lets the player stay", async () => {

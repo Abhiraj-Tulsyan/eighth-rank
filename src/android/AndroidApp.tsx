@@ -382,7 +382,7 @@ function LocalBoard({ analyse, join }: { analyse: () => void; join: () => void }
     [visibleComputer, showSafetyView, shown.fen, store.playerColor],
   );
   // History and engine suggestions are views, never targets for game actions.
-  // Taking back a move in a finished game would also erase its result.
+  // No take back once a game is over: Analyse opens its moves.
   const liveGame = !practice && shown.live && !outcome && total > 0;
   const canUndo = computer && liveGame && !(total === 1 && store.playerColor === "black");
   useEffect(() => {

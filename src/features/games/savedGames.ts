@@ -119,13 +119,22 @@ export const useAutosaveStore = create<{
   /** Saves again every game whose last save failed, the one on the board too. */
   retryPrevious(): void;
   discardCurrent(): void;
+  discard(id: string): void;
 }>()(() => ({
   error: null,
   saving: false,
   unsavedPrevious: 0,
   retryPrevious() {},
   discardCurrent() {},
+  discard() {},
 }));
+
+/** The game with this id was deleted: neither its board nor Retry save may bring it back. */
+export function gameDeleted(id: string) {
+  useAutosaveStore.getState().discard(id);
+  const board = useGameStore.getState();
+  if (board.savedId === id) board.newBoard();
+}
 
 export interface AutosaveDeps {
   save?: (input: GameInput) => Promise<string>;
@@ -164,6 +173,10 @@ export function startAutosave(deps: AutosaveDeps): () => void {
     },
     discardCurrent() {
       failed.delete(useGameStore.getState().gameSerial);
+    },
+    discard(id) {
+      for (const [serial, job] of failed) if (job.state.savedId === id) failed.delete(serial);
+      useAutosaveStore.setState({ unsavedPrevious: previousCount() });
     },
   });
 

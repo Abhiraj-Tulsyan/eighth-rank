@@ -3,7 +3,7 @@ import { IconDots, IconSearch } from "@tabler/icons-react";
 import { useEffect, useState } from "react";
 import { loadInAnalysis } from "@/features/analysis/openInAnalysis";
 import { useGameStore } from "@/features/game/gameStore";
-import { fromRecord, useAutosaveStore } from "@/features/games/savedGames";
+import { fromRecord, gameDeleted, useAutosaveStore } from "@/features/games/savedGames";
 import { ChesscomSyncBar } from "@/features/imports/ChesscomSyncBar";
 import { type ChesscomDetails, chesscomDetails, outcomeFor } from "@/features/imports/chesscomGames";
 import { timeControlLabel, useChesscomStore } from "@/features/imports/chesscomStore";
@@ -138,10 +138,7 @@ export function SavedGames({
     try {
       if (kind === "delete") {
         await commands.gamesDelete(row.id);
-        const current = useGameStore.getState();
-        if (current.savedId === row.id) {
-          current.newBoard();
-        }
+        gameDeleted(row.id);
         setRows((prev) => prev.filter((g) => g.id !== row.id));
       } else {
         const { pgn } = await commands.gamesGet(row.id);
