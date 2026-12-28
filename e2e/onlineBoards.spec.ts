@@ -898,7 +898,10 @@ test.describe("the Games list", () => {
     await page.getByRole("link", { name: "Games" }).click();
     const bin = page.getByRole("button", { name: /^Delete the game/ });
     await expect(bin).toBeDisabled();
-    await expect(bin).toHaveAttribute("title", "This game's online board is still open. Finish the game and leave its board first.");
+    await expect(bin).toHaveAttribute(
+      "title",
+      "This game's online board is still open. Finish the game and leave its board first.",
+    );
     // Over, its board still open: as before.
     await on(page, 1, "friendResigns");
     await page.getByRole("link", { name: /^Online/ }).click();

@@ -26,6 +26,22 @@ All notable changes are listed here. The format follows
 - On Android, a hint is only for the position you asked it in: it goes when you move, open another
   game or leave Play. Before, it could appear in another saved game that you opened.
 - On Android, Hint now says so when Stockfish is not running. Before, Show where could stay grey.
+- Online, a friend whose time runs out loses on time, also when they have left for good. Before,
+  the game could go on waiting for them.
+- An online game that has ended is always saved with its result, and one you open again after a
+  restart keeps its day in Games.
+- Online, old messages of a long chat no longer count as unread again, and the choice of a
+  promotion piece closes when the game ends.
+- Taking back a move after a game against the computer has ended keeps the finished game in Games.
+  Playing on is a new game. Before, the result was lost.
+- A game you delete in Games no longer comes back while its board is still open.
+- When a game could not be saved, you can try again from its own board.
+- My puzzles: a page left open overnight counts the puzzles due today, and a move the engine could
+  not check no longer counts as wrong.
+- Sessions: an answer in the last moment of a puzzle round counts, also on a slow connection, and
+  students with the same name are told apart everywhere.
+- When a setting cannot be saved, a newer change to the same setting stays.
+- The backup made before an update is kept, also when the computer's clock was set back.
 
 ## [0.9.8] — 2026-12-23
 
