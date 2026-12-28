@@ -1845,8 +1845,15 @@ await exercise("Update from inside the app keeps the games", async ({ p, click, 
   const { size } = statSync(apk);
   let answer = "missing";
   let downloads = 0;
+  let checks = 0;
+  let held = 0; // This check waits for release().
+  let release;
   const server = createServer((request, response) => {
-    if (request.url === "/latest/download/latest.json") return response.end('{"version":"99.0.0"}');
+    if (request.url === "/latest/download/latest.json") {
+      release = () => response.end('{"version":"99.0.0"}');
+      if (++checks !== held) release();
+      return;
+    }
     downloads++;
     if (request.url !== "/download/v99.0.0/8th.Rank_99.0.0_android.apk" || answer === "missing")
       return response.writeHead(404).end();
@@ -1907,6 +1914,17 @@ await exercise("Update from inside the app keeps the games", async ({ p, click, 
     await dialog.getByRole("button", { name: "Cancel" }).click();
     await expect(p.getByRole("dialog")).toHaveCount(0);
 
+    // Cancelled while it still looks (each update looks twice), nothing is downloaded after it.
+    const before = downloads;
+    held = checks + 2;
+    await click("Update");
+    await expect.poll(() => checks).toBe(held);
+    await dialog.getByRole("button", { name: "Cancel" }).click();
+    await expect(p.getByRole("dialog")).toHaveCount(0);
+    release();
+    await p.waitForTimeout(3000);
+    assert.equal(downloads, before, "a cancelled update downloads nothing");
+
     // Android's question is left for the home screen and the app opened by its icon: Android closes
     // the question without an answer. It can be shown again, and a No to it closes the window.
     answer = "whole";
@@ -1926,7 +1944,7 @@ await exercise("Update from inside the app keeps the games", async ({ p, click, 
     shell("appops", "set", pkg, "REQUEST_INSTALL_PACKAGES", "allow");
     const allowed = await restart();
     const state = () => shell(`dumpsys package ${pkg} | grep -E "lastUpdateTime|installerPackageName"`);
-    const before = state();
+    const old = state();
     const pid = shell("pidof", pkg);
     await allowed.getByRole("button", { name: /Settings$/ }).click();
     await allowed
@@ -1935,7 +1953,7 @@ await exercise("Update from inside the app keeps the games", async ({ p, click, 
       .click();
     await allowed.getByRole("button", { name: "Update", exact: true }).click();
     if (Number(shell("getprop", "ro.build.version.sdk")) < 31) await tapInstaller(/^(Update|Install)$/i);
-    await expect.poll(state, { timeout: 120000 }).not.toBe(before);
+    await expect.poll(state, { timeout: 120000 }).not.toBe(old);
     assert.match(state(), new RegExp(`installerPackageName=${pkg.replaceAll(".", "\\.")}`));
     await expect.poll(() => shell(`pidof ${pkg} || true`), { timeout: 15000 }).not.toBe(pid);
     const reopened = await restart();

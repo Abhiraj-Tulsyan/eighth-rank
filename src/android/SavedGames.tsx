@@ -8,6 +8,7 @@ import { ChesscomSyncBar } from "@/features/imports/ChesscomSyncBar";
 import { type ChesscomDetails, chesscomDetails, outcomeFor } from "@/features/imports/chesscomGames";
 import { timeControlLabel, useChesscomStore } from "@/features/imports/chesscomStore";
 import { OutcomeMark } from "@/features/imports/OutcomeMark";
+import { onlineGameDeleted } from "@/features/online/onlineService";
 import { boardsShown, useOnlineStore } from "@/features/online/onlineStore";
 import { commands, type GameSummary_Serialize as Summary } from "@/lib/bindings";
 import { copyText } from "@/lib/clipboard";
@@ -55,11 +56,13 @@ export function SavedGames({
   const syncs = useChesscomStore((s) => s.syncs);
   const [search, setSearch] = useState("");
   const [selected, setSelected] = useState<Summary | null>(null);
-  const inRoom = useOnlineStore(
+  // As on a computer, but a finished board that Play does not show cannot be left either.
+  const boardOpen = useOnlineStore(
     (s) =>
       !!selected?.onlineGameId &&
       Object.values(s.boards).some(
-        (b) => b.session?.onlineGameId === selected.onlineGameId && !b.session?.ended,
+        ({ session }) =>
+          session?.onlineGameId === selected.onlineGameId && !(session.ended && !boardsShown(s)),
       ),
   );
   const [confirm, setConfirm] = useState(false);
@@ -130,7 +133,7 @@ export function SavedGames({
     }
   }
   async function action(row: Summary, kind: "delete" | "copy" | "export") {
-    if (kind === "delete" && inRoom) return;
+    if (kind === "delete" && boardOpen) return;
     setSelected(null);
     setConfirm(false);
     setBusy(true);
@@ -139,6 +142,7 @@ export function SavedGames({
       if (kind === "delete") {
         await commands.gamesDelete(row.id);
         gameDeleted(row.id);
+        onlineGameDeleted(row.onlineGameId);
         setRows((prev) => prev.filter((g) => g.id !== row.id));
       } else {
         const { pgn } = await commands.gamesGet(row.id);
@@ -269,7 +273,7 @@ export function SavedGames({
                 >
                   Cancel
                 </Button>
-                <Button color="red" disabled={inRoom} onClick={() => void action(selected, "delete")}>
+                <Button color="red" disabled={boardOpen} onClick={() => void action(selected, "delete")}>
                   Delete
                 </Button>
               </Group>
@@ -288,12 +292,12 @@ export function SavedGames({
               <Button variant="default" onClick={() => void action(selected, "export")}>
                 Save PGN file
               </Button>
-              {inRoom && (
+              {boardOpen && (
                 <Text size="sm" c="dimmed">
-                  Leave this online room before deleting the game.
+                  This game's online board is still open. Finish the game and leave its board first.
                 </Text>
               )}
-              <Button disabled={inRoom} color="red" variant="light" onClick={() => setConfirm(true)}>
+              <Button disabled={boardOpen} color="red" variant="light" onClick={() => setConfirm(true)}>
                 Delete game
               </Button>
             </Stack>

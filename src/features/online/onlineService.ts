@@ -22,6 +22,7 @@
 import { describeOutcome, outcomeOf, resultOf } from "@/features/game/game";
 import { gameToPgn } from "@/features/game/pgn";
 import { commands, type GameInput } from "@/lib/bindings";
+import { onTestReset } from "@/lib/resettable";
 import { type GameId, online } from "./backend";
 import { sideToMove } from "./log";
 import { endMessage } from "./messages";
@@ -92,6 +93,18 @@ export function onlineGameInput(session: Session, friendName: string | null = nu
   };
 }
 
+type Pending = { input: GameInput; name: string; json: string };
+/** What waits to be saved, and what was, by board and online game id (startOnlineService). */
+const saves = new Map<
+  GameId,
+  { saving: boolean; pending: Map<string, Pending>; saved: Map<string, string> }
+>();
+onTestReset(() => saves.clear());
+/** After a game was deleted in Games: what still waits to be saved must not bring it back. */
+export function onlineGameDeleted(onlineGameId?: string | null): void {
+  for (const { pending } of saves.values()) pending.delete(onlineGameId ?? "");
+}
+
 export interface OnlineServiceDeps {
   /** Saves a game under its online game id, with its board and the board's name (shown in Games). */
   save?: (input: GameInput, onlineGameId: string, board: GameId, name: string) => Promise<string>;
@@ -114,15 +127,12 @@ export function startOnlineService(deps: OnlineServiceDeps = {}): () => void {
   // the save before it is still on its way (the board then holds the new game). A state is kept
   // until it is saved: one that failed is tried again with the board's next change, a rematch's
   // too, and once more when the board is left. ---
-  type Pending = { input: GameInput; name: string; json: string };
-  const saves = new Map<
-    GameId,
-    { saving: boolean; pending: Map<string, Pending>; saved: Map<string, string> }
-  >();
   function note(id: GameId): void {
     const board = store.getState().boards[id];
     const session = board?.session;
     if (!board || !session) return;
+    // A rename is for each of the board's games, also one that still waits.
+    for (const waiting of saves.get(id)?.pending.values() ?? []) waiting.name = board.name;
     // The friend's name when their app sent one (a name that comes later saves the row again).
     const input = onlineGameInput(session, board.friendName);
     if (!input) {
@@ -260,6 +270,7 @@ export function startOnlineService(deps: OnlineServiceDeps = {}): () => void {
   return () => {
     stopped = true;
     unsubscribe();
+    saves.clear();
     for (const id of flags.keys()) disarm(id);
     stopListening?.();
   };

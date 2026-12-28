@@ -1,6 +1,7 @@
 //! Android app, with an optional loopback relay for debug builds.
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use tauri::Manager;
 use tokio::sync::{Mutex, OwnedMutexGuard};
@@ -47,7 +48,11 @@ fn resolve_engine_program(state: &AppState, engine_id: i64) -> Result<PathBuf, C
     Ok(PathBuf::from(dir).join("libstockfish.so"))
 }
 
-struct AndroidUpdates(tauri::plugin::PluginHandle<tauri::Wry>);
+struct AndroidUpdates {
+    plugin: tauri::plugin::PluginHandle<tauri::Wry>,
+    /// How often an update was cancelled: Android can only stop a download that has begun.
+    cancels: AtomicU64,
+}
 
 #[tauri::command]
 async fn android_update(
@@ -62,6 +67,7 @@ async fn android_update(
     if cfg!(all(debug_assertions, not(feature = "online-test"))) {
         return Ok("preview".into());
     }
+    let cancels = updates.cancels.load(Ordering::SeqCst);
     let latest = local::latest_version(&app).await?;
     if !android_release::update_available(&app.package_info().version, &latest) {
         return Ok("current".into());
@@ -70,10 +76,13 @@ async fn android_update(
         return Ok("available".into());
     }
     let installer: String = updates
-        .0
+        .plugin
         .run_mobile_plugin_async("installer", ())
         .await
         .map_err(|_| "Could not identify the installer.")?;
+    if updates.cancels.load(Ordering::SeqCst) != cancels {
+        return Err("cancelled".into());
+    }
     match android_release::update_from(&installer, &latest) {
         Update::Page(url) => app
             .opener()
@@ -81,7 +90,7 @@ async fn android_update(
             .map_err(|_| "Could not open the update page.")?,
         // Its errors are codes: network, space, blocked, cancelled or failed (UpdatesPlugin.kt).
         Update::Apk(url) => updates
-            .0
+            .plugin
             .run_mobile_plugin_async(
                 "install",
                 serde_json::json!({"url": url, "onProgress": on_progress}),
@@ -100,8 +109,9 @@ async fn android_update(
 
 #[tauri::command]
 async fn android_update_cancel(updates: tauri::State<'_, AndroidUpdates>) -> Result<(), String> {
+    updates.cancels.fetch_add(1, Ordering::SeqCst);
     updates
-        .0
+        .plugin
         .run_mobile_plugin_async("cancel", ())
         .await
         .map_err(|e| e.to_string())
@@ -111,7 +121,7 @@ async fn android_update_cancel(updates: tauri::State<'_, AndroidUpdates>) -> Res
 #[tauri::command]
 async fn android_update_ask(updates: tauri::State<'_, AndroidUpdates>) -> Result<(), String> {
     updates
-        .0
+        .plugin
         .run_mobile_plugin_async("ask", ())
         .await
         .map_err(|e| e.to_string())
@@ -231,10 +241,11 @@ pub fn run() {
         .plugin(
             tauri::plugin::Builder::<tauri::Wry>::new("androidupdates")
                 .setup(|app, api| {
-                    app.manage(AndroidUpdates(api.register_android_plugin(
-                        "org.eighthrank.chess",
-                        "UpdatesPlugin",
-                    )?));
+                    app.manage(AndroidUpdates {
+                        plugin: api
+                            .register_android_plugin("org.eighthrank.chess", "UpdatesPlugin")?,
+                        cancels: AtomicU64::new(0),
+                    });
                     Ok(())
                 })
                 .build(),

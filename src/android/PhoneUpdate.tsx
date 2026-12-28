@@ -38,48 +38,49 @@ export const updateBlocked = () =>
   !!voiceElsewhere(useCallStore.getState().calls, "");
 export const UPDATE_BLOCKED = "Finish your online game, call or session before updating.";
 
-/** The last update that was started. Its window may be closed. */
-let last = { closed: false };
-const stopDownload = () => void invoke("android_update_cancel").catch(() => {});
+/** The update whose messages count: none once it is over, closed or cancelled. */
+let run = 0;
 /** Update, from Settings, Online and Sessions. Google Play copies get their page, others the APK from GitHub. */
 export async function updatePhone() {
-  const mine = { closed: false };
-  last.closed = true;
-  last = mine;
+  const mine = ++run;
   const show = (step: Step | null) => {
-    if (!mine.closed) usePhoneUpdate.setState({ step });
+    if (mine === run) usePhoneUpdate.setState({ step });
   };
-  const busyOr = (step: Step | null): Step | null =>
-    updateBlocked() ? { kind: "failed", reason: UPDATE_BLOCKED, busy: true } : step;
-  const stopped = () => mine.closed || updateBlocked();
+  const busy = { kind: "failed", reason: UPDATE_BLOCKED, busy: true } as const;
+  if (updateBlocked()) return show(busy);
   show({ kind: "checking" });
-  // The answer can overtake the last of the progress: Android refuses a broken file at once.
-  let over = false;
+  // A friend who joins a waiting code keeps the game, as long as Android does not have the file.
+  const watch = () => {
+    const at = usePhoneUpdate.getState().step?.kind;
+    if (mine !== run || (at !== "checking" && at !== "downloading") || !updateBlocked()) return;
+    cancel();
+    usePhoneUpdate.setState({ step: busy });
+  };
+  const unwatch = [useOnlineStore, useClassroom, useCallStore].map((store) => store.subscribe(watch));
   try {
     const query = androidUpdate((percent) => {
-      if (over) return;
-      over = percent < 100 && stopped();
-      if (!over)
-        return show(
-          percent >= 100 ? { kind: "installing", asks: percent > 100 } : { kind: "downloading", percent },
-        );
-      // Cancelled before the download began, or a friend joined a code that was waiting.
-      if (mine === last) stopDownload();
-      show(busyOr(null));
+      // Cancelled in the instant before the download began: no window, no download.
+      if (percent === 0 && mine !== run && !usePhoneUpdate.getState().step) stopDownload();
+      show(percent < 100 ? { kind: "downloading", percent } : { kind: "installing", asks: percent > 100 });
     });
-    const status = await requestUpdate(true, stopped, query).finally(() => {
-      over = true;
-    });
-    show(status === "available" ? busyOr(null) : null);
+    await requestUpdate(true, () => mine !== run, query);
+    show(null);
   } catch (error) {
     // Rust's codes (android.rs), or its own sentence when it could not check.
     const code = String(error);
-    if (code === "cancelled") show(busyOr(null));
-    else show({ kind: "failed", reason: REASONS[code] ?? code, github: code in REASONS });
+    show(
+      code === "cancelled"
+        ? null
+        : { kind: "failed", reason: REASONS[code] ?? code, github: code in REASONS },
+    );
+  } finally {
+    for (const off of unwatch) off();
+    if (mine === run) run++;
   }
 }
+const stopDownload = () => void invoke("android_update_cancel").catch(() => {});
 function close() {
-  last.closed = true;
+  run++;
   usePhoneUpdate.setState({ step: null });
 }
 function cancel() {

@@ -140,8 +140,8 @@ describe("updating the GitHub copy", () => {
     act(() => installs[0]?.percent(30));
     await sees(/^Downloading, 30%/);
     await act(async () => hooks.friendJoins());
+    await sees(UPDATE_BLOCKED); // At once: a slow download may say nothing for a while.
     act(() => installs[0]?.percent(31));
-    await sees(UPDATE_BLOCKED);
     await act(async () => installs[0]?.fail("cancelled"));
     await sees(UPDATE_BLOCKED);
     expect(calls).toEqual(["check", "install", "cancel"]);
@@ -192,14 +192,26 @@ describe("updating the GitHub copy", () => {
     },
   );
 
-  it.each<[string, () => void]>([
+  const inTheWay: [string, () => void][] = [
     ["a session", () => useClassroom.setState({ phase: "live" })],
     ["the Online window", () => useOnlineStore.setState({ dialogOpen: true })],
     [
       "a call",
       () => useCallStore.setState({ calls: { g: { view: { phase: "inCall", paused: false } } as never } }),
     ],
-  ])("never interrupts %s: it says what to finish first", async (_, begin) => {
+  ];
+  it.each(inTheWay)("%s that begins during the download stops it", async (_, begin) => {
+    const { calls, installs } = android();
+    renderWithMantine(<PhoneUpdate />);
+    act(() => void updatePhone());
+    await waitFor(() => expect(installs).toHaveLength(1));
+    act(() => installs[0]?.percent(99));
+    act(begin);
+    await sees(UPDATE_BLOCKED);
+    expect(calls).toEqual(["check", "install", "cancel"]);
+  });
+
+  it.each(inTheWay)("never interrupts %s: it says what to finish first", async (_, begin) => {
     const { calls } = android();
     begin();
     renderWithMantine(<PhoneUpdate />);

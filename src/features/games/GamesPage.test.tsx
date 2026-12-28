@@ -3,7 +3,7 @@
 // deleting a game whose board is still open.
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { useGameStore } from "@/features/game/gameStore";
 import { setOnlineBackend } from "@/features/online/backend";
 import { useOnlineStore } from "@/features/online/onlineStore";
@@ -311,6 +311,37 @@ describe("deleting a game", () => {
     await deleteIt();
     await waitFor(() => expect(screen.queryByText("Previous game not saved")).toBeNull());
     act(() => useAutosaveStore.getState().retryPrevious());
+    await settle();
+    expect(rust.saved).toBeNull();
+  });
+
+  it("nor does an online game whose end was not saved, once a rematch is on its board", async () => {
+    const { backend, hooks } = installOnlineMock(new URLSearchParams());
+    setOnlineBackend(backend);
+    const rust = startWithOneRow();
+    await screen.findByText(/^No games yet/);
+    await act(() => oneBoard().createGame({ timeControl: { minutes: 5, increment: 3 }, color: "white" }));
+    await settle();
+    act(() => hooks.friendJoins());
+    await settle();
+    act(() => void oneBoard().tryMove("e2", "e4"));
+    await settle();
+    act(() => void hooks.friendMove("e7e5"));
+    await waitFor(() => expect(rust.saved?.plyCount).toBe(2));
+    rust.full = true;
+    vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    act(() => hooks.friendResigns());
+    await settle();
+    act(() => hooks.friendOffersRematch());
+    await settle();
+    act(() => oneBoard().answerRematch(true));
+    await waitFor(() => expect(oneBoard().session?.game).toBe(2));
+    rust.full = false;
+    await openGames();
+    await deleteIt();
+    // The rematch's first move: a game is saved from its second move on, so nothing is saved now.
+    const white = oneBoard().session?.you === "white";
+    act(() => void (white ? oneBoard().tryMove("d2", "d4") : hooks.friendMove("d2d4")));
     await settle();
     expect(rust.saved).toBeNull();
   });

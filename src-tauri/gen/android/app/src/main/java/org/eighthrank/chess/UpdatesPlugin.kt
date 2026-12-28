@@ -193,7 +193,7 @@ class UpdatesPlugin(private val host: Activity) : Plugin(host) {
                 question = null
                 if (status == PackageInstaller.STATUS_SUCCESS) return invoke.resolve()
                 val why = answer.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE) ?: "status $status"
-                refuse(invoke, why, updateRefusal(status, why, answer.hasExtra(UNVERIFIED)))
+                refuse(invoke, why, updateRefusal(status, why))
             }
         }
         ContextCompat.registerReceiver(
@@ -207,9 +207,6 @@ class UpdatesPlugin(private val host: Activity) : Plugin(host) {
     private companion object {
         const val ANSWER = "org.eighthrank.chess.UPDATE_ANSWER."
         const val TIMEOUT_MS = 20_000
-
-        /** PackageInstaller.EXTRA_DEVELOPER_VERIFICATION_FAILURE_REASON (Android 16 QPR2). */
-        const val UNVERIFIED = "android.content.pm.extra.DEVELOPER_VERIFICATION_FAILURE_REASON"
     }
 }
 
@@ -217,10 +214,10 @@ class UpdatesPlugin(private val host: Activity) : Plugin(host) {
  * The window's code for Android's refusal. "Aborted" is the user's own No only with this message:
  * Google Play Protect and Android's check of the developer answer with it too.
  */
-internal fun updateRefusal(status: Int, message: String, unverified: Boolean): String = when (status) {
+internal fun updateRefusal(status: Int, message: String): String = when (status) {
     PackageInstaller.STATUS_FAILURE_STORAGE -> "space"
     PackageInstaller.STATUS_FAILURE_BLOCKED -> "blocked"
     PackageInstaller.STATUS_FAILURE_ABORTED ->
-        if (message.startsWith("INSTALL_FAILED_ABORTED") && !unverified) "cancelled" else "blocked"
+        if (message.startsWith("INSTALL_FAILED_ABORTED")) "cancelled" else "blocked"
     else -> "failed"
 }

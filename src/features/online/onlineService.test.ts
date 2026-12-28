@@ -426,6 +426,7 @@ describe("saving", () => {
   describe("a game's end that could not be saved", () => {
     /** What Games holds, by online game id (only the saves that worked). */
     let rows: Map<string, GameInput>;
+    let names: Map<string, string>;
     /** The game no save of which works. */
     let failing: string | null;
     const first = { status: "finished", result: "1-0", plyCount: 2 };
@@ -434,12 +435,14 @@ describe("saving", () => {
     beforeEach(async () => {
       vi.spyOn(console, "warn").mockImplementation(() => undefined);
       rows = new Map();
+      names = new Map();
       failing = null;
       stops.push(
         startOnlineService({
-          save: async (input, onlineGameId) => {
+          save: async (input, onlineGameId, _board, name) => {
             if (failing === onlineGameId) throw new Error("disk full");
             rows.set(onlineGameId, input);
+            names.set(onlineGameId, name);
             return "row";
           },
         }),
@@ -473,6 +476,17 @@ describe("saving", () => {
       failing = null;
       await play(["e2e4"]);
       expect([...rows.values()]).toMatchObject([first]);
+    });
+
+    it("is saved under the board's new name, also when the board is then left", async () => {
+      await rematch();
+      await useOnlineStore.getState().rename(store().gameId as string, "Tuesday");
+      await settle();
+      failing = null;
+      hooks.friendLeaves();
+      await store().leave();
+      await settle();
+      expect([...names.values()]).toEqual(["Tuesday"]);
     });
 
     it("does not hold up the rematch's saves, and is saved with its next change", async () => {
