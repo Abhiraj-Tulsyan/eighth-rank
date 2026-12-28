@@ -15,10 +15,10 @@ All notable changes are listed here. The format follows
 
 ### Fixed
 
-- On Android, when Stockfish could not start, a new game or a take-back starts it again. Before,
-  the message went away and the computer never moved.
-- On Android, a hint stays with the position you asked it for. Before, it could appear in another
-  saved game that you opened.
+- On Android, when Stockfish could not start or stopped during a game, a new game or a take-back
+  starts it again. Before, the message went away and the computer never moved.
+- On Android, a hint is only for the position you asked it in: it goes when you move, open another
+  game or leave Play. Before, it could appear in another saved game that you opened.
 - On Android, Hint now says so when Stockfish is not running. Before, Show where could stay grey.
 
 ## [0.9.8] — 2026-12-23

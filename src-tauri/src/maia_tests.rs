@@ -238,7 +238,8 @@ fn all_questions_share_one_worker_thread() {
             .output()
             .unwrap();
         let said = String::from_utf8_lossy(&run.stdout);
-        assert!(run.status.success() && said.contains("1 passed"), "{said}");
+        let why = String::from_utf8_lossy(&run.stderr);
+        assert!(run.status.success() && said.contains("1 passed"), "{said}{why}");
         return;
     }
     // path-ok: only Linux has it
@@ -252,18 +253,15 @@ fn all_questions_share_one_worker_thread() {
     let maia = Maia::default();
     let r = &references()[2];
     let moves: Vec<String> = r.moves.keys().cloned().collect();
-    let done = std::sync::atomic::AtomicUsize::new(0);
     let most = std::thread::scope(|s| {
-        for _ in 0..4 {
-            s.spawn(|| {
-                for _ in 0..10 {
-                    maia.answer(shipped, &r.fens, &moves, r.rating).unwrap();
-                }
-                done.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            });
-        }
+        let ask = || {
+            for _ in 0..10 {
+                maia.answer(shipped, &r.fens, &moves, r.rating).unwrap();
+            }
+        };
+        let asking = [(); 4].map(|()| s.spawn(ask));
         let mut most = 0;
-        while done.load(std::sync::atomic::Ordering::SeqCst) < 4 {
+        while asking.iter().any(|thread| !thread.is_finished()) {
             most = most.max(workers());
             std::thread::yield_now();
         }

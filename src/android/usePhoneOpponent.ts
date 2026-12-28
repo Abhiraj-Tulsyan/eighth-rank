@@ -11,6 +11,9 @@ export function usePhoneOpponent(enabled: boolean) {
   useEffect(() => {
     if (!enabled) return;
     let stop: (() => void) | undefined;
+    /** A new game, a take-back and a move start a Stockfish that is gone again: they clear the reason. */
+    const again = (gone: () => boolean) =>
+      useGameStore.subscribe((s) => s.engineError === null && gone() && sync());
     function sync() {
       stop?.();
       stop = undefined;
@@ -35,17 +38,22 @@ export function usePhoneOpponent(enabled: boolean) {
         const { connection } = useEngineStore.getState();
         if (!connection) throw new Error("Stockfish unavailable");
         useGameStore.getState().setEngineError(null);
-        stopMoves = startComputerOpponent({
+        // It can also end by itself during the game. First, so that this one never gets the next move.
+        const stopWatching = again(() => useEngineStore.getState().connection !== connection);
+        const stopPlaying = startComputerOpponent({
           getConnection: () => connection,
           subscribeEngine: () => () => {},
           stockfishOnly: true,
         });
+        stopMoves = () => {
+          stopWatching();
+          stopPlaying();
+        };
       };
       void start().catch(() => {
         if (!active) return;
         useGameStore.getState().setEngineError("Reopen Play to restart Stockfish.");
-        // A new game and a take-back clear that sentence, so they start Stockfish again.
-        stopMoves = useGameStore.subscribe((s) => s.engineError === null && sync());
+        stopMoves = again(() => true);
       });
       stop = () => {
         active = false;

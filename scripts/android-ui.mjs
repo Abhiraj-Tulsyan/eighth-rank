@@ -489,6 +489,12 @@ await exercise("Maia plays, is saved and goes on after a restart", async ({ p, c
   for (const [i, original] of reference.entries())
     for (const [j, [move, chance]] of Object.entries(original.moves).entries())
       assert(Math.abs(chances[i].moves[j] - chance) < 0.002, `${original.name}: ${move}`);
+  // On one thread: without RTEN_NUM_THREADS (MainActivity.kt) it takes one for every core.
+  const threads = shell(`run-as ${pkg} sh -c 'cat /proc/$(pidof ${pkg})/task/*/comm'`).split(/\r?\n/);
+  assert.deepEqual(
+    threads.filter((name) => name.startsWith("rten")),
+    ["rten-0"],
+  );
   await click("Computer");
   const dialog = p.getByRole("dialog", { name: "Play the computer" });
   await expect(dialog).toHaveCSS("opacity", "1");

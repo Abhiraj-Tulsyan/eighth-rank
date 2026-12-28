@@ -6,7 +6,8 @@ Checked in December 2026; sources are linked.
 ## In place now (free)
 
 - **Checksums.** The release workflow writes `SHA256SUMS.txt` with the SHA-256 of every file it
-  builds. The files attached by hand (the APK, and Stockfish's and Maia's source archives) are in
+  builds. Its last job lists and attests every file it finds in the release: attach the others only
+  after it, and if it has to run again, take them out first. The files attached by hand (the APK, and Stockfish's and Maia's source archives) are in
   `Android-SHA256SUMS.txt`. GitHub shows each asset's digest on the release page
   ([GitHub changelog](https://github.blog/changelog/2025-06-03-releases-now-expose-digests-for-release-assets/)).
 - **Build attestations.** Every file the release workflow builds gets a GitHub artifact attestation;

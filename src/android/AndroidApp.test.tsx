@@ -797,6 +797,40 @@ it("a hint says there is none when Stockfish cannot even be found, only for the 
   expect(useGameStore.getState().game.moves.map((m) => m.san)).toEqual(["e4", "c5"]);
   expect(screen.queryByText("No hint: Stockfish is not running.")).toBeNull();
 });
+it.each([
+  ["Stockfish", undefined],
+  ["Maia", 1000],
+])(
+  "after Stockfish could not start, a new game against %s has its score and its hint again",
+  async (_, maia) => {
+    let broken = true;
+    setTransportFactory(() => {
+      if (broken) throw new Error("no such program");
+      return new FakeEngineTransport({ thinkMs: 5 });
+    });
+    mockCommands({
+      settingsGetAll: () => [],
+      enginesList: () => [
+        { id: 1, name: "Stockfish 19", path: "bundled:stockfish", isBundled: true, optionsJson: "{}" },
+      ],
+      gamesList: () => [],
+      gamesSave: () => "g",
+    });
+    renderWithMantine(<AndroidApp />);
+    await screen.findByText("White to move");
+    const start = () => act(() => useGameStore.getState().startGame({ color: "white", level: 1, maia }));
+    start();
+    await waitFor(() => expect(useAnalysisStore.getState().status).toBe("error"));
+    fireEvent.click(screen.getByRole("button", { name: "Hint" }));
+    expect(screen.getByText("No hint: Stockfish is not running.")).toBeVisible();
+    broken = false;
+    start();
+    await waitFor(() => expect(screen.getByTestId("play-score")).toHaveTextContent(/\d/));
+    fireEvent.click(await screen.findByRole("button", { name: "Hint" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Show where" })).toBeEnabled());
+    expect(screen.queryByText("No hint: Stockfish is not running.")).toBeNull();
+  },
+);
 it("a hint stays with its game: another saved game opens without one", async () => {
   const store = useGameStore.getState();
   store.startGame({ color: "white", level: 3, maia: 1000 });
@@ -838,7 +872,7 @@ it("a hint stays with its game: another saved game opens without one", async () 
   await waitFor(() => expect(screen.getByTestId("play-score")).toHaveTextContent(/\d/));
   expect(await screen.findByRole("button", { name: "Hint" })).toBeEnabled();
   expect(useAnalysisStore.getState().hintStep).toBe(0);
-  expect(container.querySelector("cg-board square.hint, svg.cg-shapes line")).toBeNull();
+  expect(container.querySelector("cg-board square.marked, svg.cg-shapes line")).toBeNull();
 });
 it("names the engines, their licences and their source in Help and about", async () => {
   const open = vi.fn(async () => {});

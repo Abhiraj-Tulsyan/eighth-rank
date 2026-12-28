@@ -112,6 +112,46 @@ describe("a Stockfish that could not start", () => {
   });
 });
 
+describe("a Stockfish that ends by itself during a game", () => {
+  async function playing(thinkMs: number) {
+    mockCommands({ enginesList: () => [stockfish] });
+    const started: FakeEngineTransport[] = [];
+    setTransportFactory(() => {
+      const t = new FakeEngineTransport({ thinkMs: started.length === 0 ? thinkMs : 5 });
+      started.push(t);
+      return t;
+    });
+    renderHook(() => usePhoneOpponent(true));
+    act(() => game().startGame({ color: "white", level: 1 }));
+    await waitFor(() => expect(useEngineStore.getState().connection).not.toBeNull());
+    return started;
+  }
+
+  it("while you think: your move starts a new one, which answers", async () => {
+    const started = await playing(5);
+    act(() => started[0]?.exit(137));
+    await waitFor(() => expect(useEngineStore.getState().connection).toBeNull());
+    act(() => void game().tryMove("e2", "e4"));
+    await waitFor(() => expect(game().game.moves).toHaveLength(2), { timeout: 5_000 });
+    expect(game().engineError).toBeNull();
+    expect(started).toHaveLength(2);
+  });
+
+  it("while it thinks: it says so, and a take-back starts a new one", async () => {
+    const started = await playing(60_000);
+    act(() => void game().tryMove("e2", "e4"));
+    await waitFor(() => expect(searches(started[0])).toHaveLength(1));
+    act(() => started[0]?.exit(137));
+    await waitFor(() => expect(game().engineError).toContain("the engine stopped"));
+    expect(started).toHaveLength(1); // no restart by itself, which could go on for ever
+    act(() => game().takeBack());
+    act(() => void game().tryMove("d2", "d4"));
+    await waitFor(() => expect(game().game.moves).toHaveLength(2), { timeout: 5_000 });
+    expect(game().engineError).toBeNull();
+    expect(started).toHaveLength(2);
+  });
+});
+
 describe("Maia on the phone", () => {
   const answered = (move: string) =>
     mockCommands({

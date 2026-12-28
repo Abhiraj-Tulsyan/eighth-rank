@@ -42,7 +42,9 @@ the GitHub draft. No check notices when one of them is missing.
 
 Google Play shows no attachments. Its description must say where the source is: 8th Rank, Stockfish
 (GPL-3.0) and Maia (AGPL-3.0), with the link
-https://github.com/Abhiraj-Tulsyan/eighth-rank/releases. The app's Help and about says it too.
+https://github.com/Abhiraj-Tulsyan/eighth-rank/releases. The app's Help and about names both engines
+with their licences and says that Maia's source is attached to each release; for the source of
+8th Rank and Stockfish the description is the only place.
 
 For parental-control tests, install the same `pnpm android:local` APK on
 both disposable emulators. Build the local voice service as described below

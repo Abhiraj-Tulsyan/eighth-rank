@@ -126,9 +126,6 @@ describe("Maia in the real app", () => {
       return Promise.all(questions.map((q) => ipc.invoke("maia_answer", q)));
     }, asked)) as MaiaAnswer[];
     expect(answers).toHaveLength(20);
-    // Twenty questions at once, and still the one thread.
-    if (process.platform === "linux")
-      expect(threadNames(appPid()).filter((name) => name.startsWith("rten"))).toEqual(["rten-0"]);
     for (const [i, original] of reference.entries()) {
       const chances = Object.values(original.moves);
       expect(answers[i]?.moves).toHaveLength(chances.length);
