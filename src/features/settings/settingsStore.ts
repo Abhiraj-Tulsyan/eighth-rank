@@ -351,14 +351,8 @@ interface SettingsStore {
   update<K extends keyof Settings>(name: K, value: Settings[K]): Promise<boolean>;
 }
 
-/**
- * Each setting with saves on their way: how many, which change is the newest and which failed last,
- * and the value the database holds, with the change that wrote it.
- */
-const saves = new Map<
-  keyof Settings,
-  { open: number; newest: number; failed: number; stored: unknown; storedBy: number }
->();
+/** Each setting with saves on their way: the last of them, and the value the database holds. */
+const saves = new Map<keyof Settings, { last?: Promise<boolean>; stored: unknown }>();
 onTestReset(() => saves.clear());
 
 export const useSettingsStore = create<SettingsStore>()((set, get) => ({
@@ -373,25 +367,31 @@ export const useSettingsStore = create<SettingsStore>()((set, get) => ({
 
   async update(name, value) {
     const { settings } = get();
-    const own = saves.get(name) ?? { open: 0, newest: 0, failed: 0, stored: settings[name], storedBy: 0 };
+    const own = saves.get(name) ?? { stored: settings[name] };
     saves.set(name, own);
-    own.open++;
-    const change = ++own.newest;
     set({ settings: { ...settings, [name]: value }, saveError: null });
-    let saved = true;
-    try {
-      await commands.settingsSet(SETTING_DEFINITIONS[name].key, JSON.stringify(value));
-      if (change > own.storedBy) Object.assign(own, { stored: value, storedBy: change });
-    } catch (err) {
-      const message = typeof err === "object" && err && "message" in err ? String(err.message) : String(err);
-      own.failed = Math.max(own.failed, change);
-      set({ saveError: message });
-      saved = false;
+    // The changes of one setting are saved one after the other: the database keeps the last.
+    const save = async (before = own.last) => {
+      if (before) await before;
+      try {
+        await commands.settingsSet(SETTING_DEFINITIONS[name].key, JSON.stringify(value));
+        own.stored = value;
+        return true;
+      } catch (err) {
+        const message =
+          typeof err === "object" && err && "message" in err ? String(err.message) : String(err);
+        set({ saveError: message });
+        return false;
+      }
+    };
+    const last = save();
+    own.last = last;
+    const saved = await last;
+    if (own.last === last) {
+      saves.delete(name);
+      // Its newest change is not saved: back to what the database holds, for this setting only.
+      if (!saved) set((s) => ({ settings: { ...s.settings, [name]: own.stored } }));
     }
-    if (!--own.open) saves.delete(name);
-    // Back to what the database holds, for this setting only, and only when its newest change is
-    // the one that failed: an older one that fails leaves the newer value alone.
-    if (own.failed === own.newest) set((s) => ({ settings: { ...s.settings, [name]: own.stored } }));
     return saved;
   },
 }));

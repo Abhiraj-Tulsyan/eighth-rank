@@ -7,7 +7,10 @@ import { EngineSettingsFields, MoveFeedbackSwitch } from "./EngineSettings";
 
 const update = vi.fn();
 beforeEach(() => {
-  update.mockReset();
+  update.mockReset().mockImplementation(async (name: string, value: unknown) => {
+    useSettingsStore.setState((s) => ({ settings: { ...s.settings, [name]: value } }));
+    return true;
+  });
   useSettingsStore.setState({
     settings: { ...DEFAULT_SETTINGS, analysisDepth: 22, engineLineCount: 3 },
     update,

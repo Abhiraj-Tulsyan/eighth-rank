@@ -1,7 +1,6 @@
 import { Group, SegmentedControl, Slider, Switch, Text } from "@mantine/core";
-import { useEffect, useState } from "react";
 import { ANDROID_DEPTH, MAX_ANALYSIS_DEPTH, useSettingsStore } from "@/features/settings/settingsStore";
-
+import { useSlider } from "@/lib/useSlider";
 import { MIN_JUDGE_DEPTH, moveFeedbackEnabled } from "./moveQuality";
 
 export function useMoveFeedback() {
@@ -32,9 +31,8 @@ export function EngineSettingsFields({
 }) {
   const settings = useSettingsStore((s) => s.settings);
   const update = useSettingsStore((s) => s.update);
-  // The slider moves freely; the analysis restarts only when it is let go.
-  const [depth, setDepth] = useState(settings.analysisDepth);
-  useEffect(() => setDepth(settings.analysisDepth), [settings.analysisDepth]);
+  // The analysis restarts only when the slider is let go.
+  const depth = useSlider(settings.analysisDepth, (v) => void update("analysisDepth", v));
   return (
     <>
       <div>
@@ -43,7 +41,7 @@ export function EngineSettingsFields({
             Depth
           </Text>
           <Text size="xs" fw={600} data-testid="depth-value">
-            {depth}
+            {depth.value}
           </Text>
         </Group>
         <Slider
@@ -51,9 +49,7 @@ export function EngineSettingsFields({
           min={5}
           max={phone ? ANDROID_DEPTH.max : MAX_ANALYSIS_DEPTH}
           step={1}
-          value={depth}
-          onChange={setDepth}
-          onChangeEnd={(v) => void update("analysisDepth", v)}
+          {...depth}
           marks={phone ? [{ value: 10 }] : [{ value: 10 }, { value: 20 }]}
           label={null}
         />

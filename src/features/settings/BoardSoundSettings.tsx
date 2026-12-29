@@ -1,10 +1,12 @@
 import { Button, Paper, Slider, Switch, Text, Title } from "@mantine/core";
 import { IconPlayerPlay } from "@tabler/icons-react";
 import { playMoveSound } from "@/features/sound/player";
+import { useSlider } from "@/lib/useSlider";
 import { useSettingsStore } from "./settingsStore";
 
 export function BoardSoundSettings({ compact = false }: { compact?: boolean }) {
   const { settings, update } = useSettingsStore();
+  const volume = useSlider(settings.soundVolume, (v) => void update("soundVolume", v));
   return (
     <>
       <Paper withBorder p="md">
@@ -28,16 +30,12 @@ export function BoardSoundSettings({ compact = false }: { compact?: boolean }) {
           onChange={(e) => void update("soundEnabled", e.currentTarget.checked)}
         />
         <Text size="sm" mt="md" mb={6} id="volume-label">
-          Volume {compact && <strong>{settings.soundVolume}%</strong>}
+          Volume {compact && <strong>{volume.value}%</strong>}
         </Text>
         <Slider
           aria-labelledby="volume-label"
           disabled={!settings.soundEnabled}
-          value={settings.soundVolume}
-          onChange={(v) =>
-            useSettingsStore.setState((s) => ({ settings: { ...s.settings, soundVolume: v } }))
-          }
-          onChangeEnd={(v) => void update("soundVolume", v)}
+          {...volume}
           label={(v) => `${v}%`}
           maw={360}
         />
