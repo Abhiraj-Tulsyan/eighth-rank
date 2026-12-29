@@ -25,6 +25,7 @@ import {
   chatShown,
   chatWithLog,
   clockShown,
+  gameOpen,
   gameSetup,
   isFinal,
   newChat,
@@ -1481,6 +1482,22 @@ describe("several games in Rust, one shown here (docs/online-multi-game-plan.md,
     expect(store().saved).toBeNull();
     // Shown, not resumed again.
     expect(asked).toEqual([id]);
+  });
+
+  it("a game continued at the start and finished while hidden counts as open on a computer, not on a phone", async () => {
+    install("online=running");
+    await store().loadSaved();
+    await settle(60);
+    const id = session().onlineGameId;
+    expect(gameOpen(store(), id, true)).toBe(true);
+    hooks.friendResigns();
+    await settle();
+    hooks.friendLeaves();
+    await settle();
+    expect(session().ended).toEqual({ kind: "friendLeft" });
+    expect(store().kept).toMatchObject([{ running: true }]);
+    expect(gameOpen(store(), id)).toBe(true);
+    expect(gameOpen(store(), id, true)).toBe(false);
   });
 
   it("takes the end of a game that ended before the window looked: its Games row says how it ended", async () => {

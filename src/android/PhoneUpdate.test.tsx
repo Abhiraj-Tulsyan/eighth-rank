@@ -91,9 +91,16 @@ describe("updating the GitHub copy", () => {
 
   it("has a number that no update of an earlier window had (Rust keeps the cancelled ones)", async () => {
     vi.useFakeTimers({ toFake: ["Date"], now: 5_000 });
-    const { ids } = android();
+    const { ids, installs } = android();
+    renderWithMantine(<PhoneUpdate />);
     act(() => void updatePhone());
     await waitFor(() => expect(ids).toEqual([5_000]));
+    // Nor one of this window, also with the clock set back.
+    act(() => installs[0]?.fail("failed"));
+    await sees("Android did not install the update.");
+    vi.setSystemTime(4_000);
+    act(() => void updatePhone());
+    await waitFor(() => expect(ids).toEqual([5_000, 5_001]));
   });
 
   it("Android's refusal stays, also when it comes before the end of the download is told", async () => {

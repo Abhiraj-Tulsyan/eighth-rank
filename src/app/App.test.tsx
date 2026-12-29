@@ -22,6 +22,7 @@ import { setSpeechBackend } from "@/features/blindfold/speech";
 import { useVoiceOfferStore } from "@/features/blindfold/VoiceOffer";
 import { INITIAL_FEN, newGame, positionFromFen } from "@/features/game/game";
 import { useGameStore } from "@/features/game/gameStore";
+import { useAutosaveStore } from "@/features/games/savedGames";
 import { useBasicsStore } from "@/features/learn/basics/basicsStore";
 import { lessonById } from "@/features/learn/basics/lessons";
 import { startSession } from "@/features/learn/endgameSession";
@@ -976,6 +977,14 @@ describe("the start-up update dialog", () => {
     download.open();
     expect(await screen.findByText("Version 0.3.1 is installed")).toBeInTheDocument();
     expect(screen.getByTestId("update-backup")).toHaveTextContent("pre-update-0.1.0-to-0.3.1");
+    // A game that ended meanwhile and could not be saved comes first.
+    act(() => useAutosaveStore.setState({ unsavedPrevious: 1 }));
+    expect(screen.getByRole("button", { name: "Restart now" })).toBeDisabled();
+    expect(
+      within(screen.getByTestId("update-waits-for-save")).getByRole("button", { name: "Retry save" }),
+    ).toBeEnabled();
+    act(() => useAutosaveStore.setState({ unsavedPrevious: 0 }));
+    expect(screen.queryByTestId("update-waits-for-save")).toBeNull();
     await userEvent.click(screen.getByRole("button", { name: "Restart now" }));
     expect(counts.installs).toBe(1);
     expect(counts.restarts).toBe(1);
@@ -1255,9 +1264,11 @@ describe("a required update (the whole window is blocked)", () => {
     });
     renderApp("/");
     await userEvent.click(within(await blocking()).getByRole("button", { name: "Update now" }));
-    await userEvent.click(
-      await within(await blocking()).findByRole("button", { name: "Install without a backup" }),
-    );
+    const without = await within(await blocking()).findByRole("button", { name: "Install without a backup" });
+    act(() => useAutosaveStore.setState({ unsavedPrevious: 1 }));
+    expect(without).toBeDisabled();
+    act(() => useAutosaveStore.setState({ unsavedPrevious: 0 }));
+    await userEvent.click(without);
     expect(await screen.findByTestId("update-backup")).toHaveTextContent(
       "No backup was made before this update (you chose to install without one).",
     );

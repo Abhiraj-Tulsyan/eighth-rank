@@ -390,6 +390,19 @@ describe("settings store", () => {
     });
   });
 
+  it("another setting that is saved later leaves the message about a failed one", async () => {
+    const db = slowDatabase(DEFAULT_SETTINGS.newGameLevel);
+    const { update } = useSettingsStore.getState();
+    const color = update("newGameColor", "black");
+    const saveColor = db.answer;
+    const level = update("newGameLevel", 7);
+    db.answer(false);
+    await level;
+    saveColor(true);
+    await color;
+    expect(useSettingsStore.getState().saveError).toBe("database is locked");
+  });
+
   it("a change made after a failed one goes back to what the database holds too", async () => {
     const db = slowDatabase(DEFAULT_SETTINGS.newGameLevel);
     const { update } = useSettingsStore.getState();

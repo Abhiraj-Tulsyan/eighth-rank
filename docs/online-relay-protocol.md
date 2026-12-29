@@ -12,7 +12,8 @@ Conventions:
   includes the sealed frame header of §7 (game `u32`, sequence `u64`).
 - Times are **relay time**: milliseconds since the Unix epoch (UTC), from the
   relay's `Date.now()`. Every relay message that carries `now` gives the relay's
-  time when it was sent, so the app can estimate relay time.
+  time when it was sent, so the app can estimate relay time; just after a restart
+  the room's last stamp instead, if that is later (§3.3).
 - `base64url` means RFC 4648 §5 without padding.
 - Roles: `creator` = 0, `joiner` = 1 (the same numbers as the frame's sender byte).
 - A room is the first 5 characters of the game code, **uppercase canonical
