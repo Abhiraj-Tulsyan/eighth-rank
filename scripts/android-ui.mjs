@@ -1854,6 +1854,7 @@ await exercise("Update from inside the app keeps the games", async ({ p, click, 
   let checks = 0;
   let held = 0; // This check waits for release().
   let release;
+  let rest; // Sends the second half of a "silent" download.
   const server = createServer((request, response) => {
     if (request.url === "/latest/download/latest.json") {
       release = () => response.end('{"version":"99.0.0"}');
@@ -1866,7 +1867,8 @@ await exercise("Update from inside the app keeps the games", async ({ p, click, 
     if (answer === "broken") return response.writeHead(200, { "Content-Length": 5000 }).end("x".repeat(5000));
     response.writeHead(200, { "Content-Length": size });
     if (answer === "whole") return createReadStream(apk).pipe(response);
-    // Half of it, then the line is cut, or stays silent until someone cancels.
+    // Half of it, then the line is cut, or stays silent until the test sends the rest.
+    rest = () => createReadStream(apk, { start: (size >> 1) + 1 }).pipe(response);
     createReadStream(apk, { end: size >> 1 })
       .on("end", () => answer === "cut" && response.destroy())
       .pipe(response, { end: false });
@@ -1919,6 +1921,12 @@ await exercise("Update from inside the app keeps the games", async ({ p, click, 
     await shot(p, "95-update-downloading");
     await dialog.getByRole("button", { name: "Cancel" }).click();
     await expect(p.getByRole("dialog")).toHaveCount(0);
+    // What still comes of a cancelled download is thrown away: Android never gets it.
+    rest();
+    await expect.poll(sessions, { timeout: 30000 }).toBe("0");
+    await p.waitForTimeout(3000);
+    assert.equal(sessions(), "0", "nothing of a cancelled update stays on the phone");
+    assert.match(onTop(), new RegExp(pkg.replaceAll(".", "\\.")), "Android asks nothing after a Cancel");
 
     // Cancelled while it still looks (each update looks twice), nothing is downloaded after it.
     const before = downloads;
