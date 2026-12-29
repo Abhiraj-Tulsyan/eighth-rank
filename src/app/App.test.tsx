@@ -1141,6 +1141,37 @@ describe("the start-up update dialog", () => {
   });
 });
 
+describe("an update that closes 8th Rank, and a game without a clock", () => {
+  it("playing on while it downloads holds it: Settings → Updates says so, and the button installs it", async () => {
+    backend();
+    const download = gate();
+    const counts = updates({
+      check: async () => ({
+        kind: "available",
+        ...OFFERED,
+        install: { kind: "windowsSetup", canInstall: true, reason: null },
+      }),
+      download: () => download.promise,
+      install: installed,
+    });
+    const { router } = renderApp("/settings#updates");
+    await userEvent.click(await screen.findByRole("button", { name: "Download and install" }));
+    await act(() => router.navigate({ to: "/" }));
+    await screen.findByTestId("board");
+    playTheComputer();
+    download.open();
+    // The status bar shows the way back to it.
+    await userEvent.click(await screen.findByTestId("update-notice"));
+    expect(await screen.findByTestId("update-played-on")).toHaveTextContent(
+      "The update was not installed: it closes 8th Rank, and you were playing. Press the button when you want to stop. Your game is saved, and you can go on with it after the update.",
+    );
+    expect(counts.installs).toBe(0);
+    await userEvent.click(screen.getByRole("button", { name: "Download and install" }));
+    expect(await screen.findByText("Version 0.3.1 is installed")).toBeInTheDocument();
+    expect(counts.installs).toBe(1);
+  });
+});
+
 describe("a required update (the whole window is blocked)", () => {
   const REQUIRED: AvailableUpdate = {
     ...OFFERED,
@@ -1242,6 +1273,33 @@ describe("a required update (the whole window is blocked)", () => {
     expect(counts.restarts).toBe(1);
     // Still blocked until the new version runs.
     expect(screen.queryByRole("navigation")).toBeNull();
+  });
+
+  it("gives way to a rematch a friend accepts while the backup is made, and is not installed over it", async () => {
+    backend({ gamesSaveOnline: () => "online" });
+    const backup = gate();
+    const counts = updates({
+      check: found,
+      prepare: confirmed,
+      backUp: () => backup.promise,
+      install: installed,
+    });
+    renderApp("/settings");
+    await userEvent.click(within(await blocking()).getByRole("button", { name: "Update now" }));
+    expect(await screen.findByText("Backing up your data…")).toBeInTheDocument();
+    const { backend: rust } = installOnlineMock(new URLSearchParams("online=running"));
+    setOnlineBackend(rust);
+    await act(() => useOnlineStore.getState().loadSaved());
+    // Its clock runs: the game is there at once, not when the backup is done.
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Update required" })).toBeNull());
+    expect(screen.getByRole("navigation", { name: "Main" })).toBeInTheDocument();
+    backup.open();
+    await waitFor(() => expect(useUpdateStore.getState().status.kind).toBe("available"));
+    expect(counts.installs).toBe(0);
+    act(() => useOnlineStore.setState({ boards: {}, order: [] }));
+    await userEvent.click(within(await blocking()).getByRole("button", { name: "Update now" }));
+    expect(await within(await blocking()).findByText("Version 0.3.1 is installed")).toBeInTheDocument();
+    expect(counts.installs).toBe(1);
   });
 
   it("gives way to an online game that comes back on its board, until that is over", async () => {

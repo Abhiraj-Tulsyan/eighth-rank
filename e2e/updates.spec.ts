@@ -153,6 +153,28 @@ test.describe("about 8th Rank", () => {
     await expect(page.getByText("Version 0.3.1 is installed")).toBeVisible();
   });
 
+  test("on Windows it does not close a game that is played on while it downloads", async ({ page }) => {
+    await openApp(page, "/?update=windows");
+    await later(page);
+    await page.evaluate(() =>
+      window.__eighthRankE2e?.startComputerGameFrom("4k3/8/8/8/8/8/4P3/4K3 w - - 0 1", "white"),
+    );
+    await openSettings(page);
+    await e2e(page).holdInstall();
+    const install = page.getByRole("button", { name: "Download and install" });
+    await install.click();
+    await expect(page.getByTestId("update-installing")).toContainText("40%");
+    await page.getByRole("navigation", { name: "Main" }).getByText("Play").click();
+    await playMoves(page, [["e2", "e4"]]);
+    await e2e(page).releaseInstall();
+    await page.getByTestId("update-notice").click();
+    await expect(page.getByTestId("update-played-on")).toHaveText(
+      "The update was not installed: it closes 8th Rank, and you were playing. Press the button when you want to stop. Your game is saved, and you can go on with it after the update.",
+    );
+    await install.click();
+    await expect(page.getByText("Version 0.3.1 is installed")).toBeVisible();
+  });
+
   test("nothing is installed when the backup fails, until the person chooses to", async ({ page }) => {
     await openApp(page, "/?update=backup-fails");
     await later(page);

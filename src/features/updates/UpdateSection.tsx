@@ -84,9 +84,11 @@ export function UnsavedGame() {
 function Available({
   update,
   failure,
+  playedOn = false,
 }: {
   update: AvailableUpdate;
   failure?: Extract<UpdateStatus, { kind: "installFailed" }>;
+  playedOn?: boolean;
 }) {
   const install = useUpdateStore((s) => s.install);
   // Installing restarts the app: it waits until an online game is over (online-play.md §10).
@@ -112,6 +114,14 @@ function Available({
           </Text>
           <ReleaseNotes notes={update.notes} />
         </>
+      )}
+      {playedOn && (
+        <Alert color="yellow" mt="sm">
+          <Text size="sm" data-testid="update-played-on">
+            The update was not installed: it closes 8th Rank, and you were playing. Press the button when you
+            want to stop. Your game is saved, and you can go on with it after the update.
+          </Text>
+        </Alert>
       )}
       {failure && !backupFailed && (
         <Alert
@@ -324,7 +334,7 @@ function Status({ status }: { status: UpdateStatus }) {
         </Text>
       );
     case "available":
-      return <Available update={status.update} />;
+      return <Available update={status.update} playedOn={status.playedOn} />;
     case "installFailed":
       return <Available update={status.update} failure={status} />;
     case "installing":

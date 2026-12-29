@@ -299,6 +299,64 @@ describe("installing", () => {
     expect(store().status).toEqual({ kind: "checking" });
   });
 
+  it("a version installed already and not restarted yet is not downloaded again when online play finds it", async () => {
+    const counts = fake({
+      restart: async () => {
+        throw new Error("no permission");
+      },
+    });
+    const press = async (update: AvailableUpdate) => {
+      store().offerFound(update);
+      await store().install();
+    };
+    await press(OFFERED);
+    await press(OFFERED);
+    expect(store().status).toEqual({ kind: "installed", result: INSTALLED });
+    await store().restart();
+    await press(OFFERED);
+    expect(store().status).toMatchObject({ kind: "restartFailed", result: INSTALLED });
+    expect(counts).toMatchObject({ downloads: 1, installs: 1 });
+    // A newer one still is.
+    await press({ ...OFFERED, version: "0.3.2" });
+    expect(counts).toMatchObject({ downloads: 2, installs: 2 });
+  });
+
+  describe("a game without a clock that is played on while it downloads", () => {
+    const playOn = async (kind: AvailableUpdate["install"]["kind"]) => {
+      const game = useGameStore.getState();
+      game.startFriendGame({ timeControl: null, turnBoard: false });
+      const install = { ...OFFERED.install, kind };
+      const counts = fake({
+        check: async () => ({ kind: "available", ...OFFERED, install }),
+        download: async () => void game.tryMove("e2", "e4"),
+      });
+      await store().check();
+      await store().install();
+      return counts;
+    };
+
+    it.each(["windowsSetup", "windowsMsi"] as const)("holds it: %s closes the app", async (kind) => {
+      const counts = await playOn(kind);
+      expect(counts.installs).toBe(0);
+      expect(store().status).toMatchObject({ kind: "available", playedOn: true });
+      expect(store().notice).toBe("0.3.1");
+      // Pressed again with nothing played since, it goes in: the unfinished game is saved.
+      fake({});
+      await store().install();
+      expect(store().status.kind).toBe("installed");
+    });
+
+    it.each(["macApp", "appImage"] as const)(
+      "does not hold %s, which goes on until Restart now",
+      async (kind) => {
+        const counts = await playOn(kind);
+        expect(counts.installs).toBe(1);
+        await store().restart();
+        expect(counts.restarts).toBe(1);
+      },
+    );
+  });
+
   it("follows the steps and ends ready to restart, with the notice gone", async () => {
     const seen: string[] = [];
     const versions: string[] = [];
@@ -857,6 +915,30 @@ describe("a required update", () => {
       expect(counts.installs).toBe(0);
       expect(isBlocked(store())).toBe(false);
       expect(store().status).toEqual({ kind: "upToDate", current: "0.3.0" });
+    });
+
+    it("says at once that the backup failed, also when GitHub does not answer; what is pressed then goes on", async () => {
+      await blocked();
+      let answer = (_: UpdateCheck) => {};
+      const counts = fake({
+        check: () =>
+          new Promise((done) => {
+            answer = done;
+          }),
+        backUp: () => Promise.reject({ kind: "backup", message: "disk full" }),
+      });
+      const failing = store().install();
+      await new Promise((later) => setTimeout(later));
+      expect(store().status).toMatchObject({
+        kind: "installFailed",
+        backupFailed: true,
+        message: "disk full",
+      });
+      await store().install(true);
+      expect(counts.withoutBackup).toEqual([true]);
+      answer({ kind: "upToDate", current: "0.3.0" });
+      await failing;
+      expect(store().status.kind).toBe("installed");
     });
 
     it("does not begin when it was taken back while it was being confirmed", async () => {
