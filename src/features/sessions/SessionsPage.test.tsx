@@ -1,5 +1,5 @@
 import { notificationsStore } from "@mantine/notifications";
-import { act, fireEvent, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { makeSquare } from "chessops/util";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { FakeEngineTransport } from "@/engine/testing/fakeEngine";
@@ -173,6 +173,34 @@ describe("Sessions", () => {
       }
     });
     expect(log).toHaveTextContent(/^Ravi \(1\)HelloRavi \(2\)Hello$/);
+  });
+  it("group chat names its writers as the list of students does, and keeps the name of one who left", async () => {
+    const { channels } = await teacher();
+    fireEvent.click(screen.getByTestId("chat-open-group"));
+    const log = await screen.findByRole("log");
+    // The first student typed a name that looks like the number 8th Rank adds.
+    const typed = ["Asha", "Ravi (2)", "Ravi", "Ravi"];
+    const here = (...ids: number[]) =>
+      act(() => {
+        const people = ids.map((id) => ({ id, name: typed[id] ?? null }));
+        channels[0]?.({ type: "view", position: position(start), people, me: 0, annotations: [] });
+      });
+    const says = (from: number, text: string) =>
+      act(() => channels[0]?.({ type: "chat", line: { from, to: null, text } }));
+    const writers = () =>
+      within(log)
+        .getAllByText(/^Ravi/)
+        .map((el) => el.textContent);
+    here(0, 1);
+    says(1, "Hello");
+    expect(writers()).toEqual(["Ravi (2)"]);
+    here(0, 1, 2, 3);
+    says(2, "Hi");
+    const listed = screen.getAllByTestId("session-person").map((row) => row.textContent);
+    expect(listed.slice(1)).toEqual(["Ravi (2) (1)", "Ravi (2)", "Ravi (3)"]);
+    expect(writers()).toEqual(["Ravi (2) (1)", "Ravi (2)"]);
+    here(0, 2, 3);
+    expect(writers()).toEqual(["Ravi (2) (1)", "Ravi (2)"]);
   });
   it("shows the teacher the remaining time only in the last hour of a session", async () => {
     await teacher();

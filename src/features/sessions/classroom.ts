@@ -49,7 +49,8 @@ interface Session {
   muted: boolean;
   thread: Thread | null;
   unread: Thread[];
-  lines: Record<string, { key: number; from: number; name: string; mine: boolean; text: string }[]>;
+  /** `name` as the writer typed it: SessionChat numbers equal names, as the list of students does. */
+  lines: Record<string, { key: number; from: number; name: string | null; mine: boolean; text: string }[]>;
   lastChat: number;
 }
 const initial: Session = {
@@ -365,9 +366,10 @@ export function openSession(code: string | null, mobile = false) {
       if (event.type === "chat") {
         const { me, people, lines, thread: open, unread } = useClassroom.getState();
         const { from, to, text } = event.line;
+        const writer = people.find((p) => p.id === from);
         if (
           me === null ||
-          !people.some((p) => p.id === from) ||
+          !writer ||
           (to !== null && ((from !== me && to !== me) || (from !== 0 && to !== 0)))
         )
           return;
@@ -377,7 +379,6 @@ export function openSession(code: string | null, mobile = false) {
         }
         const mine = from === me;
         const thread: Thread = to === null ? "group" : mine ? to : from;
-        const name = from === 0 ? "Teacher" : sessionStudentName(people, from);
         const incoming = !mine && open !== thread;
         const conversation = lines[thread] ?? [];
         useClassroom.setState({
@@ -385,7 +386,7 @@ export function openSession(code: string | null, mobile = false) {
             ...lines,
             [thread]: [
               ...conversation,
-              { key: (conversation.at(-1)?.key ?? 0) + 1, from, name, mine, text },
+              { key: (conversation.at(-1)?.key ?? 0) + 1, from, name: writer.name, mine, text },
             ].slice(-CHAT_KEEP),
           },
           unread: incoming && !unread.includes(thread) ? [...unread, thread] : unread,
@@ -394,7 +395,9 @@ export function openSession(code: string | null, mobile = false) {
         if (incoming)
           notifySession(
             "Session chat",
-            thread === "group" ? "New group message." : `Private message from ${name}.`,
+            thread === "group"
+              ? "New group message."
+              : `Private message from ${from === 0 ? "Teacher" : sessionStudentName(people, from)}.`,
           );
         return;
       }
