@@ -120,7 +120,8 @@ What Android asks, tried by hand on emulators with Android 10, 11, 14 and 16:
 
 Google Play forbids an app to update itself any other way, so the Play bundle has neither the
 permission nor the code: `selfUpdate` in `app/build.gradle.kts` is true only for an APK, and the
-package check (see GitHub Actions below) refuses a bundle that has them and an APK that does not.
+package check (see GitHub Actions below) refuses a bundle that has them and an APK that does not. It
+looks for our own code and for any other code that uses Android's installer (`PackageInstaller.Session`).
 
 Installed copies look for the APK as soon as a release is Latest: attach it and
 `Android-SHA256SUMS.txt` to the draft before publishing. The Published update check reads the APK

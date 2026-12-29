@@ -1,4 +1,5 @@
 """Verify backup and packaging guards against isolated broken examples."""
+from base64 import b64decode
 from contextlib import redirect_stdout
 from io import BytesIO, StringIO
 from zipfile import ZipFile
@@ -9,6 +10,7 @@ import struct
 import tempfile
 import unittest
 import xml.etree.ElementTree as ET
+import zlib
 from pathlib import Path
 
 
@@ -34,15 +36,28 @@ class AndroidChecks(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, 'Online reconnect'):
                     checks['check_backup'](main)
 
+    # Somebody else's code that installs an app, compiled (javac 21, d8 8.10.9) and compressed:
+    #   class Other { void install(PackageInstaller.Session s, IntentSender answer) { s.commit(answer); } }
+    OTHER_INSTALLER = zlib.decompress(b64decode(
+        'eNplks9r1EAUx99kf6kVWUrPEgdPsmmSmjabXRGFHiwEKlT21MtsZrabNr9I4rJQWnoREbzpQVCwN0EEPfgvCIIHKfTYa/8Dj4K+'
+        '2WTZoC98Mm/m/ZjJ5MvF9Jpx14YHL9TTjVeXD++cvf29O1p59OHl6bezj58v1BpAAgDTgbUMpb1RAJagWG8g7xBMgy+wsDpyjhDk'
+        'F3Ida1Zw8gTZRQTyDPmKfEd+ID+Rc+QCuSRFrVL2rpd7NUpfWrP0NzGxVfouqRwCq6/O3gSulH2qNp//QZPjc6WYk9mz+I6kLTNv'
+        'YH4NlMp6pCpwC9cJLM4q92re8yM/vw8tdzsfi7QPN10W8TT2ue7FUS6iXN+aDTsi4jKu/RdPQv0x8w7YntiKspwFgUhv74gs8+Oo'
+        'D8vuPpswPWDRnr493Bde3gcyAGXgQm3gutD04jD0c2j5RS28J8fHm91DOsSWuCXtUS6mtEMxL/EDlmNXLYy5wEAqAsEygcExyzRv'
+        'LLyD7GmY0d6IBZno0NCPNJb4tLdmdWg2ZpqJRcxm3Owy27A2jKHtONywumvCcmzPNBxmrw9H9sgxuew6Ean8CCzqrprGqqNxMaFH'
+        '8gIJnJzUXysEPsl7XIL5v1iMc80p/+hurr1GRXfNivaIWtRI/ZF24UvNKGrRU2oS1CJ/poF24Uud/wVFJIyu'))
+
     def test_only_the_apk_updates_itself(self):
         both = ['REQUEST_INSTALL_PACKAGES', 'UPDATE_PACKAGES_WITHOUT_USER_ACTION']
-        answer = b'dex org.eighthrank.chess.UPDATE_ANSWER. more'
+        answer = b'dex org.eighthrank.chess.UPDATE_ANSWER. more' + self.OTHER_INSTALLER
         for name, permissions, codes, apk, play in (
             ('all of it', both, [b'dex', answer], True, False),
             ('none of it', [], [b'dex', b'dex'], False, True),
             ('one permission', both[:1], [answer], False, False),
             ('the other permission', both[1:], [answer], False, False),
             ('only the code', [], [answer], False, False),
+            ('other code that installs an app', [], [b'dex', self.OTHER_INSTALLER], False, False),
+            ('an update without its installer', both, [b'org.eighthrank.chess.UPDATE_ANSWER.'], False, False),
             ('only the permissions', both, [b'dex'], False, False),
             ('no code at all', [], [], False, False),
         ):
