@@ -109,6 +109,29 @@ describe("private session puzzles", () => {
     expect(teacher().rounds[1]?.details?.[1]).toMatchObject({ result: "Solved", elapsed: 60000 });
     expect(resultOf(a().local)).toBe("Solved");
   });
+  it("says that an answer came too late when the line took it past the end, not that there was none", () => {
+    const { teacher, a, b, answer, deliver } = lastMoment();
+    a().request("h5f7");
+    vi.advanceTimersByTime(1150); // the teacher's round ended while it was on its way
+    expect(teacher().phase).toBe("ended");
+    expect(resultOf(teacher().players[1])).toBe("No attempt"); // nothing came yet
+    vi.advanceTimersByTime(350);
+    deliver();
+    answer();
+    for (const result of [
+      resultOf(a().local),
+      resultOf(teacher().players[1]),
+      teacher().rounds[1]?.details?.[1]?.result,
+    ])
+      expect(result).toBe("Too late");
+    expect(teacher().rounds[1]?.scores).toEqual([
+      [1, 0],
+      [2, 0],
+    ]);
+    // The student who sent nothing.
+    expect(resultOf(b().local)).toBe("No attempt");
+    expect(teacher().rounds[1]?.details?.[2]?.result).toBe("No attempt");
+  });
   it("does not charge for a hint that arrives after zero, when the board is locked", () => {
     const { teacher, a, answer, deliver } = lastMoment(true);
     a().request();
@@ -517,7 +540,7 @@ describe("private session puzzles", () => {
     deliver();
     expect(a().phase).toBe("ended");
     expect(a().local?.game.moves).toEqual([]);
-    expect(resultOf(teacher().players[1])).toBe("No attempt");
+    expect(resultOf(teacher().players[1])).toBe("Too late");
     roster([1, 3, 4]);
     deliver();
     expect(teacher().players[2]?.left).toBe(true);

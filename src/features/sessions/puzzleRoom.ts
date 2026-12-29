@@ -73,6 +73,8 @@ type Player = {
   joined: number;
   elapsed: number | null;
   left: boolean;
+  /** An answer came after the round had ended. */
+  late?: boolean;
 };
 /** Nothing in the solver's state depends on a local puzzle ID or contains future moves. */
 type Solver = {
@@ -86,6 +88,8 @@ type Solver = {
   grant: number;
   hints: number;
   mistakes: number;
+  /** The round ended before the last answer was counted. */
+  late?: boolean;
 };
 type Room = {
   visible: boolean;
@@ -127,14 +131,15 @@ type Room = {
 function solved(player: Player | Solver) {
   return "play" in player ? player.elapsed !== null : player.feedback === "solved";
 }
-function resultLabel(done: boolean, moves: number, mistakes: number, hints: number) {
+function resultLabel(done: boolean, late: boolean, moves: number, mistakes: number, hints: number) {
   if (done) return hints ? "Solved with hints" : mistakes ? "Solved after retry" : "Solved";
+  if (late) return "Too late";
   return moves || mistakes || hints ? "Unfinished" : "No attempt";
 }
 export function resultOf(player: Player | Solver | null | undefined) {
   if (!player) return;
   const moves = "play" in player ? player.play.step : player.game.moves.length;
-  return resultLabel(solved(player), moves, player.mistakes, player.hints);
+  return resultLabel(solved(player), player.late === true, moves, player.mistakes, player.hints);
 }
 const points = (done: boolean, hints: number) => (done ? 10 : 0) - hints;
 export function pointsFor(player: Player | Solver) {
@@ -392,10 +397,18 @@ export function createPuzzleRoom(link: Link) {
           p.elapsed !== null ||
           round !== get().round ||
           step !== p.play.step ||
-          seq <= p.seq ||
-          expired(received)
+          seq <= p.seq
         )
           return;
+        if (expired(received)) {
+          // It earns nothing, but the teacher sees that there was an answer.
+          const entry = get().rounds[round];
+          if (action.kind !== "move" || !entry) return;
+          const late = { ...p, late: true };
+          update(id, late);
+          saveRound(round, { ...entry, details: { ...entry.details, [id]: puzzleDetails(late) } });
+          return;
+        }
         if (action.kind === "hint") {
           // Past zero a hint finds the student's board locked: it would cost a point and never be seen.
           if (deadline !== null && received >= deadline) return;
@@ -589,7 +602,14 @@ export function createPuzzleRoom(link: Link) {
           case "stop":
             if (phase !== "playing") return;
             clearTimeout(timer);
-            patch({ locked: true, allowed: false, mark: "", pending: null });
+            // The teacher answers before Stop: a move still waiting was not counted.
+            patch({
+              locked: true,
+              allowed: false,
+              mark: "",
+              pending: null,
+              late: local.pending?.action.kind === "move",
+            });
             saveRound(round, { scores: null, published: false, revealed: false });
             set({ phase: "ended", deadline: null });
             return;
