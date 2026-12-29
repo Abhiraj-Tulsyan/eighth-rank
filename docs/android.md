@@ -379,8 +379,8 @@ The launcher creates a fresh AVD and refuses occupied ports. Set
 Each UI case clears its app profile. The match and family scenarios each
 start with fresh app profiles, their own relay and their own voice service.
 
-Three things the emulators do that a test must not trip over (each found as a
-test that failed now and then, #63, #67):
+Four things the emulators do that a test must not trip over (each found as a
+test that failed now and then, #63, #67, #161):
 
 - **Play services restarting.** Google pushes updates to Play services on the
   emulator, which then restarts, and Android kills our app with it (its WebView
@@ -397,6 +397,10 @@ test that failed now and then, #63, #67):
   (`scripts/android-focus.mjs`) waits until our window has focus, closing
   another app's dialog with `CLOSE_SYSTEM_DIALOGS`. A hang of our own app still
   fails at once.
+- **The Home key handled late.** `input keyevent` comes back before the home
+  screen is there (Android's PhoneWindowManager posts the work), so an app
+  opened right after it can end up behind the home screen. `goHome` (in the same
+  file) waits for the home screen first.
 
 The Gradle steps run through `scripts/retry-rate-limited.mjs`: Maven Central
 refuses GitHub's runners for rate now and then (HTTP 429), and such a step runs
