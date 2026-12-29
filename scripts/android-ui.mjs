@@ -71,10 +71,15 @@ const installerOnTop = () => expect.poll(onTop, { timeout: 60000 }).toContain("p
 /** Presses a button of Android's installer, once it is on the screen. */
 async function tapInstaller(name) {
   await installerOnTop();
-  slow("uiautomator", "dump", "/sdcard/screen.xml");
-  const nodes = [...shell("cat", "/sdcard/screen.xml").matchAll(/<node [^>]*>/g)].map(([node]) => node);
-  const button = nodes.find((node) => name.test(node.match(/ text="([^"]*)"/)[1]));
-  assert(button, `Android's installer showed no button ${name}`);
+  // In front is not drawn yet: until then uiautomator finds an empty screen and writes no file.
+  let button;
+  const look = () => {
+    slow("rm -f /sdcard/screen.xml; uiautomator dump /sdcard/screen.xml");
+    const nodes = shell("cat /sdcard/screen.xml || true").match(/<node [^>]*>/g) ?? [];
+    button = nodes.find((node) => name.test(node.match(/ text="([^"]*)"/)[1]));
+    return button !== undefined;
+  };
+  await expect.poll(look, { timeout: 60000, message: `Android's installer shows ${name}` }).toBe(true);
   const [left, top, right, bottom] = button.match(/bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"/).slice(1);
   shell("input", "tap", `${(+left + +right) >> 1}`, `${(+top + +bottom) >> 1}`);
 }
