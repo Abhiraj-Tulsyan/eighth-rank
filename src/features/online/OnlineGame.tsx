@@ -10,6 +10,7 @@ import {
   Stack,
   Text,
   Tooltip,
+  VisuallyHidden,
 } from "@mantine/core";
 import {
   IconArrowLeft,
@@ -21,6 +22,7 @@ import {
   IconDoorExit,
   IconDots,
   IconFlag,
+  IconHandFinger,
   IconList,
   IconMessage,
   IconMicrophone,
@@ -845,7 +847,14 @@ export function OnlineGameView({
             data-testid="online-tile-state"
             title={said}
           >
-            <FriendWords words={said} name={friendName} />
+            {waiting ? (
+              <>
+                <IconHandFinger size={14} stroke={2.4} aria-hidden />
+                <VisuallyHidden>{said}</VisuallyHidden>
+              </>
+            ) : (
+              <FriendWords words={said} name={friendName} />
+            )}
           </span>
           {gameMenu}
         </div>
