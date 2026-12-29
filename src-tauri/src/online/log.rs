@@ -604,18 +604,11 @@ impl GameLog {
 
     /// From the friend's frames alone: the relay time up to which every frame
     /// of theirs is held (the last one held in full order, or a sync whose
-    /// "sent so far" we hold in full).
+    /// "sent so far" we hold in full). Its own stamp, not the one it is shown with
+    /// (`effective`): that one can rest on a later stamp of ours, which the friend's report
+    /// takes back, and the friend's next frames can be stamped in between.
     pub fn peer_horizon(&self) -> Option<u64> {
-        let (_, peer_eff) = self.effective();
-        let last = self
-            .peer
-            .last()
-            .zip(peer_eff.last())
-            .map(|(e, eff)| eff.unwrap_or(e.stamp));
-        match (last, self.sync_horizon) {
-            (Some(a), Some(b)) => Some(a.max(b)),
-            (a, b) => a.or(b),
-        }
+        self.peer.last().map(|e| e.stamp).max(self.sync_horizon)
     }
 
     /// The highest checkable stamp held: a receipt and its frame's hash.
@@ -853,7 +846,9 @@ impl GameLog {
             if s.seq != i as u64 + 1 {
                 return Err(Damaged("the friend's entries are not in order"));
             }
-            log.deliver(s.to_entry()?);
+            let mut entry = s.to_entry()?;
+            entry.ack = entry.ack.min(log.sent_hi()); // as `arrive` does
+            log.deliver(entry);
         }
         for s in &saved.buffered {
             if s.seq <= log.recv_upto() + 1 {
@@ -1311,6 +1306,23 @@ mod tests {
         assert!(log.peer_offered_rematch());
         log.push_own(own(1, accept, 1, Some(6)));
         assert!(log.rematch_agreed());
+    }
+
+    /// Our offer was stamped twice (the app closed before the first receipt came), and the
+    /// friend's answer has its own stamp between the two: it is shown after our second stamp,
+    /// but the friend can have sent more since the answer, stamped before that. So the friend's
+    /// frames are held only up to the answer's own stamp.
+    #[test]
+    fn the_peer_horizon_never_rests_on_a_stamp_of_ours() {
+        let mut log = GameLog::new(1, Role::Creator);
+        let offer = Message::Game(OnlineMessage::DrawOffer { ply: 0 });
+        let answer = Message::Game(OnlineMessage::DrawAccept { offer_seq: 1 });
+        log.push_own(own(1, offer, 0, Some(900)));
+        log.arrive(peer(1, answer, 1, 300));
+        assert_eq!(log.effective().1, vec![Some(901)]);
+        assert_eq!(log.peer_horizon(), Some(300));
+        log.peer_synced(400, 1);
+        assert_eq!(log.peer_horizon(), Some(400));
     }
 
     #[test]

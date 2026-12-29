@@ -443,20 +443,52 @@ export const scenarios: Scenario[] = [
       const creator = await resume(relay, g.room, g.tickets.creator, {
         floor: await floor(last.receiptBytes, last.frame),
       });
-      expect(await creator.json("resumed")).toMatchObject({
-        role: "creator",
-        state: "started",
-        peer: "away",
-      });
+      const resumed = await creator.json("resumed");
+      expect(resumed).toMatchObject({ role: "creator", state: "started", peer: "away" });
       const joiner = await resume(relay, g.room, g.tickets.joiner);
-      expect(await joiner.json("resumed")).toMatchObject({ peer: "here" });
-      expect((await creator.json("peer")).state).toBe("here");
+      const second = await joiner.json("resumed");
+      expect(second).toMatchObject({ peer: "here" });
+      const peer = await creator.json("peer");
+      expect(peer.state).toBe("here");
+      // The times it tells are never below a stamp it gave (#77).
+      for (const { now } of [resumed, second, peer]) expect(now).toBeGreaterThanOrEqual(last.stamp);
       const next = await move(joiner, creator, "joiner", 1, 1);
       expect(next.stamp).toBeGreaterThan(last.stamp);
       // A frame stamped before the restart keeps its stamp when sent again.
       creator.send(resend(last.frame, last.receiptBytes));
       expect((await creator.json("receipt")).stamp).toBe(last.stamp);
       expect(readStamped(await joiner.binary()).stamp).toBe(last.stamp);
+    },
+  },
+  {
+    name: "after a restart with the clock half a second behind, one who does not know the last stamp still gets a later one",
+    async run(relay) {
+      const g = await startGame(relay, newRoom());
+      const known = await move(g.creator, g.joiner, "creator", 1, 1);
+      g.joiner.link.drop();
+      expect((await g.creator.json("peer")).state).toBe("away");
+      await relay.advance(3_000);
+      const last = await move(g.creator, null, "creator", 1, 2); // the joiner never hears of it
+      await relay.restart();
+      await g.creator.closed();
+      await relay.advance(-500);
+
+      // The joiner is there first, with the highest stamp it knows.
+      const joiner = await resume(relay, g.room, g.tickets.joiner, {
+        floor: await floor(known.receiptBytes, known.frame),
+      });
+      const resumed = await joiner.json("resumed");
+      expect(resumed).toMatchObject({ role: "joiner", state: "started", peer: "away" });
+      expect(resumed.now).toBeGreaterThanOrEqual(last.stamp);
+      const late = await move(joiner, null, "joiner", 1, 1);
+      expect(late.stamp).toBeGreaterThan(last.stamp);
+      // Only once: the other's return, two seconds later, does not move the stamps ahead again.
+      await relay.advance(2_000);
+      const creator = await resume(relay, g.room, g.tickets.creator);
+      await creator.json("resumed");
+      await joiner.json("peer");
+      const next = await move(creator, joiner, "creator", 1, 3);
+      expect(next.stamp - (resumed.now as number)).toBeLessThan(1_900); // 2 s less the half second
     },
   },
   {

@@ -262,6 +262,9 @@ fn sample_faults_for(seed: u64) -> Faults {
     }
 }
 const SAMPLE_COUNT: u64 = 60;
+/// Rooms with chat where a win on time was final before the friend's move, made in time, was here:
+/// a chat line sent twice had put the horizon too late (`GameLog::peer_horizon`).
+const SAMPLE_ALSO: [u64; 3] = [100_505, 103_963, 104_017];
 
 fn sample_path() -> std::path::PathBuf {
     std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -279,8 +282,8 @@ fn sample_path() -> std::path::PathBuf {
 #[test]
 fn the_impolite_sample_is_current() {
     use std::io::{Read, Write};
-    let traces =
-        sim::impolite::impolite_traces(SAMPLE_FROM..SAMPLE_FROM + SAMPLE_COUNT, sample_faults_for);
+    let seeds = (SAMPLE_FROM..SAMPLE_FROM + SAMPLE_COUNT).chain(SAMPLE_ALSO);
+    let traces = sim::impolite::impolite_traces(seeds, sample_faults_for);
     let path = sample_path();
     if std::env::var("UPDATE_SIM_TRACES").is_ok_and(|v| v == "1") {
         let file = std::fs::File::create(&path).unwrap();
@@ -3340,4 +3343,155 @@ fn a_restored_game_names_the_friend_before_its_log() {
         })
         .collect();
     assert_eq!(order, [Some("Asha".to_owned()), None], "the name, the log");
+}
+
+/// Black, away, is out of time, and White's win on time is final. The relay restarts on a machine
+/// whose clock is `behind`, and Black is there first with a move it made too late. The relay's
+/// stamps go on above those from before, so the move comes too late in both apps (#146).
+fn a_win_on_time_stays_when_the_relays_clock_goes_back(behind: i64, white_reopened: bool) {
+    let mut net = Net::started(1, (10, 10));
+    for ply in 0..3 {
+        net.send_now(ply as usize % 2, mv(ply)).unwrap();
+        net.run_for(2_000);
+    }
+    let due = net.judged(0, 1).unwrap().deadline().unwrap();
+    run_to(&mut net, due - 2_000);
+    net.cut_now(1, 10, 2_100);
+    run_to(&mut net, due - 500);
+    let late = net.send_now(1, mv(3)).unwrap().seq;
+    run_to(&mut net, due + 5);
+    net.send_now(0, OnlineMessage::FlagClaim).unwrap();
+    net.run_for(40);
+    let won = (3, Some(Ending::Flag(Color::Black)), true);
+    let shown = |net: &Net, i: usize| {
+        net.judged(i, 1)
+            .map(|j| (j.plies, j.end, j.final_))
+            .unwrap()
+    };
+    assert_eq!(shown(&net, 0), won);
+
+    if white_reopened {
+        net.crash_now(0);
+    } else {
+        net.sleep_now(0, 8_000);
+    }
+    net.restart_relay_now();
+    net.relay.skew -= behind;
+    net.run_for(4_000);
+    let black = net.apps[1].session.as_ref().unwrap();
+    let stamp = black.log(1).unwrap().own(late).unwrap().receipt_stamp;
+    assert!(stamp.is_some_and(|t| t > due), "{stamp:?} after {due}");
+    for _ in 0..600 {
+        net.run_for(100);
+        // Nothing is shown while the app is closed.
+        if net.judged(0, 1).is_some() {
+            assert_eq!(shown(&net, 0), won, "White's result at {}", net.now);
+        }
+    }
+    assert_eq!(shown(&net, 0), won, "White's app is back");
+    assert_eq!(shown(&net, 1), won, "Black's app agrees");
+}
+
+#[test]
+fn a_win_on_time_stays_when_the_relays_clock_goes_back_and_the_friend_is_there_first() {
+    for behind in [1, 100, 500] {
+        a_win_on_time_stays_when_the_relays_clock_goes_back(behind, false);
+        a_win_on_time_stays_when_the_relays_clock_goes_back(behind, true);
+    }
+}
+
+/// White resigns while Black is away, and that is final. Black, away, had resigned too, and gets
+/// to the relay first after it restarted with its clock behind: White is still the one who
+/// resigned first, in both apps (#146).
+#[test]
+fn a_resignation_stays_when_the_relays_clock_goes_back_and_the_friend_is_there_first() {
+    let mut net = Net::started(1, (10, 10));
+    for ply in 0..4 {
+        net.send_now(ply as usize % 2, mv(ply)).unwrap();
+        net.run_for(2_000);
+    }
+    net.cut_now(1, 10, 2_100);
+    net.run_for(500);
+    net.send_now(0, OnlineMessage::Resign).unwrap();
+    net.run_for(500);
+    net.send_now(1, OnlineMessage::Resign).unwrap();
+    let shown = |net: &Net, i: usize| net.judged(i, 1).map(|j| (j.end, j.final_)).unwrap();
+    let mut waited = 0;
+    while !shown(&net, 0).1 {
+        net.run_for(20);
+        waited += 20;
+        assert!(
+            waited < 1_500,
+            "White's resignation is final while Black is away"
+        );
+    }
+    let lost = (Some(Ending::Resigned(Role::Creator)), true);
+    assert_eq!(shown(&net, 0), lost);
+
+    net.sleep_now(0, 8_000);
+    net.restart_relay_now();
+    net.relay.skew -= 500;
+    for _ in 0..600 {
+        net.run_for(100);
+        // The window remembers this end as final for as long as it is the same one.
+        assert_eq!(shown(&net, 0).0, lost.0, "White's result at {}", net.now);
+    }
+    assert_eq!(shown(&net, 0), lost);
+    assert_eq!(shown(&net, 1), lost, "Black's app agrees");
+}
+
+/// White's chat line reached Black but its receipt did not reach White, so White sends it again,
+/// stamped after Black's deadline. Black's answer in chat follows the first copy, and Black's move,
+/// made in time, comes behind it (it goes again at RESEND_RATE). White's window must not call the
+/// flag final on the word of the chat line sent twice.
+#[test]
+fn a_chat_line_sent_twice_never_makes_a_flag_final_before_the_friends_move() {
+    let mut net = Net::started(12, (40, 40));
+    net.open_chat_now();
+    for ply in 0..3 {
+        net.send_now(ply as usize % 2, mv(ply)).unwrap();
+        net.run_for(2_000);
+    }
+    net.run_for(10_000);
+    let due = net.judged(0, 1).unwrap().deadline().unwrap();
+    let chat = |text: &str| OnlineMessage::Chat { text: text.into() };
+    run_to(&mut net, due - 20_000);
+    net.send_now(0, chat("good luck")).unwrap();
+    net.cut_now(0, 60, 500);
+    net.sleep_now(0, 23_000);
+    net.run_for(5_000);
+    net.send_now(1, chat("thanks")).unwrap();
+    net.run_for(5_000);
+    net.send_now(1, mv(3)).unwrap();
+    net.run_for(1_000);
+    let black = net.apps[1].session.as_ref().unwrap().log(1).unwrap();
+    let moved = black.last_own_move().unwrap().receipt_stamp.unwrap();
+    assert!(moved < due, "Black moved in time");
+    for _ in 0..4_000 {
+        net.run_for(5);
+        let j = net.judged(0, 1).unwrap();
+        assert!(
+            !(j.final_ && j.plies == 3),
+            "final without Black's move: {:?} at {}",
+            j.end,
+            net.now
+        );
+    }
+    assert_eq!(net.judged(0, 1).unwrap().plies, 4, "Black's move counts");
+    agree(&net, 1);
+}
+
+/// A damaged file: the friend's last entry acknowledges more than we ever sent.
+#[test]
+fn a_saved_acknowledgement_past_our_own_entries_does_not_crash_the_app() {
+    let mut net = Net::started(12, (40, 40));
+    for ply in 0..4 {
+        net.send_now(ply as usize % 2, mv(ply)).unwrap();
+        net.run_for(2_000);
+    }
+    let mut saved = net.apps[0].saved.clone().unwrap();
+    let log = saved.logs.last_mut().unwrap();
+    log.peer.last_mut().unwrap().ack = 99;
+    // Refused as damaged, or read: both are fine.
+    let _ = Session::restore(net.now, &saved, sim::APP_VERSION, 7);
 }

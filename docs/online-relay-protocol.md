@@ -220,8 +220,13 @@ would otherwise be charged to the mover's clock.
 Stamps are strictly increasing within one life of the room's object, also across
 hibernation (`last` is kept in the sockets' attachments). After a restart (or
 when both seats were gone, so nothing was left to rebuild from), every new stamp
-is above the ticket's `issued` and every floor shown since; it can **equal** a
-stamp given before the restart to a frame the resuming app never saw (the relay
+is above the ticket's `issued` and every floor shown since. The new machine's
+clock can be a little behind the last one's, and the first to come back may not
+know the latest stamps (it was away), so the room's stamps begin half a second
+ahead of its clock (`RESTART_LEAD_MS`), above every stamp given before (#146). That
+half second is what the apps never charge a move for the network. No `now` the
+relay tells is below a stamp it gave (#77). Should a clock be further behind than
+that, a new stamp can equal, or be below, one that the resuming app never saw (the relay
 keeps nothing). So two frames of **different senders** may share a stamp; the
 apps' order `(stamp, sender, seq)` stays total and the same on both sides. A
 sender's own frames never share a stamp (its floor covers them). A resend with a

@@ -78,6 +78,12 @@ export const JOIN_STALE_MS = MINUTE;
  * is back: it is told to resume again ("not-yet") for this long after its join.
  */
 export const SEAT_WAIT_MS = 5 * MINUTE;
+/**
+ * How far ahead of this machine's clock the stamps of a restarted room begin. The clocks of two
+ * Cloudflare machines differ by milliseconds; and this much of a move's time is never charged
+ * (the apps' allowance for the network), so it costs whoever moves first nothing.
+ */
+export const RESTART_LEAD_MS = 500;
 /** A /resume socket must send its ticket within this time. */
 export const RESUME_WITHIN_MS = 10_000;
 /** Per connection: bursts of up to 20 messages, 5 a second after that. */

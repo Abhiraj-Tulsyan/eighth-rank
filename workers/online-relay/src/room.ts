@@ -65,6 +65,7 @@ import {
   OPEN,
   otherRole,
   REPORT_EVERY_MS,
+  RESTART_LEAD_MS,
   RESUME_WITHIN_MS,
   ROOM_LIFE_MS,
   ROOM_PATTERN,
@@ -541,7 +542,8 @@ export class Room {
   }
 
   private send(s: Socket | undefined, type: string, fields: Record<string, unknown> = {}): void {
-    if (s) trySend(s.ws, message(type, { ...fields, now: Date.now() }));
+    // Never a time below a stamp given: this machine's clock can be behind the last one's (#77).
+    if (s) trySend(s.ws, message(type, { ...fields, now: Math.max(Date.now(), this.last) }));
   }
 
   // ------------------------------------------------------------ health numbers
@@ -1197,7 +1199,11 @@ export class Room {
       this.count("resumes.expired");
       return this.close([{ s, code: "expired" }]);
     }
-    // A refused resume changes nothing in the room: only the new socket is closed.
+    // A room that remembers no time has restarted, and those who come back may not know its last
+    // stamps (the friend who was away does not). This machine's clock can be a little behind the
+    // last one's: the stamps begin ahead of it, so none is below one given before (#146).
+    if (this.last === 0) this.last = now + RESTART_LEAD_MS;
+    // A refused resume changes nothing else in the room: only the new socket is closed.
     const view = this.view();
     const seats = [view.creator, view.joiner].filter((x): x is Socket => x?.f.kind === "seat");
     const waiting = [view.creator, view.joiner].find((x) => x && x.f.kind !== "seat");

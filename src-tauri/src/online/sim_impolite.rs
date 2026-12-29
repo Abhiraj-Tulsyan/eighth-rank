@@ -841,7 +841,9 @@ pub fn play_impolite_room(seed: u64, faults: Faults, games: u32) -> (Outcome, Va
     net.record = true;
     net.time_control = IMPOLITE_CONTROL;
     net.plies = (40, LONG_LINE.len() as u32);
-    let (mut outcome, net) = run_room(net, false);
+    // Every second room chats too: chat is no part of the game, but its stamps and what the
+    // friend's app acknowledged are (#147).
+    let (mut outcome, net) = run_room(net, seed % 2 == 1);
     outcome.rudeness = net.rudeness;
     let trace = net.trace_json();
     (outcome, trace)
