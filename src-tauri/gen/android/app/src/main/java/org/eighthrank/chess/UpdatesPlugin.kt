@@ -125,7 +125,7 @@ class UpdatesPlugin(private val host: Activity) : Plugin(host) {
 
         override fun run() {
             val installer = host.packageManager.packageInstaller
-            // One that nobody answered stays for ever, with its 200 MB.
+            // One that nobody answered stays for days, with its 200 MB.
             for (old in installer.mySessions) runCatching { installer.abandonSession(old.sessionId) }
             var id = -1
             var failure = "network"
