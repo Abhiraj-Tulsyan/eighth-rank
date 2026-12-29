@@ -1012,6 +1012,16 @@ test.describe("Parallel view", () => {
     // Tuesday (you White) waits for your move and glows; on the others the friend moves first.
     await expect(tile(page, "Tuesday").getByTestId("online-tile-state")).toHaveText("Your move");
     await expect(tile(page, "Mira").getByTestId("online-tile-state")).toHaveText("Friend's move");
+    // Your move is a small sign beside the board's name (#39): a hand, so it is known without its
+    // colour. Its words are for a screen reader, and shown when the mouse is on it.
+    const sign = tile(page, "Tuesday").getByTestId("online-tile-state");
+    await expect(sign.locator("svg")).toBeVisible();
+    await expect(sign).toHaveAttribute("title", "Your move");
+    const signBox = await sign.boundingBox();
+    const nameBox = await tile(page, "Tuesday").getByTestId("online-tile-name").boundingBox();
+    expect(signBox?.width).toBeLessThanOrEqual(24);
+    expect((signBox?.x ?? 0) - ((nameBox?.x ?? 0) + (nameBox?.width ?? 0))).toBeLessThan(40);
+    await expect(tile(page, "Mira").getByTestId("online-tile-state").locator("svg")).toHaveCount(0);
     expect(await glowOf(tile(page, "Tuesday"))).toMatchObject({
       animation: expect.stringMatching(/yourMoveGlow/),
       times: "infinite",

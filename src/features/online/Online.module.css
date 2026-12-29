@@ -730,28 +730,33 @@
   min-width: 0;
 }
 
+/* Whose move it is, or how the game stands: small grey words. */
 .tileState {
   margin-left: auto;
   flex-shrink: 0;
-  padding: 1px 8px;
-  border-radius: 10px;
   font-size: var(--mantine-font-size-xs);
-  font-weight: 700;
   white-space: nowrap;
   color: var(--mantine-color-dimmed);
-  background: light-dark(var(--mantine-color-gray-1), var(--mantine-color-dark-5));
 }
 
-/* With the friend's name, the pill may shrink: a long name is shortened with … (FriendWords), so the
-   board's name keeps its share of the line; the whole words are the pill's title. */
+/* With the friend's name, they may shrink: a long name is shortened with … (FriendWords), so the
+   board's name keeps its share of the line; the whole words are the title. */
 .tileState:has(> .friendWords) {
   flex-shrink: 1;
   min-width: 0;
 }
 
+/* Your move: a small green sign by the board's name (owner, #39). The hand tells it apart without the
+   colour, and the words are there for a screen reader and as the title. */
 .tileState[data-your-move] {
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  margin: 0 auto 0 0;
+  border-radius: 50%;
   color: var(--mantine-color-white);
-  background: var(--mantine-color-green-6);
+  background: var(--mantine-color-green-8);
 }
 
 /* The board fits itself into its box (Board.module.css): square, with a clock bar (2.5rem and an

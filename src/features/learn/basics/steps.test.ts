@@ -325,7 +325,7 @@ describe("tapping squares", () => {
     expect(tap(files, s, "e2")).toBe(s); // found already
     s = tap(files, s, "d4");
     expect(s.wrong).toBe("d4");
-    expect(s.feedback?.text).toBe("d4 is on the d-file. The e-file is the fifth column from the left.");
+    expect(s.feedback?.text).toBe("d4 is on the d-file. The e-file is the fifth column from White's left.");
     s = tap(files, s, "e5");
     expect(s.wrong).toBeNull();
     s = tap(files, s, "e8");
@@ -397,7 +397,8 @@ describe("the board for a step", () => {
     state = from(s, state, "h1h6");
     expect(stepBoard(s, state, null).marks.map((m) => m.square)).toEqual(["b6", "b2"]);
     const view = stepBoard(s, state, null);
-    expect(view).toMatchObject({ orientation: "white", turn: "white", interactive: true, check: false });
+    expect(orientationOf(s)).toBe("white");
+    expect(view).toMatchObject({ turn: "white", interactive: true, check: false });
     expect(view.lastMove).toEqual(["h1", "h6"]);
   });
 

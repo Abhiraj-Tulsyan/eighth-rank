@@ -9,15 +9,7 @@
 import type { BoardArrow, SquareSvg } from "@/features/board/Board";
 import type { Color, SquareName } from "@/features/game/game";
 import { mark } from "../vision/marks";
-import {
-  boardDests,
-  checkedSide,
-  type Hint,
-  orientationOf,
-  positionOf,
-  type Step,
-  type StepState,
-} from "./steps";
+import { boardDests, checkedSide, type Hint, positionOf, type Step, type StepState } from "./steps";
 
 const STAR =
   '<path d="M50 14 L60.6 36.2 L84.6 38.9 L66.8 55.6 L71.6 79.4 L50 67.6 L28.4 79.4 L33.2 55.6 L15.4 38.9 ' +
@@ -37,7 +29,6 @@ export function causeMark(square: SquareName): SquareSvg {
 
 export interface StepBoardView {
   fen: string;
-  orientation: Color;
   turn: Color;
   /** The learner may move pieces (a play step waiting for a move). */
   interactive: boolean;
@@ -72,7 +63,6 @@ export function stepBoard(step: Step, state: StepState, hint: Hint | null): Step
   if (hint?.arrow) arrows.push({ from: hint.arrow[0], to: hint.arrow[1], brush: "green" });
   return {
     fen: state.fen,
-    orientation: orientationOf(step),
     turn: pos.turn,
     interactive: step.kind === "play" && state.status === "playing",
     dests: boardDests(step, state),

@@ -38,7 +38,7 @@ import { isFinished, stepsDone, suggestedLesson } from "../basics/progress";
 import { stepBoard } from "../basics/stepBoard";
 import { type ChoiceStep, HINT_AFTER_MISSES, hintFor, type StepState } from "../basics/steps";
 import learn from "../LearnPage.module.css";
-import { LearnShell, PanelHeader, RestartStep, TouchLessons } from "../LearnShell";
+import { FlipButton, LearnShell, PanelHeader, RestartStep, TouchLessons, useBoardSide } from "../LearnShell";
 import { bundledEngine, LearnEngine, usePauseWhenHidden } from "../learnEngine";
 import vision from "../vision/BoardVision.module.css";
 import css from "./Draws.module.css";
@@ -111,7 +111,7 @@ function LessonList() {
 }
 
 /** Read, question and hold steps: the Basics board, with the refutation of a losing move drawn on it. */
-function StepBoard({ step, state }: { step: DrawStep; state: StepState | null }) {
+function StepBoard({ step, state, side }: { step: DrawStep; state: StepState | null; side: Color }) {
   const hint = useDrawsStore((s) => s.hint);
   const sync = useDrawsStore((s) => s.sync);
   const review = useDrawsStore((s) => s.review);
@@ -124,7 +124,7 @@ function StepBoard({ step, state }: { step: DrawStep; state: StepState | null })
     <div className={vision.board}>
       <Board
         fen={view.fen}
-        orientation={view.orientation}
+        orientation={side}
         turnColor={view.turn}
         dests={view.dests}
         lastMove={view.lastMove}
@@ -137,7 +137,7 @@ function StepBoard({ step, state }: { step: DrawStep; state: StepState | null })
         squareSvgs={view.marks}
         arrows={arrows}
         marked={view.marked}
-        footer={<div className={vision.sideStrip} data-side={view.orientation} aria-hidden />}
+        footer={<div className={vision.sideStrip} data-side={side} aria-hidden />}
       />
     </div>
   );
@@ -410,7 +410,7 @@ function useLessonEngine() {
   usePauseWhenHidden(page);
 }
 
-function PracticeBoard({ session }: { session: PracticeSession }) {
+function PracticeBoard({ session, side }: { session: PracticeSession; side: Color }) {
   const coordinates = useSettingsStore((s) => s.settings.boardCoordinates);
   const sync = useDrawsStore((s) => s.sync);
   const [promotion, setPromotion] = useState<{ from: SquareName; to: SquareName } | null>(null);
@@ -426,7 +426,7 @@ function PracticeBoard({ session }: { session: PracticeSession }) {
     <div className={vision.board}>
       <Board
         fen={fen}
-        orientation={session.learner}
+        orientation={side}
         turnColor={pos.turn}
         dests={yours ? legalDests(pos) : new Map()}
         lastMove={last ? [last.from, last.to] : undefined}
@@ -439,7 +439,7 @@ function PracticeBoard({ session }: { session: PracticeSession }) {
           if (needsPromotion(pos, from, to)) setPromotion({ from, to });
           else draws().move(from, to);
         }}
-        footer={<div className={vision.sideStrip} data-side={session.learner} aria-hidden />}
+        footer={<div className={vision.sideStrip} data-side={side} aria-hidden />}
       />
       <PromotionDialog
         opened={promotion !== null}
@@ -461,7 +461,7 @@ function PracticeBoard({ session }: { session: PracticeSession }) {
  * A question step's board while the question is open (and after): free for
  * both sides in turn, the last move's mark on its square, as in games.
  */
-function TryBoard({ trial, orientation }: { trial: TrySession; orientation: Color }) {
+function TryBoard({ trial, side }: { trial: TrySession; side: Color }) {
   const sync = useDrawsStore((s) => s.sync);
   const [promotion, setPromotion] = useState<{ from: SquareName; to: SquareName } | null>(null);
   const fen = currentFen(trial.game);
@@ -476,7 +476,7 @@ function TryBoard({ trial, orientation }: { trial: TrySession; orientation: Colo
     <div className={vision.board}>
       <Board
         fen={fen}
-        orientation={orientation}
+        orientation={side}
         turnColor={pos.turn}
         dests={exploreDests(pos)}
         lastMove={last ? [last.from, last.to] : undefined}
@@ -489,7 +489,7 @@ function TryBoard({ trial, orientation }: { trial: TrySession; orientation: Colo
           if (needsPromotion(pos, from, to)) setPromotion({ from, to });
           else draws().move(from, to);
         }}
-        footer={<div className={vision.sideStrip} data-side={orientation} aria-hidden />}
+        footer={<div className={vision.sideStrip} data-side={side} aria-hidden />}
       />
       <PromotionDialog
         opened={promotion !== null}
@@ -813,6 +813,7 @@ function useDrawsKeys() {
 }
 
 function LessonPlay({ lesson }: { lesson: DrawLesson }) {
+  const touch = useContext(TouchLessons);
   const index = useDrawsStore((s) => s.index);
   const state = useDrawsStore((s) => s.step);
   const practice = useDrawsStore((s) => s.practice);
@@ -821,19 +822,23 @@ function LessonPlay({ lesson }: { lesson: DrawLesson }) {
   useDrawsKeys();
   useLessonEngine();
   const step = lesson.steps[index];
+  // The learner always plays the side to move.
+  const { side, flip } = useBoardSide(step ? learnerOf(step.fen) : "white", step?.id ?? "");
   if (!step) return null;
+  const flipButton = <FlipButton onFlip={flip} />;
   const number = DRAW_LESSONS.findIndex((l) => l.id === lesson.id) + 1;
   const board =
     step.kind === "practice" && practice ? (
-      <PracticeBoard session={practice} />
+      <PracticeBoard session={practice} side={side} />
     ) : step.kind === "question" && trial && tryKind(step.fen) !== "none" ? (
-      <TryBoard trial={trial} orientation={learnerOf(step.fen)} />
+      <TryBoard trial={trial} side={side} />
     ) : (
-      <StepBoard step={step} state={state} />
+      <StepBoard step={step} state={state} side={side} />
     );
   return (
     <LearnShell
       board={board}
+      controls={!touch && flipButton}
       heading={
         <>
           <PanelHeader
@@ -845,11 +850,14 @@ function LessonPlay({ lesson }: { lesson: DrawLesson }) {
             backLabel="Back to the lessons"
             onBack={() => draws().openLesson(null)}
             right={
-              !ended && (
-                <span className={vision.counter} data-testid="draws-counter">
-                  Step {index + 1} / {lesson.steps.length}
-                </span>
-              )
+              <>
+                {!ended && (
+                  <span className={vision.counter} data-testid="draws-counter">
+                    Step {index + 1} / {lesson.steps.length}
+                  </span>
+                )}
+                {touch && flipButton}
+              </>
             }
           />
           <StepDots lesson={lesson} index={ended ? -1 : index} />

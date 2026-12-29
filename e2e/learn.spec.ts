@@ -157,6 +157,24 @@ test.describe("learn: openings", () => {
     await expectMoves(page, ["e4", "e5", "Nf3"]);
   });
 
+  test("an opening for Black is seen from Black's side; turned round, the board still takes the moves", async ({
+    page,
+  }) => {
+    await openLearn(page);
+    await page.getByLabel("Search openings").fill("Sicilian Defense");
+    await page.getByRole("button", { name: "B20 Sicilian Defense", exact: true }).click();
+    const board = page.getByTestId("board");
+    await expect(board).toHaveAttribute("data-orientation", "black");
+    await page.getByRole("button", { name: "Practise as Black" }).click();
+    await expectMoves(page, ["e4"]);
+    await page.getByRole("button", { name: "Flip board" }).click();
+    await expect(board).toHaveAttribute("data-orientation", "white");
+    await expect(page.locator(".cg-wrap.orientation-white")).toBeVisible(); // drawn so, too
+    await expectMoves(page, ["e4"]); // the practice goes on
+    await clickMove(page, "c7", "c5");
+    await expect(page.getByTestId("practice-status")).toHaveText("Line complete");
+  });
+
   test("opens an opening in Analysis", async ({ page }) => {
     await openLearn(page);
     await openRuyLopez(page);

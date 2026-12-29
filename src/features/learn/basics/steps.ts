@@ -79,6 +79,8 @@ interface StepBase {
   fen: string;
   /** The side at the bottom (default: the side to move). */
   orientation?: Color;
+  /** The step is about sitting on this side of the board, so the board is not flipped. */
+  fixedSide?: true;
   /** Said once the step is done: what was learned and why. */
   done?: string;
   /** Shown on the board from the start. */

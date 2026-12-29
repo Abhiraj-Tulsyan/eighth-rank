@@ -12,6 +12,7 @@ import {
   normalize,
   OpeningDataError,
   openingGame,
+  openingSide,
   parseOpenings,
   searchOpenings,
 } from "./openings";
@@ -53,6 +54,43 @@ describe("the opening list", () => {
   it("splits a name into its family and variation at the colon", () => {
     const najdorf = openings.find((o) => o.name === "Sicilian Defense: Najdorf Variation");
     expect(najdorf).toMatchObject({ eco: "B90", family: "Sicilian Defense", variation: "Najdorf Variation" });
+  });
+
+  // The side as chess books group them: a defence, or a gambit that Black offers, is Black's opening.
+  it("is learned for the side that chooses it", () => {
+    const side = (name: string) => {
+      const opening = openings.find((o) => o.name === name);
+      return opening ? openingSide(opening) : name;
+    };
+    for (const name of [
+      "Sicilian Defense",
+      "Sicilian Defense: Najdorf Variation",
+      "French Defense: Advance Variation",
+      "King's Indian Defense",
+      "Ruy Lopez: Berlin Defense",
+      "Queen's Gambit Declined",
+      "Queen's Gambit Accepted",
+      "Queen's Gambit Declined: Albin Countergambit",
+      "Benko Gambit",
+      "Latvian Gambit",
+      "Englund Gambit",
+    ])
+      expect(side(name), name).toBe("black");
+    for (const name of [
+      "Ruy Lopez",
+      "Italian Game",
+      "Queen's Gambit",
+      "King's Gambit",
+      "King's Gambit Accepted",
+      "Danish Gambit",
+      "English Opening",
+      "London System",
+      "King's Indian Attack",
+      "Scotch Game",
+      "Vienna Game",
+      "Catalan Opening",
+    ])
+      expect(side(name), name).toBe("white");
   });
 
   it("refuses a file that is not the opening list", () => {

@@ -14,6 +14,7 @@ import { parseSquare } from "chessops/util";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Board, type BoardArrow } from "@/features/board/Board";
 import {
+  type Color,
   checkedColor,
   currentFen,
   type Game,
@@ -213,8 +214,9 @@ const momentOf = (s: PuzzleSession) => `${s.puzzle.id}:${s.game.moves.length}:${
 /**
  * The puzzle's board: you move when it is your turn; the opponent's last move
  * as an arrow, and the hint. Once the puzzle is over, the position stepped to.
+ * Your side is at the bottom unless `orientation` says otherwise.
  */
-export function PuzzleBoard({ play }: { play: PuzzlePlay }) {
+export function PuzzleBoard({ play, orientation }: { play: PuzzlePlay; orientation?: Color }) {
   const coordinates = useSettingsStore((s) => s.settings.boardCoordinates);
   const { session, yourTurn, hintStep, shown } = play;
   const fen = currentFen(shown);
@@ -232,7 +234,7 @@ export function PuzzleBoard({ play }: { play: PuzzlePlay }) {
   return (
     <Board
       fen={fen}
-      orientation={session?.you ?? "white"}
+      orientation={orientation ?? session?.you ?? "white"}
       turnColor={pos.turn}
       dests={yourTurn ? legalDests(pos) : new Map()}
       lastMove={last ? [last.from, last.to] : undefined}

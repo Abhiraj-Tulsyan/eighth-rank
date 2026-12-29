@@ -918,10 +918,10 @@ describe.runIf(ONLINE)("several boards between real apps", () => {
 const tileOf = (name: string) =>
   `//*[@data-testid="online-tile"][.//*[@data-testid="online-tile-name" and normalize-space(.)="${name}"]]`;
 
-/** What a tile says (its state in words), by the board's name. */
+/** What a tile says (its state in words, as a screen reader has it: "Your move" is drawn as a sign), by the board's name. */
 async function tileState(seat: Seat, name: string): Promise<string> {
   const state = await seat.app.$(`${tileOf(name)}//*[@data-testid="online-tile-state"]`);
-  return (await state.getText()).trim();
+  return String(await state.getProperty("textContent")).trim();
 }
 
 async function waitForTileState(seat: Seat, name: string, words: string, timeout = 30_000): Promise<void> {

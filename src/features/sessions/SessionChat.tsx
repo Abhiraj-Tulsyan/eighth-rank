@@ -49,18 +49,19 @@ export function ChatButton({ id }: { id?: number }) {
 }
 
 function Conversation({ thread }: { thread: "group" | number }) {
-  const { me, muted, lines, lastChat } = useClassroom();
+  const { me, people, muted, lines, lastChat } = useClassroom();
   const [draft, setDraft] = useState("");
   const [waiting, setWaiting] = useState(false);
   const list = useRef<HTMLDivElement>(null);
   const group = thread === "group";
   const blocked = group && muted && me !== 0;
   const messages = lines[thread] ?? [];
-  // Group messages outlive a sender's seat. Reuse the roster's name
-  // disambiguation when a different student later uses the same name.
-  const senders = new Map<number, string>();
-  if (group) for (const line of messages) senders.set(line.from, line.name);
-  const authors = Array.from(senders, ([id, name]) => ({ id, name }));
+  // The names of the list of students. Group messages outlive a writer's seat: those who left keep
+  // theirs, numbered too when a student of the same name is here.
+  const names = [...people];
+  for (const { from, name } of messages)
+    if (!names.some((p) => p.id === from)) names.push({ id: from, name });
+  const nameOf = (id: number) => (id === 0 ? "Teacher" : sessionStudentName(names, id));
   const latest = messages.at(-1);
   // biome-ignore lint/correctness/useExhaustiveDependencies: scroll when a new message arrives
   useEffect(() => {
@@ -106,7 +107,7 @@ function Conversation({ thread }: { thread: "group" | number }) {
       >
         {messages.map((line) => (
           <p key={line.key} className={classes.chatLine} data-from={line.mine ? "you" : "friend"}>
-            {group && (line.from === 0 || (!line.mine && /^(teacher|you)$/i.test(line.name))) && (
+            {group && (line.from === 0 || (!line.mine && /^(teacher|you)$/i.test(nameOf(line.from)))) && (
               <Badge
                 component="span"
                 size="xs"
@@ -118,9 +119,7 @@ function Conversation({ thread }: { thread: "group" | number }) {
               </Badge>
             )}
             {(line.from !== 0 || line.mine || !group) && (
-              <bdi className={classes.chatWho}>
-                {line.mine ? "You" : group ? sessionStudentName(authors, line.from) : line.name}
-              </bdi>
+              <bdi className={classes.chatWho}>{line.mine ? "You" : nameOf(line.from)}</bdi>
             )}
             <span dir="auto" className={classes.chatText}>
               {line.text}

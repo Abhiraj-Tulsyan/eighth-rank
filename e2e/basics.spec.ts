@@ -94,6 +94,21 @@ test.describe("learn: the basics", () => {
     await expect(mark(page, "star")).toHaveCount(2);
   });
 
+  test("the board turned round: the star is collected as before, and the next step starts from White's side", async ({
+    page,
+  }) => {
+    await openLesson(page, "The rook");
+    await page.getByRole("button", { name: "Flip board" }).click();
+    await expect(page.getByTestId("board")).toHaveAttribute("data-orientation", "black");
+    await expect(page.getByTestId("basics-side-tag")).toHaveText("Seen from Black");
+    await expect(mark(page, "star")).toHaveAttribute("data-square", "c7");
+    await dragMove(page, "c2", "c7");
+    await expect(feedback(page)).toHaveAttribute("data-kind", "done");
+    await page.keyboard.press("Enter");
+    await expect(page.getByTestId("basics-counter")).toHaveText("Step 2 / 5");
+    await expect(page.getByTestId("board")).toHaveAttribute("data-orientation", "white");
+  });
+
   test("two misses offer a hint: an arrow for the move", async ({ page }) => {
     await openLesson(page, "The rook");
     await goToStep(page, 4); // the pawn blocks the a-file

@@ -481,6 +481,17 @@ window (`src/features/online/`) holds the rules of chess and works the game out 
   A question whose side to move has no legal move (stalemate) says so and has nothing to try.
 - **Progress** is one setting, `learn.draws`, the same shape as Basics' (no migration).
 
+## Learn: the side at the bottom
+
+Every lesson board starts from the learner's own side: the side to move in Basics, the
+tactics, the endgames and the draws, the side practised in an opening, and for an opening
+that is only read the side that chooses it (`openingSide` in `openings.ts`: Black for the
+defences and Black's gambits). **Flip board** (`useBoardSide` and `FlipButton` in
+`LearnShell.tsx`) turns the board round for the exercise it shows, on a phone from the
+lesson's heading; the next exercise starts from the learner's side again. It touches neither
+the position nor the progress. A Basics step that is about the board's own direction
+(`fixedSide`) keeps its board, and Board vision has its own choice, "Board seen from".
+
 ## Learn: Board vision
 
 - **Pure modules, one board.** `src/features/learn/vision/` holds the drills as pure,
