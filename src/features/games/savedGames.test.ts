@@ -703,6 +703,30 @@ describe("autosave", () => {
       off();
     });
 
+    it("saving that is stopped meanwhile ends for good: nothing waits for it for ever", async () => {
+      const { save, remove, answer } = await savingAgain();
+      const fail = failingDeletion({ remove });
+      store().resign();
+      store().playAgain();
+      let rematchSaved = () => {};
+      save.mockImplementationOnce(
+        () => new Promise<string>((resolve) => (rematchSaved = () => resolve("rematch"))),
+      );
+      store().tryMove("d2", "d4");
+      const deleted = expect(deleteGame(row)).rejects.toThrow("database is locked");
+      answer.done();
+      await vi.waitFor(() => expect(save).toHaveBeenCalledTimes(3));
+      await vi.waitFor(() => expect(remove).toHaveBeenCalledOnce());
+      fail(); // The result, passed over by the rematch's save, is saved after it.
+      await deleted;
+      stop?.();
+      stop = null;
+      rematchSaved();
+      await vi.waitFor(() => expect(save).toHaveBeenCalledTimes(4));
+      await new Promise((later) => setTimeout(later));
+      expect(useAutosaveStore.getState().saving).toBe(false);
+    });
+
     it("a deletion that fails: Retry save pressed meanwhile keeps the newest state", async () => {
       const { save, remove, rows, answer } = await savingAgain();
       const fail = failingDeletion({ remove });
