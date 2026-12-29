@@ -227,6 +227,8 @@ pub struct StatusView {
     pub role: Option<super::Role>,
     /// What its file holds, once it has one.
     pub saved: Option<SavedOnline>,
+    /// It was left ([`Session::has_left`]): nothing to return to.
+    pub left: bool,
 }
 
 impl StatusView {
@@ -235,6 +237,7 @@ impl StatusView {
             room: Some(session.room()),
             role: Some(session.role()),
             saved: saved.and_then(Session::summary),
+            left: session.has_left(),
         }
     }
 }

@@ -24,10 +24,12 @@ import { ChesscomSyncBar } from "@/features/imports/ChesscomSyncBar";
 import { chesscomDetails, outcomeFor } from "@/features/imports/chesscomGames";
 import { timeControlLabel, useChesscomStore } from "@/features/imports/chesscomStore";
 import { OutcomeMark } from "@/features/imports/OutcomeMark";
+import { useOnlineSaves } from "@/features/online/onlineService";
 import { gameOpen, useOnlineStore } from "@/features/online/onlineStore";
 import { commands, type GameOpponent, type GameSummary } from "@/lib/bindings";
 import { copyText } from "@/lib/clipboard";
 import { deleteGame, openSavedGame, stopOpening } from "./deleteGame";
+import { shownPages, useAutosaveStore } from "./savedGames";
 
 export const PAGE_SIZE = 50;
 
@@ -148,6 +150,8 @@ function GamesList({
   const navigate = useNavigate();
   const [games, setGames] = useState<GameSummary[]>([]);
   const [more, setMore] = useState(false);
+  /** Why the list could not be read. `error`: why an action did not work, said until it is closed. */
+  const [listError, setListError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [toDelete, setToDelete] = useState<GameSummary | null>(null);
@@ -163,28 +167,32 @@ function GamesList({
   const wide = useMediaQuery("(min-width: 1200px)");
 
   const load = useCallback(
-    async (offset: number, wanted: string) => {
+    async (offset: number, wanted: string, limit = PAGE_SIZE) => {
       const asked = ++latest.current;
       try {
-        const page = await commands.gamesList(PAGE_SIZE, offset, wanted || null, filter);
+        const page = await commands.gamesList(limit, offset, wanted || null, filter);
         if (asked !== latest.current) return;
         if (offset === 0 && !wanted) setNoGames(page.length === 0);
         setGames((prev) => (offset === 0 ? page : [...prev, ...page]));
-        setMore(page.length === PAGE_SIZE);
-        setError(null);
+        setMore(page.length === limit);
+        setListError(null);
       } catch (err) {
         if (asked !== latest.current) return;
-        setError(`Your games could not be loaded: ${message(err)}`);
+        setListError(`Your games could not be loaded: ${message(err)}`);
       }
     },
     [filter],
   );
 
-  // `version`: read again after a sync.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: version only triggers a reload
+  // Read again after a sync (`version`), and once a save has ended: a clock can run out, or a friend
+  // move or resign, while the list is open.
+  const savingHere = useAutosaveStore((s) => s.saving);
+  const savingOnline = useOnlineSaves((s) => s.saving);
+  const saving = savingHere || savingOnline;
+  // biome-ignore lint/correctness/useExhaustiveDependencies: version and saving only trigger a reload
   useEffect(() => {
-    void load(0, query);
-  }, [load, query, version]);
+    void load(0, query, shownPages(PAGE_SIZE, games.length));
+  }, [load, query, version, saving]);
 
   const copied = (what: string) => (ok: boolean) => {
     if (ok) setNotice(`${what} copied.`);
@@ -252,9 +260,9 @@ function GamesList({
             data-testid="games-search"
           />
         )}
-        {error && (
-          <Alert color="red" withCloseButton onClose={() => setError(null)}>
-            {error}
+        {(error ?? listError) && (
+          <Alert color="red" withCloseButton onClose={() => (error ? setError : setListError)(null)}>
+            {error ?? listError}
           </Alert>
         )}
         {notice && (
@@ -263,7 +271,7 @@ function GamesList({
           </Alert>
         )}
 
-        {games.length === 0 && !error ? (
+        {games.length === 0 && !listError ? (
           (query || whenNone !== null) && (
             <Text c="dimmed" data-testid="games-none">
               {query

@@ -119,7 +119,7 @@ pub struct OnlineGameInfo {
     /// expired): its end waits for the window ([`online_resume`] sends it).
     pub over: bool,
     /// What a saved game holds, or held last for one that is over (None for
-    /// a code still waiting for its friend).
+    /// a code still waiting for its friend, and for a game that was left).
     pub saved: Option<SavedOnline>,
     pub life: u32,
 }

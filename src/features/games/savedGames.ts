@@ -111,6 +111,13 @@ export function fromRecord(record: GameRecord): LoadedGame {
   };
 }
 
+/**
+ * How many games a list that shows `shown` of them reads after a save, which puts its game at the
+ * top: all its pages again, as one (games.rs gives at most 500 at once).
+ */
+export const shownPages = (page: number, shown: number) =>
+  Math.min(500, Math.max(1, Math.ceil(shown / page)) * page);
+
 /** Keep the active board's save state separate from earlier games awaiting recovery. */
 export const useAutosaveStore = create<{
   error: string | null;

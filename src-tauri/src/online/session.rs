@@ -617,12 +617,7 @@ impl Session {
         // Our Leave was saved (and maybe sent) before the app stopped: the
         // game goes on leaving, as `leave` does while the line is away; it
         // never comes back as a game whose friend was told it is over.
-        if s.phase == Phase::Playing
-            && s.logs[&s.game]
-                .own
-                .iter()
-                .any(|e| e.message == Message::Game(OnlineMessage::Leave))
-        {
+        if s.phase == Phase::Playing && s.has_left() {
             s.phase = Phase::Leaving;
             s.leave_by = Some(now + LEAVE_WAIT_RECONNECTING);
         }
@@ -681,6 +676,16 @@ impl Session {
     /// Leave was pressed: its connection goes first (the connection spacer).
     pub fn is_leaving(&self) -> bool {
         self.phase == Phase::Leaving
+    }
+
+    /// Leave was pressed in this game, also before a restart: only the friend
+    /// is still being told, and the window has moved on.
+    pub fn has_left(&self) -> bool {
+        self.logs.get(&self.game).is_some_and(|log| {
+            log.own
+                .iter()
+                .any(|e| e.message == Message::Game(OnlineMessage::Leave))
+        })
     }
 
     /// The network is back (another game's connection just opened after

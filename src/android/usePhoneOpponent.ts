@@ -11,9 +11,12 @@ export function usePhoneOpponent(enabled: boolean) {
   useEffect(() => {
     if (!enabled) return;
     let stop: (() => void) | undefined;
-    /** A new game, a take-back and a move start a Stockfish that is gone again: they clear the reason. */
+    /**
+     * A new game, a take-back and a move start a Stockfish that is gone again: they clear the reason.
+     * Not a game against Maia, which needs none: this effect then runs again for it.
+     */
     const again = (gone: () => boolean) =>
-      useGameStore.subscribe((s) => s.engineError === null && gone() && sync());
+      useGameStore.subscribe((s) => s.engineError === null && s.maia === null && gone() && sync());
     function sync() {
       stop?.();
       stop = undefined;

@@ -1762,7 +1762,7 @@ export type OnlineGameInfo_Deserialize = {
 	over: boolean,
 	/**
 	 *  What a saved game holds, or held last for one that is over (None for
-	 *  a code still waiting for its friend).
+	 *  a code still waiting for its friend, and for a game that was left).
 	 */
 	saved?: SavedOnline | null,
 	life: number,
@@ -1785,7 +1785,7 @@ export type OnlineGameInfo_Serialize = {
 	over: boolean,
 	/**
 	 *  What a saved game holds, or held last for one that is over (None for
-	 *  a code still waiting for its friend).
+	 *  a code still waiting for its friend, and for a game that was left).
 	 */
 	saved: SavedOnline | null,
 	life: number,

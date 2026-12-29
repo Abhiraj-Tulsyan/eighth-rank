@@ -13,6 +13,8 @@ const running = new Map<string, Promise<void>>();
  * One at a time: another one, its deletion, or leaving the list it was chosen in drops it.
  */
 let opening: { id: string | null; board: string } | null = null;
+/** Games deleted since the app was opened: the answer to an older question can still hold one. */
+const gone = new Set<string>();
 /** The game on the board, and what was done there: a deletion that clears it is not the person's doing. */
 const boardNow = () => {
   const { gameSerial, acts } = useGameStore.getState();
@@ -21,6 +23,7 @@ const boardNow = () => {
 onTestReset(() => {
   running.clear();
   opening = null;
+  gone.clear();
 });
 
 /**
@@ -51,6 +54,7 @@ async function remove(game: Deleted, phone: boolean): Promise<void> {
   try {
     await commands.gamesDelete(game.id);
     deleted = true;
+    gone.add(game.id);
     dropOpening();
   } finally {
     // A deleted game leaves the board: another one being opened is for the empty board then.
@@ -72,7 +76,7 @@ export function askForBoard(id: string | null) {
   opening = mine;
   const wanted = () => opening === mine && mine.board === boardNow();
   const put = (loaded: LoadedGame | null): boolean => {
-    if (!wanted()) return false;
+    if (!wanted() || (loaded && gone.has(loaded.id))) return false;
     opening = null;
     const board = useGameStore.getState();
     // A clock that ran out ends the game on the board, also when another one takes its place.
@@ -107,6 +111,21 @@ export async function openSavedGame(id: string): Promise<boolean> {
   // Play shows this game now, whose clock runs: the online boards go on without being shown.
   if (boardsShown(useOnlineStore.getState())) useOnlineStore.setState({ hidden: true });
   return true;
+}
+
+/**
+ * Reads a saved game for Analysis, which leaves the board on Play as it is. Null when it is not
+ * wanted any more: another game was chosen since, here or for the board, or this one was deleted.
+ */
+export async function readSavedGame(id: string): Promise<LoadedGame | null> {
+  const { wanted } = askForBoard(id);
+  try {
+    const loaded = fromRecord(await commands.gamesGet(id));
+    return wanted() ? loaded : null;
+  } catch (err) {
+    if (wanted()) throw err;
+    return null;
+  }
 }
 
 /** The game chosen from a list is not wanted any more: the list was left, or Cancel pressed. */

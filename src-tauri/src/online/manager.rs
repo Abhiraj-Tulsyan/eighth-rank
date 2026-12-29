@@ -992,13 +992,19 @@ impl Online {
         let mut all: Vec<(&GameId, &Entry)> = g.map.iter().collect();
         all.sort_by_key(|(_, e)| e.order);
         all.into_iter()
-            .map(|(id, e)| OnlineGameInfo {
-                id: id.clone(),
-                name: e.name(),
-                running: e.running(),
-                over: matches!(e.run, Run::Over { .. }),
-                saved: e.status.get().saved,
-                life: e.life,
+            .map(|(id, e)| {
+                let StatusView { saved, left, .. } = e.status.get();
+                OnlineGameInfo {
+                    id: id.clone(),
+                    name: e.name(),
+                    running: e.running(),
+                    over: matches!(e.run, Run::Over { .. }),
+                    // A game that was left is nothing to return to, also when
+                    // its friend is told only after a restart: the window would
+                    // save it to Games, where it may be deleted by now (#150).
+                    saved: saved.filter(|_| !left),
+                    life: e.life,
+                }
             })
             .collect()
     }

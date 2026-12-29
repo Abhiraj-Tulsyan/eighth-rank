@@ -2,8 +2,8 @@ import { ActionIcon, Alert, Button, Group, Loader, Modal, Stack, Text, TextInput
 import { IconDots, IconSearch } from "@tabler/icons-react";
 import { useEffect, useState } from "react";
 import { loadInAnalysis } from "@/features/analysis/openInAnalysis";
-import { deleteGame, openSavedGame, stopOpening } from "@/features/games/deleteGame";
-import { fromRecord, useAutosaveStore } from "@/features/games/savedGames";
+import { deleteGame, openSavedGame, readSavedGame, stopOpening } from "@/features/games/deleteGame";
+import { shownPages, useAutosaveStore } from "@/features/games/savedGames";
 import { ChesscomSyncBar } from "@/features/imports/ChesscomSyncBar";
 import { type ChesscomDetails, chesscomDetails, outcomeFor } from "@/features/imports/chesscomGames";
 import { timeControlLabel, useChesscomStore } from "@/features/imports/chesscomStore";
@@ -12,10 +12,10 @@ import { boardsShown, gameOpen, useOnlineStore } from "@/features/online/onlineS
 import { commands, type GameSummary_Serialize as Summary } from "@/lib/bindings";
 import { copyText } from "@/lib/clipboard";
 import { allowed, useFamily } from "@/lib/family";
-import { useStillHere } from "@/lib/useStillHere";
 import classes from "./AndroidApp.module.css";
 
 const PAGE_SIZE = 30;
+const pageFrom = (offset: number, limit = PAGE_SIZE) => ({ offset, limit });
 const opponents = {
   computer: "Computer",
   friend: "Local Friend",
@@ -65,18 +65,17 @@ export function SavedGames({
   const [more, setMore] = useState(true);
   const [busy, setBusy] = useState(true);
   const [error, setError] = useState(false);
-  const [offset, setOffset] = useState(0);
+  /** The part of the list to read: at once when it is set, also to the same part. */
+  const [page, setPage] = useState(() => pageFrom(0));
   // Games was left while a game is read: the board, and the page shown, stay as they are.
-  const stillHere = useStillHere();
   useEffect(() => stopOpening, []);
-  // A sync's new games go at the top: after one, the list is read again from its first page
-  // (never a page added again after More games).
-  const [listedSyncs, setListedSyncs] = useState(syncs);
-  if (syncs !== listedSyncs) {
-    setListedSyncs(syncs);
-    setOffset(0);
+  // A sync's new games go at the top, and so does a game just saved: the list is read again from
+  // its start (a page added to what it was would list one game twice and leave another out).
+  const [listed, setListed] = useState({ syncs, saving });
+  if (syncs !== listed.syncs || saving !== listed.saving) {
+    setListed({ syncs, saving });
+    setPage(pageFrom(0, syncs === listed.syncs ? shownPages(PAGE_SIZE, rows.length) : undefined));
   }
-  // biome-ignore lint/correctness/useExhaustiveDependencies: listedSyncs only triggers a reload
   useEffect(() => {
     // Let the last move or result reach the database before offering Continue or Delete.
     setBusy(true);
@@ -86,12 +85,11 @@ export function SavedGames({
     const timer = setTimeout(
       () =>
         void commands
-          .gamesList(PAGE_SIZE, offset, search.trim() || null, opponent)
+          .gamesList(page.limit, page.offset, search.trim() || null, opponent)
           .then((games) => {
             if (!active) return;
-            // The list is also read again after a save: a page is put in its place, never added twice.
-            setRows((prev) => [...prev.slice(0, offset), ...games]);
-            setMore(games.length === PAGE_SIZE);
+            setRows((prev) => [...prev.slice(0, page.offset), ...games]);
+            setMore(games.length === page.limit);
           })
           .catch(() => {
             if (active) setError(true);
@@ -105,9 +103,9 @@ export function SavedGames({
       clearTimeout(timer);
       active = false;
     };
-  }, [offset, search, saving, opponent, listedSyncs]);
+  }, [page, search, saving, opponent]);
   function resetList() {
-    setOffset(0);
+    setPage(pageFrom(0));
     setRows([]);
     setNotice("");
   }
@@ -117,8 +115,8 @@ export function SavedGames({
       const row = rows.find((g) => g.id === id);
       // An online game, or one from Chess.com, is analysed here (never continued).
       if (analyse || row?.online || row?.source) {
-        const loaded = fromRecord(await commands.gamesGet(id));
-        if (!stillHere()) return;
+        const loaded = await readSavedGame(id);
+        if (!loaded) return setBusy(false);
         loadInAnalysis(loaded.game, loaded.game.moves.length, loaded.playerColor);
         onOpen(true);
         return;
@@ -309,7 +307,7 @@ export function SavedGames({
       ) : (
         more &&
         !error && (
-          <Button variant="default" onClick={() => setOffset(rows.length)}>
+          <Button variant="default" onClick={() => setPage(pageFrom(rows.length))}>
             More games
           </Button>
         )
