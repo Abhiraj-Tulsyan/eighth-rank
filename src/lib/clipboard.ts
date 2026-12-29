@@ -7,7 +7,31 @@ import { onTestReset } from "./resettable";
 
 type Writer = (text: string) => Promise<void>;
 
-const system: Writer = (text) => navigator.clipboard.writeText(text);
+/** The older way to copy, from a text field nobody sees: a very old Android WebView refuses the newer one (#130). */
+function copyFromField(text: string): boolean {
+  const focused = document.activeElement;
+  const field = document.createElement("textarea");
+  field.value = text;
+  field.readOnly = true; // No keyboard comes up.
+  field.style.cssText = "position:fixed;top:0;opacity:0";
+  document.body.append(field);
+  field.focus({ preventScroll: true });
+  field.select();
+  try {
+    return document.execCommand("copy");
+  } finally {
+    field.remove();
+    if (focused instanceof HTMLElement) focused.focus({ preventScroll: true });
+  }
+}
+
+const system: Writer = async (text) => {
+  try {
+    await navigator.clipboard.writeText(text);
+  } catch (refused) {
+    if (!copyFromField(text)) throw refused;
+  }
+};
 let writer: Writer = system;
 
 onTestReset(() => setClipboardWriter(undefined));

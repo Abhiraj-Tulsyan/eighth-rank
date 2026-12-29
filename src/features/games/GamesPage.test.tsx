@@ -7,6 +7,8 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { useGameStore } from "@/features/game/gameStore";
 import { setOnlineBackend } from "@/features/online/backend";
 import { useOnlineStore } from "@/features/online/onlineStore";
+import { setUpdaterBackend, type UpdaterBackend } from "@/features/updates/updater";
+import { useUpdateStore } from "@/features/updates/updateStore";
 import type { GameInput, GameSummary_Serialize as GameSummary, MockCommandHandlers } from "@/lib/bindings";
 import { setClipboardWriter } from "@/lib/clipboard";
 import { mockAppCommands } from "@/test/appCommands";
@@ -14,9 +16,10 @@ import { installOnlineMock } from "@/test/e2e/onlineMock";
 import { oneBoard } from "@/test/onlineOneBoard";
 import { renderApp } from "@/test/render";
 import { PAGE_SIZE } from "./GamesPage";
-import { useAutosaveStore } from "./savedGames";
+import { fromRecord, useAutosaveStore } from "./savedGames";
 
 const GAME_ID = "01a272c0-5394-7035-9207-7dcb8bd8ad59";
+const OTHER_ID = "01a272c0-538d-715d-b08a-703e850873eb";
 const ONLINE_ID = "9f86d081884c7d659a2feaa0c55ad015";
 
 function row(id: string, name: string | null, onlineGameId: string | null, white = "You"): GameSummary {
@@ -38,7 +41,7 @@ function row(id: string, name: string | null, onlineGameId: string | null, white
 }
 
 const online = row(GAME_ID, "Tuesday blitz", ONLINE_ID);
-const computer = row("01a272c0-538d-715d-b08a-703e850873eb", null, null);
+const computer = row(OTHER_ID, null, null);
 
 /** Starts the app on Games with Rust answering the list with `list` (and `more` commands). */
 function start(
@@ -216,6 +219,24 @@ describe("the search", () => {
   });
 });
 
+const settle = () => act(() => new Promise((r) => setTimeout(r, 20)));
+const game = () => useGameStore.getState();
+const bin = () => screen.findByRole("button", { name: /^Delete the game/ });
+/** Reads the list again, as opening the page does. */
+async function openGames() {
+  await userEvent.click(await screen.findByRole("link", { name: /^Learn/ }));
+  await userEvent.click(screen.getByRole("link", { name: /^Games/ }));
+}
+async function pressDelete() {
+  await userEvent.click(await bin());
+  const dialog = await screen.findByRole("dialog", { name: "Delete this game?" });
+  await userEvent.click(within(dialog).getByRole("button", { name: "Delete" }));
+}
+async function deleteIt() {
+  await pressDelete();
+  expect(await screen.findByText(/^No games yet/)).toBeInTheDocument();
+}
+
 describe("deleting a game", () => {
   /** Starts the app with one saved game at most, kept as games.rs keeps it: a save writes its row
    * again when it is gone. */
@@ -240,21 +261,6 @@ describe("deleting a game", () => {
     });
     return rust;
   }
-  const settle = () => act(() => new Promise((r) => setTimeout(r, 20)));
-  const game = () => useGameStore.getState();
-  const bin = () => screen.findByRole("button", { name: /^Delete the game/ });
-  /** Reads the list again, as opening the page does. */
-  async function openGames() {
-    await userEvent.click(await screen.findByRole("link", { name: /^Learn/ }));
-    await userEvent.click(screen.getByRole("link", { name: /^Games/ }));
-  }
-  async function deleteIt() {
-    await userEvent.click(await bin());
-    const dialog = await screen.findByRole("dialog", { name: "Delete this game?" });
-    await userEvent.click(within(dialog).getByRole("button", { name: "Delete" }));
-    expect(await screen.findByText(/^No games yet/)).toBeInTheDocument();
-  }
-
   it("the game on the Play board does not come back: not with the computer's answer, not by going on", async () => {
     const rust = startWithOneRow();
     await screen.findByText(/^No games yet/);
@@ -372,6 +378,27 @@ describe("deleting a game", () => {
     expect(rust.saved).toMatchObject({ status: "finished", result: "1-0" });
   });
 
+  it("an online game that can go on cannot be deleted, not even with its board gone", async () => {
+    const { backend, hooks } = installOnlineMock(new URLSearchParams());
+    setOnlineBackend(backend);
+    const rust = startWithOneRow();
+    await screen.findByText(/^No games yet/);
+    await act(() => oneBoard().createGame({ timeControl: { minutes: 5, increment: 3 }, color: "white" }));
+    await settle();
+    act(() => hooks.friendJoins());
+    await settle();
+    act(() => void oneBoard().tryMove("e2", "e4"));
+    await settle();
+    act(() => void hooks.friendMove("e7e5"));
+    await waitFor(() => expect(rust.saved?.plyCount).toBe(2));
+    act(() => hooks.end({ kind: "relayError" }));
+    await waitFor(() => expect(oneBoard().session?.ended).not.toBeNull());
+    await act(() => useOnlineStore.getState().leave(oneBoard().gameId as string));
+    expect(useOnlineStore.getState().kept).toHaveLength(1);
+    await openGames();
+    expect(await bin()).toBeDisabled();
+  });
+
   it("an online game can be deleted once its board is left, not before", async () => {
     const { backend, hooks } = installOnlineMock(new URLSearchParams());
     setOnlineBackend(backend);
@@ -389,7 +416,7 @@ describe("deleting a game", () => {
     expect(await bin()).toBeDisabled();
     expect(await bin()).toHaveAttribute(
       "title",
-      "This game's online board is still open. Finish the game and leave its board first.",
+      "This online game is still open. Go back to it, finish it and leave its board first.",
     );
     // Over, and the friend gone: a new name for the board still saves the game again.
     act(() => oneBoard().resign());
@@ -402,5 +429,393 @@ describe("deleting a game", () => {
     await deleteIt();
     await settle();
     expect(rust.saved).toBeNull();
+  });
+});
+
+/** A game between two people here, White's first move played, as Games lists it. */
+const unfinished = {
+  ...row(GAME_ID, null, null),
+  status: "in_progress" as const,
+  mode: "two_player" as const,
+  plyCount: 1,
+  result: "*",
+  white: "White",
+  black: "Black",
+};
+const saving = () => useAutosaveStore.getState().saving;
+
+describe("opening a game", () => {
+  /** The database's first game; each save of its end first waits for `gate`, each read ends after `slow`. */
+  function start1e4(gate: () => Promise<void>, slow?: Promise<void>) {
+    const db = { saved: null as GameInput | null, writes: [] as string[] };
+    start(() => (db.saved ? [unfinished] : []), {
+      gamesSave: async ({ input }) => {
+        const id = input.id ?? (db.saved ? OTHER_ID : GAME_ID);
+        if (input.status === "finished") await gate();
+        if (id === GAME_ID) db.saved = input;
+        db.writes.push(input.status);
+        return id;
+      },
+      gamesGet: async () => {
+        const read = {
+          ...(db.saved as GameInput),
+          engineSetupJson: db.saved?.engineSetupJson ?? null,
+          startFen: null,
+          termination: db.saved?.termination ?? null,
+          id: GAME_ID,
+          createdAt: 1,
+          updatedAt: 1,
+        };
+        await slow;
+        return read;
+      },
+    });
+    return db;
+  }
+  /** 1.e4, Black resigns, and another game begins on the board. */
+  async function blackResigns() {
+    await screen.findByText(/^No games yet/);
+    act(() => {
+      game().startFriendGame({ timeControl: null, turnBoard: false });
+      game().tryMove("e2", "e4");
+    });
+    await waitFor(() => expect(game().savedId).toBe(GAME_ID));
+    act(() => {
+      game().resign("black");
+      game().playAgain();
+    });
+    await userEvent.click(await screen.findByRole("link", { name: /^Learn/ }));
+    await userEvent.click(screen.getByRole("link", { name: /^Games/ }));
+  }
+
+  it("Continue saves the resignation that could not be saved first, and opens the game with it", async () => {
+    let full = true;
+    const db = start1e4(async () => {
+      if (full) throw new Error("disk full");
+    });
+    await blackResigns();
+    await waitFor(() => expect(useAutosaveStore.getState().unsavedPrevious).toBe(1));
+    // Still full: an older copy of the game never takes its place on the board.
+    await userEvent.click(await screen.findByRole("button", { name: "Continue" }));
+    expect(
+      await screen.findByText(/Its last change is not saved yet. Press Retry save first./),
+    ).toBeVisible();
+    expect(game().savedId).toBeNull();
+    expect(useAutosaveStore.getState().unsavedPrevious).toBe(1);
+
+    full = false;
+    await userEvent.click(screen.getByRole("button", { name: "Continue" }));
+    await waitFor(() => expect(game().savedId).toBe(GAME_ID));
+    expect(useAutosaveStore.getState().unsavedPrevious).toBe(0);
+    expect(game().game.resigned).toBe("black");
+    act(() => void game().tryMove("e7", "e5"));
+    await waitFor(() => expect(saving()).toBe(false));
+    expect(db.writes).toEqual(["in_progress", "finished"]);
+  });
+
+  it("Continue waits for the resignation that is being saved", async () => {
+    let release = () => {};
+    const db = start1e4(
+      () =>
+        new Promise((done) => {
+          release = done;
+        }),
+    );
+    await blackResigns();
+    expect(saving()).toBe(true);
+    await userEvent.click(await screen.findByRole("button", { name: "Continue" }));
+    expect(game().savedId).toBeNull();
+    release();
+    await waitFor(() => expect(game().savedId).toBe(GAME_ID));
+    expect(game().game.resigned).toBe("black");
+    expect(db.writes).toEqual(["in_progress", "finished"]);
+  });
+
+  it("Continue on the game that is on the board never undoes a move made while it is read", async () => {
+    let answer = () => {};
+    const db = start1e4(
+      async () => {},
+      new Promise((done) => {
+        answer = done;
+      }),
+    );
+    await screen.findByText(/^No games yet/);
+    act(() => {
+      game().startFriendGame({ timeControl: null, turnBoard: false });
+      for (const [from, to] of [
+        ["f2", "f3"],
+        ["e7", "e5"],
+        ["g2", "g4"],
+      ] as const)
+        game().tryMove(from, to);
+    });
+    await waitFor(() => expect(saving()).toBe(false));
+    await userEvent.click(await screen.findByRole("link", { name: /^Learn/ }));
+    await userEvent.click(screen.getByRole("link", { name: /^Games/ }));
+    await userEvent.click(await screen.findByRole("button", { name: "Continue" }));
+    await settle();
+    // Fool's mate.
+    act(() => void game().tryMove("d8", "h4"));
+    await waitFor(() => expect(saving()).toBe(false));
+    await act(async () => answer());
+    await settle();
+    expect(game().game.moves.map(({ san }) => san)).toEqual(["f3", "e5", "g4", "Qh4#"]);
+    expect(db.saved).toMatchObject({ status: "finished", result: "0-1" });
+    expect(screen.queryByRole("heading", { name: "Games" })).toBeNull();
+  });
+
+  it("Continue on a game whose board could not save it goes to that board, where Retry save is", async () => {
+    const db = start1e4(async () => {
+      throw new Error("disk full");
+    });
+    await screen.findByText(/^No games yet/);
+    act(() => {
+      game().startFriendGame({ timeControl: null, turnBoard: false });
+      game().tryMove("e2", "e4");
+    });
+    await waitFor(() => expect(game().savedId).toBe(GAME_ID));
+    act(() => game().resign("black"));
+    await userEvent.click(await screen.findByRole("link", { name: /^Learn/ }));
+    await userEvent.click(screen.getByRole("link", { name: /^Games/ }));
+    await userEvent.click(await screen.findByRole("button", { name: "Continue" }));
+    expect(await screen.findByRole("button", { name: "Retry save" })).toBeVisible();
+    expect(screen.queryByRole("heading", { name: "Games" })).toBeNull();
+    expect(game().game.resigned).toBe("black");
+    expect(db.writes).toEqual(["in_progress"]);
+  });
+
+  it("Continue pressed while the game on the board is being deleted opens the other game", async () => {
+    let end = () => {};
+    let connection = Promise.resolve();
+    const other = { ...unfinished, id: OTHER_ID, white: "Second" };
+    start(() => [unfinished, other], {
+      // One connection to the database: a read waits for the deletion before it.
+      gamesGet: async ({ id }) => {
+        await connection;
+        return {
+          ...(id === OTHER_ID ? other : unfinished),
+          engineSetupJson: JSON.stringify({ opponent: "friend" }),
+          pgn: id === OTHER_ID ? "1. d4 *" : "1. e4 *",
+          startFen: null,
+        };
+      },
+      gamesDelete: async () => {
+        connection = new Promise((done) => {
+          end = done;
+        });
+        await connection;
+        return true;
+      },
+    });
+    await userEvent.click((await screen.findAllByRole("button", { name: "Continue" }))[0] as HTMLElement);
+    await waitFor(() => expect(game().savedId).toBe(GAME_ID));
+    await userEvent.click(await screen.findByRole("link", { name: /^Games/ }));
+    const [first, second] = (await rows()) as [HTMLElement, HTMLElement];
+    await userEvent.click(within(first).getByRole("button", { name: /^Delete/ }));
+    const dialog = await screen.findByRole("dialog");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Delete" }));
+    await userEvent.click(within(second).getByRole("button", { name: "Continue" }));
+    await act(async () => end());
+    await waitFor(() => expect(game().savedId).toBe(OTHER_ID));
+    expect(game().game.moves.map(({ san }) => san)).toEqual(["d4"]);
+  });
+
+  it("a game begun while Continue waits stays on the board", async () => {
+    let release = () => {};
+    const db = start1e4(
+      () =>
+        new Promise((done) => {
+          release = done;
+        }),
+    );
+    await blackResigns();
+    await userEvent.click(await screen.findByRole("button", { name: "Continue" }));
+    act(() => {
+      game().startFriendGame({ timeControl: null, turnBoard: false });
+      game().tryMove("d2", "d4");
+    });
+    const { gameSerial } = game();
+    await act(async () => release());
+    await waitFor(() => expect(saving()).toBe(false));
+    await settle();
+    expect(game().gameSerial).toBe(gameSerial);
+    expect(game().game.moves.map(({ san }) => san)).toEqual(["d4"]);
+    expect(db.writes).toEqual(["in_progress", "finished", "in_progress"]);
+  });
+
+  it("Continue pressed while the game is being deleted does not bring it back", async () => {
+    let there = true;
+    let end = () => {};
+    let writes = 0;
+    start(() => (there ? [unfinished] : []), {
+      gamesGet: () => {
+        if (!there) throw { kind: "database", message: "no such game" };
+        return {
+          ...unfinished,
+          engineSetupJson: JSON.stringify({ opponent: "friend" }),
+          pgn: "1. e4 *",
+          startFen: null,
+        };
+      },
+      gamesSave: () => {
+        writes++;
+        return GAME_ID;
+      },
+      gamesDelete: () =>
+        new Promise((done) => {
+          end = () => {
+            there = false;
+            done(true);
+          };
+        }),
+    });
+    await pressDelete();
+    await userEvent.click(await screen.findByRole("button", { name: "Continue" }));
+    await settle();
+    expect(game().savedId).toBeNull();
+    await act(async () => end());
+    expect(await screen.findByText(/^No games yet/)).toBeInTheDocument();
+    act(() => void game().tryMove("e7", "e5"));
+    await settle();
+    expect(game().savedId).toBeNull();
+    expect(writes).toBe(0);
+  });
+
+  it.each([
+    ["after", false],
+    ["before", true],
+  ])(
+    "a game deleted while it was being read is not opened (read %s the deletion ended)",
+    async (_, early) => {
+      let there = true;
+      let writes = 0;
+      let answer = () => {};
+      start(() => (there ? [unfinished] : []), {
+        gamesGet: () =>
+          new Promise((done) => {
+            answer = () =>
+              done({
+                ...unfinished,
+                engineSetupJson: JSON.stringify({ opponent: "friend" }),
+                pgn: "1. e4 *",
+                startFen: null,
+              });
+          }),
+        gamesSave: () => {
+          writes++;
+          return GAME_ID;
+        },
+        gamesDelete: async () => {
+          if (early) {
+            answer();
+            await new Promise((later) => setTimeout(later, 20));
+          }
+          there = false;
+          return true;
+        },
+      });
+      await userEvent.click(await screen.findByRole("button", { name: "Continue" }));
+      await deleteIt();
+      await act(async () => answer());
+      await settle();
+      expect(game().savedId).toBeNull();
+      expect(screen.queryByText(/could not be opened/)).toBeNull();
+      act(() => void game().tryMove("e7", "e5"));
+      await settle();
+      expect(writes).toBe(0);
+    },
+  );
+});
+
+describe("deleting a game while the app is busy with it", () => {
+  /** The online game of the last start, whose answer from Rust waits for `answer`. */
+  async function startingUp() {
+    const { backend } = installOnlineMock(new URLSearchParams("online=running"));
+    const games = await backend.games();
+    const id = games[0]?.saved?.onlineGameId as string;
+    let answer = () => {};
+    const load = new Promise<typeof games>((done) => {
+      answer = () => done(games);
+    });
+    setOnlineBackend({ ...backend, games: () => load });
+    const db = { deletes: 0 };
+    start(() => [{ ...unfinished, ...row(GAME_ID, "7KQ2", id), status: "in_progress", plyCount: 2 }], {
+      gamesSaveOnline: () => GAME_ID,
+      gamesDelete: () => {
+        db.deletes++;
+        return true;
+      },
+    });
+    await bin();
+    return { db, answer: () => act(async () => answer()) };
+  }
+
+  it("an online game whose board comes back while the question is open is not deleted", async () => {
+    const { db, answer } = await startingUp();
+    await userEvent.click(await bin());
+    const dialog = await screen.findByRole("dialog", { name: "Delete this game?" });
+    await answer();
+    await waitFor(() => expect(within(dialog).getByRole("button", { name: "Delete" })).toBeDisabled());
+    expect(within(dialog).getByText(/^This online game is still open./)).toBeInTheDocument();
+    expect(db.deletes).toBe(0);
+  });
+
+  it("an online game is not deleted before its board can come back", async () => {
+    const { db, answer } = await startingUp();
+    await pressDelete();
+    await settle();
+    expect(db.deletes).toBe(0);
+    await answer();
+    expect(await screen.findByText(/could not be deleted: This online game is still open/)).toBeVisible();
+    expect(db.deletes).toBe(0);
+    expect(useOnlineStore.getState().order).toHaveLength(1);
+  });
+
+  it("Restart now waits for a resignation that waits for its game's deletion, which can fail", async () => {
+    const stored = {
+      ...unfinished,
+      engineSetupJson: JSON.stringify({ opponent: "friend" }),
+      pgn: "1. e4 *",
+      startFen: null,
+    };
+    let status = "in_progress";
+    let write = () => {};
+    let fail = () => {};
+    start(() => [unfinished], {
+      gamesSave: async ({ input }) => {
+        if (input.status === "in_progress")
+          await new Promise<void>((done) => {
+            write = done;
+          });
+        status = input.status;
+        return GAME_ID;
+      },
+      gamesDelete: () =>
+        new Promise<boolean>((_, reject) => {
+          fail = () => reject(new Error("database is locked"));
+        }),
+    });
+    await screen.findByRole("button", { name: "Continue" });
+    const restarts: string[] = [];
+    setUpdaterBackend({ restart: async () => void restarts.push(status) } as unknown as UpdaterBackend);
+    act(() => {
+      const result = { version: "1", previousVersion: "0", backupPath: null, previousReleaseUrl: "" };
+      useUpdateStore.setState({ status: { kind: "installed", result } });
+      game().loadGame(fromRecord(stored));
+      game().tryMove("e7", "e5");
+      game().resign("white");
+      game().playAgain();
+    });
+    await pressDelete();
+    await act(async () => write());
+    await settle();
+    expect(saving()).toBe(true);
+    await userEvent.click(await screen.findByRole("link", { name: "Settings" }));
+    await userEvent.click(await screen.findByRole("tab", { name: "Updates" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Restart now" }));
+    await settle();
+    expect(restarts).toEqual([]);
+    await act(async () => fail());
+    await waitFor(() => expect(restarts).toEqual(["finished"]));
   });
 });

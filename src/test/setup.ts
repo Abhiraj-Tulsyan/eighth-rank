@@ -1,7 +1,7 @@
 import "@testing-library/jest-dom/vitest";
 import { notifications } from "@mantine/notifications";
 import { clearMocks } from "@tauri-apps/api/mocks";
-import { cleanup } from "@testing-library/react";
+import { cleanup, configure } from "@testing-library/react";
 import { afterAll, afterEach, beforeEach, onTestFinished, vi } from "vitest";
 // No app modules are imported here: a test file must be able to replace their
 // dependencies (vi.mock) before they load. Modules register their own resets.
@@ -11,6 +11,10 @@ import { runningEngines, stopEnginesLeftRunning } from "@/test/nodeStockfish";
 // Every store is remembered with its starting state (see __mocks__/zustand.ts).
 vi.mock("zustand");
 const { resetAllStores } = (await import("zustand")) as unknown as { resetAllStores: () => void };
+
+// A wait ends as soon as what it waits for is there. One second was too short for a page with a long
+// table or a large file on a computer that also compiles.
+configure({ asyncUtilTimeout: 5_000 });
 
 /**
  * Every test starts from, and leaves behind, a fresh app: no test can pass or

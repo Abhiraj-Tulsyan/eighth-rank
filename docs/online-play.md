@@ -623,8 +623,8 @@ and no take-backs.
   accepted draw or a move on different sides of a deadline: one sees "resigned", the
   other "lost on time". So every end (a resignation, an agreed draw, checkmate, a
   flag, an abort, a move that is not legal, boards that differ) waits until Rust says
-  the log is settled: every stamp final, nothing after a gap, and nothing the friend's
-  `sync` says it sent missing (`GameLog::settled`). A flag or an abort also waits for
+  the log is settled: every stamp that can change the game final, nothing after a gap, and
+  nothing the friend's `sync` says it sent missing (`GameLog::settled`). A flag or an abort also waits for
   the horizon ([§6](#6-who-keeps-time)). Meanwhile the window shows "The game is over.
   Waiting for your friend's app to confirm the result." (about one round trip), and
   nothing is saved finished. If the friend's app leaves for good first, the game is
@@ -667,7 +667,7 @@ and no take-backs.
 | Draw offer while a move is in flight | Stamps decide the order. An offer stamped after the friend's move is still standing; a move stamped after the offer declines it. |
 | Resign and flag at the same moment | The one stamped first. |
 | Versions differ | Unknown URL version: refused with "Update". Different protocol in `hello`: both apps stop before the game starts. |
-| Update offered during a game | Installing waits until the game is over. |
+| Update offered during a game | Installing waits until the game is over, and then until its result is saved. It looks again when the download ends: a rematch may have begun. |
 | Code entered twice | While a join is in progress: "Someone is joining this game right now." After the start: "This game has already started" (if it is your game, open it from Return to game). |
 | Code expired or cancelled | "This code is not in use. Ask your friend for a new one." |
 | A third person | Refused. Two seats, and joining works only while the creator is waiting. |

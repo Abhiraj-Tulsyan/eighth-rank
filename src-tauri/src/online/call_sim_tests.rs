@@ -484,6 +484,7 @@ fn rough() -> Faults {
         notice_max: 20_000,
         restart: 1,
         skew_back: 0,
+        skew_max: 2_000,
         crash: 2,
         sleep: 0,
         duplicate: 10,

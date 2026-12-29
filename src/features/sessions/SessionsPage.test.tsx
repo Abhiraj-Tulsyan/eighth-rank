@@ -511,6 +511,14 @@ describe("Sessions", () => {
         `Play White · Ravi (${id})`,
       );
   });
+  it("a student who typed another's name with its number still looks different", async () => {
+    const { channels } = await teacher();
+    const names = ["Asha", "Ravi", "Ravi", "Ravi (1)", "Mina"];
+    const people = names.map((name, id) => ({ id, name }));
+    act(() => channels[0]?.({ type: "view", position: position(start), people, me: 0, annotations: [] }));
+    const [, ...students] = screen.getAllByTestId("session-person");
+    expect(students.map((row) => row.textContent)).toEqual(["Ravi (1)", "Ravi (2)", "Ravi (1) (3)", "Mina"]);
+  });
   it("offers just four puzzle timers and starts the selected countdown", async () => {
     await teacher();
     act(() => {

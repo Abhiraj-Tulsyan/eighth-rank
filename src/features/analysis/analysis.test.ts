@@ -1934,15 +1934,34 @@ describe("choosing the engine", () => {
     expect(analysis().engineName).toBe("Stockfish 19");
   });
 
-  it("switches to another engine: the old one is closed, the new one analyses", async () => {
-    const service = start({ engine: { id: 1, name: "Stockfish 19" } });
-    leave = addAnalysisViewer();
-    await vi.waitFor(() => expect(analysis().finished).toBe(true));
-    service.setEngine({ id: 2, name: "Second Engine" });
-    await vi.waitFor(() => expect(engineIds).toEqual([1, 2]));
-    await vi.waitFor(() => expect(transports[0]?.stopped).toBe(true));
-    await vi.waitFor(() => expect(analysis()).toMatchObject({ finished: true, engineName: "Second Engine" }));
-    expect(transports[1]?.sent).toContain("go depth 15");
+  it("switches to another engine: the old one is closed, the new one analyses, and lines never carry the other's name", async () => {
+    const service = start({
+      engine: { id: 1, name: "Stockfish 19" },
+      transport: (id) => {
+        const t = new FakeEngineTransport({ thinkMs: 5, scoreAtDepth: () => id * 10 });
+        transports.push(t);
+        return t;
+      },
+    });
+    /** Every score that was on the screen, with the name above it. */
+    const seen = new Set<string>();
+    const unwatch = useAnalysisStore.subscribe((s) => {
+      if (s.lines[0]) seen.add(`${s.engineName}: ${s.lines[0].score.value}`);
+    });
+    try {
+      leave = addAnalysisViewer();
+      await vi.waitFor(() => expect(analysis().finished).toBe(true));
+      service.setEngine({ id: 2, name: "Second Engine" });
+      await vi.waitFor(() => expect(engineIds).toEqual([1, 2]));
+      await vi.waitFor(() => expect(transports[0]?.stopped).toBe(true));
+      await vi.waitFor(() =>
+        expect(analysis()).toMatchObject({ finished: true, engineName: "Second Engine" }),
+      );
+      expect(transports[1]?.sent).toContain("go depth 15");
+      expect([...seen]).toEqual(["Stockfish 19: 10", "Second Engine: 20"]);
+    } finally {
+      unwatch();
+    }
   });
 
   it("after one engine fails to start, choosing another tries that one", async () => {

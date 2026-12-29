@@ -568,7 +568,8 @@ export function installOnlineMock(
     g.chatView = idleChat("no");
     emit(g, { type: "chat", chat: { ...g.chatView } });
     emit(g, { type: "ended", reason });
-    if (reason.kind !== "relayError") {
+    // Rust keeps the file of these, to return to.
+    if (!["relayError", "stopped", "replaced"].includes(reason.kind)) {
       g.saved = null;
       g.left = true;
     }

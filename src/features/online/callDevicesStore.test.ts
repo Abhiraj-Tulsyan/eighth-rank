@@ -59,6 +59,17 @@ describe("the call's devices", () => {
     expect(useCallDevicesStore.getState().devices).toEqual(LIST);
   });
 
+  it("a choice that cannot be saved does not change the call's device: the settings show the one before", async () => {
+    mockCommands({
+      settingsSet: () => {
+        throw { kind: "database", message: "disk full" };
+      },
+    });
+    await useCallDevicesStore.getState().choose("microphone", "pulseaudio:usb");
+    expect(useSettingsStore.getState().settings.callMicrophone).toBeNull();
+    expect(switched).toEqual([]);
+  });
+
   it("a choice is saved (call.microphone, call.speaker) and passed on; with no game it is only saved", async () => {
     const s = useCallDevicesStore.getState();
     s.takeNotice({ kind: "microphone", why: "lost" });

@@ -837,6 +837,22 @@ test.describe("leaving and coming back", () => {
     expect((await calls(page)).leave).toBeUndefined();
   });
 
+  test("a required update came after the game, and its room is still open: the window's X asks and closes", async ({
+    page,
+  }) => {
+    await openApp(page, "/?update=required&updateCheck=held");
+    await createAndStart(page);
+    await play(page, "e2", "e4");
+    await friend(page, "friendResigns");
+    await page.evaluate(() => window.__eighthRankE2e?.releaseUpdateCheck());
+    await expect(page.getByRole("dialog", { name: "Update required" })).toBeVisible();
+    await friend(page, "requestClose");
+    const confirm = page.getByRole("dialog", { name: "Close 8th Rank?" });
+    await expect(confirm).toContainText("Your friend sees you away.");
+    await confirm.getByTestId("online-close-confirm-button").click();
+    await expect.poll(() => page.evaluate(() => window.__eighthRankE2e?.online.windowsClosed())).toBe(1);
+  });
+
   test("a game saved at start: Return to your online game resumes it; Leave it gives it up", async ({
     page,
   }) => {
@@ -1015,13 +1031,33 @@ test.describe("debugging and the rest of the app", () => {
     await expect(page.getByTestId("game-over")).toHaveCount(0);
     await page.getByRole("navigation", { name: "App" }).getByText("Settings").click();
     await page.getByRole("tab", { name: "Updates" }).click();
-    await expect(page.getByTestId("update-waits-for-online-game")).toHaveText(
+    await expect(page.getByTestId("update-waits")).toHaveText(
       "Installing waits until your online game is over.",
     );
     await expect(page.getByRole("button", { name: "Download and install" })).toBeDisabled();
     await friend(page, "friendResigns");
-    await expect(page.getByRole("button", { name: "Download and install" })).toBeEnabled();
-    await expect(page.getByTestId("update-waits-for-online-game")).toHaveCount(0);
+    const install = page.getByRole("button", { name: "Download and install" });
+    await expect(install).toBeEnabled();
+    await expect(page.getByTestId("update-waits")).toHaveCount(0);
+
+    // Another rematch begins while the update downloads: nothing is installed under it.
+    await page.evaluate(() => window.__eighthRankE2e?.holdInstall());
+    await install.click();
+    await expect(page.getByTestId("update-installing")).toBeVisible();
+    await page.getByRole("navigation", { name: "Main" }).getByText("Play").click();
+    await page.getByTestId("game-over").getByRole("button", { name: "Rematch" }).click();
+    await friend(page, "friendAnswersRematch", true);
+    await expect(page.getByTestId("game-over")).toHaveCount(0);
+    await page.evaluate(() => window.__eighthRankE2e?.releaseInstall());
+    await page.getByRole("navigation", { name: "App" }).getByText("Settings").click();
+    await page.getByRole("tab", { name: "Updates" }).click();
+    await expect(page.getByTestId("update-waits")).toHaveText(
+      "Installing waits until your online game is over.",
+    );
+    await expect(install).toBeDisabled();
+    await friend(page, "friendResigns");
+    await install.click();
+    await expect(page.getByText("Version 0.3.1 is installed")).toBeVisible();
   });
 
   test("an error report is not hidden by online play: its window comes over the online dialog", async ({

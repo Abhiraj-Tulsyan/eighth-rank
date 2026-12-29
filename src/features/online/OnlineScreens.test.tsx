@@ -74,6 +74,7 @@ beforeEach(async () => {
   installs = 0;
   setUpdaterBackend({
     check: async () => ({ kind: "upToDate", current: "0.1.0" }),
+    download: async () => undefined,
     install: async () => {
       installs += 1;
       return { version: "0.3.1", previousVersion: "0.1.0", backupPath: null, previousReleaseUrl: "" };

@@ -537,13 +537,17 @@ a required update (any check)
            the version in latest.json and HEAD the package
          ◄── {version, confirmed: downloaded | published} (blocks) | error (stays usable)
 "Download and install"
-  window ──update_install(progress channel)──► Rust:
+  the window waits for a save that is running; a game that could not be saved keeps the update
+  waiting (Retry save; the phone's too), as do an online game, a session and a call
+  (src/features/updates/unsaved.ts). It looks before the download, after it and at "Restart now"
+  window ──update_download(progress channel)──► Rust:
            1. download the file for this install type, with progress (given
               up when nothing arrives for 60 s, so it never hangs; connecting
               gets 10 s split across the server's addresses, so one that does
               not answer from this network is left for the next)
            2. check its minisign signature against plugins.updater.pubkey
-              (and that it was signed for the version announced)
+              (and that it was signed for the version announced); kept for the install
+  window ──update_install(progress channel)──► Rust (1 and 2 again if nothing is kept):
            3. verified backup: backups/pre-update-<old>-to-<new>-<time>.db (last 3 kept)
            4. install (no engine may start meanwhile; Windows stops them first,
               so the setup can replace Stockfish): Windows runs the per-user
@@ -553,7 +557,7 @@ a required update (any check)
 ```
 
 - **One way in.** The window has no `updater:` permission (capabilities/default.json): it can
-  only call `update_check` and `update_install` (src-tauri/src/updates.rs), so every install is
+  only call the `update_…` commands of src-tauri/src/updates.rs, so every install is
   verified and backed up first. A failed download or signature check takes no backup and installs
   nothing; a failed backup installs nothing unless the person then chooses "Install without a
   backup" (the new version still backs up before it changes the schema).

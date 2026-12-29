@@ -725,6 +725,16 @@ impl TestApp {
         (result, bytes, steps)
     }
 
+    /// The window's first half of an install, without the check of how this copy was installed.
+    fn download(&self) -> (AppResult<()>, Vec<InstallProgress>) {
+        let steps = std::sync::Mutex::new(Vec::new());
+        let state = self.state();
+        let result = tauri::async_runtime::block_on(keep_download(&state.updates, &|step| {
+            steps.lock().unwrap().push(step);
+        }));
+        (result, steps.into_inner().unwrap())
+    }
+
     fn invoke(&self, cmd: &str, args: Value) -> Result<Value, Value> {
         let url = if cfg!(windows) {
             "http://tauri.localhost"
@@ -1255,11 +1265,9 @@ fn a_check_that_finds_nothing_forgets_the_earlier_update() {
     let server = offering(b"new version", &key, "0.2.0");
     let app = app_checking(&server.url("/latest.json"), &key);
     assert!(matches!(app.check().unwrap(), UpdateCheck::Available(_)));
-    server.route("/latest.json", 404, "gone");
-    assert!(matches!(
-        app.check().unwrap(),
-        UpdateCheck::Unreachable { .. }
-    ));
+    let (url, signature) = (server.url("/update.bin"), key.sign(b"new version", "0.1.0"));
+    server.route("/latest.json", 200, manifest("0.1.0", &url, &signature));
+    assert!(matches!(app.check().unwrap(), UpdateCheck::UpToDate { .. }));
     let (result, installed, _) = app.install();
     assert!(
         result
@@ -1305,10 +1313,58 @@ fn the_update_commands_speak_camel_case_through_ipc() {
     assert_eq!(err["kind"], "update");
     assert!(app.backups().is_empty());
 
+    let err = app
+        .invoke("update_download", json!({ "onProgress": "__CHANNEL__:1" }))
+        .unwrap_err();
+    assert_eq!(err["kind"], "update");
+    assert_eq!(downloads(&server, "/update.bin"), 0);
+
     server.route("/latest.json", 404, "gone");
     let unreachable = app.invoke("update_check", json!({})).unwrap();
     assert_eq!(unreachable["kind"], "unreachable");
     assert!(unreachable["reason"].is_string());
+}
+
+/// The window downloads first, looks again at what goes on (an online game may have begun), and
+/// only then installs: from that download, not another one.
+#[test]
+fn an_update_is_downloaded_and_verified_first_then_installed_from_that_download() {
+    let key = Key::new();
+    let server = offering(b"new version", &key, "0.2.0");
+    let app = app_checking(&server.url("/latest.json"), &key);
+    let (result, _) = app.download();
+    let err = result.unwrap_err().to_string();
+    assert!(err.contains("check for updates first"), "{err}");
+
+    app.check().unwrap();
+    let (result, steps) = app.download();
+    result.unwrap();
+    assert_eq!(steps, [InstallProgress::Downloading { percent: Some(100) }]);
+    // It can take minutes until the window goes on, and it may ask again meanwhile.
+    app.download().0.unwrap();
+    assert!(app.backups().is_empty(), "nothing is touched yet");
+    let (result, installed, _) = app.install();
+    assert_eq!(result.unwrap().version, "0.2.0");
+    assert_eq!(installed.as_deref(), Some(&b"new version"[..]));
+    assert_eq!(downloads(&server, "/update.bin"), 1);
+}
+
+#[test]
+fn a_download_that_does_not_verify_is_not_kept_and_none_begins_during_an_install() {
+    let key = Key::new();
+    let server = offering(b"new version", &Key::new(), "0.2.0");
+    let app = app_checking(&server.url("/latest.json"), &key);
+    app.check().unwrap();
+    app.download().0.unwrap_err();
+    assert!(!app.state().updates.is_prepared("0.2.0"));
+    // It can be tried again.
+    app.download().0.unwrap_err();
+    assert_eq!(downloads(&server, "/update.bin"), 2);
+
+    app.state().updates.installing.store(true, Ordering::SeqCst);
+    let err = app.download().0.unwrap_err().to_string();
+    assert!(err.contains("already being installed"), "{err}");
+    assert_eq!(downloads(&server, "/update.bin"), 2);
 }
 
 // ---------------------------------------------------------------------------
@@ -1571,24 +1627,67 @@ fn a_new_check_keeps_the_verified_download_only_for_the_same_version() {
     // The same version again (online play's gate checks too): kept.
     app.check().unwrap();
     assert!(app.state().updates.is_prepared("0.2.0"));
-    // A newer one: the old download is dropped.
-    server.route(
-        "/latest.json",
-        200,
-        manifest(
-            "0.3.0",
-            &server.url("/update.bin"),
-            &key.sign(b"new version", "0.3.0"),
-        ),
-    );
-    app.check().unwrap();
-    assert!(!app.state().updates.is_prepared("0.2.0"));
-    // Nothing newer: dropped too.
-    app.check().unwrap();
-    app.prepare(InstallKind::AppImage, &key).unwrap_err(); // 0.3.0 is not required
+    // GitHub does not answer: the update that blocks the app must stay installable.
     server.route("/latest.json", 404, "gone");
-    app.check().unwrap();
-    assert!(!app.state().updates.is_prepared("0.2.0"));
+    assert!(matches!(
+        app.check().unwrap(),
+        UpdateCheck::Unreachable { .. }
+    ));
+    assert!(app.state().updates.is_prepared("0.2.0"));
+    let (result, _, _) = app.install();
+    assert_eq!(result.unwrap().version, "0.2.0");
+    assert_eq!(downloads(&server, "/update.bin"), 1);
+
+    // A newer one, or nothing newer than this copy (0.2.0 was taken back): the download is dropped.
+    let published = |version: &str| {
+        let signature = key.sign(b"new version", version);
+        let manifest = manifest(version, &server.url("/update.bin"), &signature);
+        server.route("/latest.json", 200, manifest);
+        app.check().unwrap()
+    };
+    for (next, newer) in [("0.3.0", true), ("0.1.0", false)] {
+        published("0.2.0");
+        app.download().0.unwrap();
+        assert!(app.state().updates.is_prepared("0.2.0"));
+        assert_eq!(
+            matches!(published(next), UpdateCheck::Available(_)),
+            newer,
+            "{next}"
+        );
+        assert!(!app.state().updates.is_prepared("0.2.0"), "{next}");
+        assert_eq!(app.state().updates.pending().is_some(), newer, "{next}");
+    }
+}
+
+#[test]
+fn a_check_while_an_update_downloads_does_not_change_what_is_installed() {
+    // Online play's check, during the minutes of a download: it finds a newer version, or none.
+    for next in ["0.3.0", "0.1.0"] {
+        let key = Key::new();
+        let server = offering(b"new version", &key, "0.2.0");
+        let app = app_checking(&server.url("/latest.json"), &key);
+        app.check().unwrap();
+        app.download().0.unwrap();
+        app.state().updates.begin_install().unwrap();
+        let signature = key.sign(b"another version", next);
+        server.route(
+            "/latest.json",
+            200,
+            manifest(next, &server.url("/another.bin"), &signature),
+        );
+        server.route("/another.bin", 200, b"another version".to_vec());
+        app.check().unwrap();
+        app.state()
+            .updates
+            .installing
+            .store(false, Ordering::SeqCst);
+
+        // The window's second half: the version it showed, from the download it made.
+        let (result, installed, _) = app.install();
+        assert_eq!(result.unwrap().version, "0.2.0", "{next}");
+        assert_eq!(installed.as_deref(), Some(b"new version".as_slice()));
+        assert_eq!(downloads(&server, "/another.bin"), 0, "{next}");
+    }
 }
 
 #[test]

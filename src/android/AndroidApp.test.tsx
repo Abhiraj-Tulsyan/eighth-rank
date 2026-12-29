@@ -192,6 +192,7 @@ it.each(["Friend", "Computer"])(
       settingsGetAll: () => [],
       enginesList: () => [],
       gamesLatestUnfinished: latest,
+      gamesGet: () => record,
       gamesSave: save,
     });
     renderWithMantine(<AndroidApp />);
@@ -200,6 +201,7 @@ it.each(["Friend", "Computer"])(
     press(mode);
     fireEvent.click(await screen.findByRole("button", { name: "Continue" }));
     expect(latest).toHaveBeenCalledWith({ opponent: mode.toLowerCase() });
+    await waitFor(() => expect(useGameStore.getState().savedId).toBe("existing"));
     expect(useGameStore.getState()).toMatchObject({
       savedId: "existing",
       mode: mode === "Friend" ? "vs_friend" : "vs_engine",
@@ -558,6 +560,89 @@ it("keeps resignation and Take back unavailable during Computer history", async 
   expect(button("Take back")).toBeEnabled();
 });
 
+it("Continue takes the game as it is saved now, not as it was found", async () => {
+  const store = useGameStore.getState();
+  store.startFriendGame({ timeControl: null, turnBoard: false });
+  store.tryMove("e2", "e4");
+  const record = (input = toGameInput(useGameStore.getState(), "")) => ({
+    ...input,
+    id: "existing",
+    createdAt: 123,
+    updatedAt: 456,
+    engineSetupJson: input.engineSetupJson ?? null,
+    startFen: null,
+    termination: input.termination ?? null,
+  });
+  const found = record();
+  store.resign("black");
+  const now = record();
+  store.newBoard();
+  const get = vi
+    .fn(() => now)
+    .mockImplementationOnce(() => {
+      throw new Error("database is locked");
+    });
+  mockCommands({
+    settingsGetAll: () => [],
+    enginesList: () => [],
+    gamesLatestUnfinished: () => found,
+    gamesGet: get,
+    gamesSave: () => "existing",
+  });
+  renderWithMantine(<AndroidApp />);
+  await screen.findByText("White to move");
+  const press = async (name: string) => fireEvent.click(await screen.findByRole("button", { name }));
+  // It cannot be read: said, and the board stays as it was.
+  await press("Friend");
+  await press("Continue");
+  await waitFor(() => expect(get).toHaveBeenCalledTimes(1));
+  await waitFor(() => expect(screen.queryByRole("button", { name: "Continue" })).toBeNull());
+  expect(useGameStore.getState().savedId).toBeNull();
+  await press("Cancel");
+  await press("Friend");
+  await press("Continue");
+  await waitFor(() => expect(useGameStore.getState().savedId).toBe("existing"));
+  expect(useGameStore.getState().game.resigned).toBe("black");
+});
+
+it("Cancel while Continue reads the saved game keeps the board as it is", async () => {
+  const store = useGameStore.getState();
+  store.startFriendGame({ timeControl: { minutes: 5, increment: 0 }, turnBoard: false });
+  store.tryMove("e2", "e4");
+  const input = toGameInput(useGameStore.getState(), "");
+  const record = {
+    ...input,
+    id: "existing",
+    createdAt: 123,
+    updatedAt: 456,
+    engineSetupJson: input.engineSetupJson ?? null,
+    startFen: null,
+    termination: null,
+  };
+  store.newBoard();
+  let answer = () => {};
+  mockCommands({
+    settingsGetAll: () => [],
+    enginesList: () => [],
+    gamesLatestUnfinished: () => record,
+    gamesGet: () =>
+      new Promise((done) => {
+        answer = () => done(record);
+      }),
+    gamesSave: () => "existing",
+  });
+  renderWithMantine(<AndroidApp />);
+  await screen.findByText("White to move");
+  const press = async (name: string) => fireEvent.click(await screen.findByRole("button", { name }));
+  await press("Friend");
+  await press("Continue");
+  await press("Cancel");
+  act(() => void useGameStore.getState().tryMove("d2", "d4"));
+  await act(async () => answer());
+  expect(useGameStore.getState()).toMatchObject({ savedId: null, mode: "two_player", clock: null });
+  expect(useGameStore.getState().game.moves.map(({ san }) => san)).toEqual(["d4"]);
+});
+
 it("offers a retry if local storage is unavailable and never overwrites the previous game", async () => {
   const save = vi.fn(() => "id");
   mockCommands({
@@ -800,6 +885,15 @@ it("a saved game against Maia: Continue asks Maia, and Stockfish gives the score
   store.startGame({ color: "white", level: 3, maia: 1200 });
   store.tryMove("e2", "e4");
   const input = toGameInput(useGameStore.getState(), "Stockfish");
+  const record = {
+    ...input,
+    id: "existing",
+    createdAt: 123,
+    updatedAt: 456,
+    engineSetupJson: input.engineSetupJson ?? null,
+    startFen: null,
+    termination: null,
+  };
   store.newBoard();
   const started: FakeEngineTransport[] = [];
   setTransportFactory(() => {
@@ -814,15 +908,8 @@ it("a saved game against Maia: Continue asks Maia, and Stockfish gives the score
     ],
     gamesList: () => [],
     gamesSave: () => "existing",
-    gamesLatestUnfinished: () => ({
-      ...input,
-      id: "existing",
-      createdAt: 123,
-      updatedAt: 456,
-      engineSetupJson: input.engineSetupJson ?? null,
-      startFen: null,
-      termination: null,
-    }),
+    gamesLatestUnfinished: () => record,
+    gamesGet: () => record,
     maiaAnswer: ({ moves }) => ({
       moves: moves.map((m) => (m === "c7c5" ? 1 : 0)),
       win: 0,

@@ -255,13 +255,22 @@ const SAMPLE_FROM: u64 = 50_000;
 /// final too early (#69). Rooms with `late` stay in the Rust simulation
 /// (`impolite_rooms_*`, `simulated_rooms_*`), which checks that both apps
 /// still end every game with the same game.
+///
+/// The relay's clock also comes back less far behind after a restart than an app needs to come back
+/// (after its resume reaches the relay, a round trip more): further behind, a result final before
+/// the restart can change (#146), which is accepted.
 fn sample_faults_for(seed: u64) -> Faults {
+    let faults = faults_for(seed);
     Faults {
         late: 0,
-        ..faults_for(seed)
+        skew_max: 2 * faults.latency.0,
+        ..faults
     }
 }
 const SAMPLE_COUNT: u64 = 60;
+/// Rooms with chat where a win on time was final before the friend's move, made in time, was here:
+/// a chat line sent twice had put the horizon too late (`GameLog::peer_horizon`).
+const SAMPLE_ALSO: [u64; 3] = [100_505, 103_963, 104_017];
 
 fn sample_path() -> std::path::PathBuf {
     std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -279,8 +288,8 @@ fn sample_path() -> std::path::PathBuf {
 #[test]
 fn the_impolite_sample_is_current() {
     use std::io::{Read, Write};
-    let traces =
-        sim::impolite::impolite_traces(SAMPLE_FROM..SAMPLE_FROM + SAMPLE_COUNT, sample_faults_for);
+    let seeds = (SAMPLE_FROM..SAMPLE_FROM + SAMPLE_COUNT).chain(SAMPLE_ALSO);
+    let traces = sim::impolite::impolite_traces(seeds, sample_faults_for);
     let path = sample_path();
     if std::env::var("UPDATE_SIM_TRACES").is_ok_and(|v| v == "1") {
         let file = std::fs::File::create(&path).unwrap();
@@ -716,6 +725,68 @@ fn a_result_on_time_stays_after_a_restart_while_the_friend_is_away() {
         net.run_for(30_000); // It comes back within 20 s.
         assert_eq!(shown(&net), flag, "app {who} still shows it, opened again");
     }
+}
+
+/// The same with no claim: an ordinary sync of the friend's moved the horizon past its deadline
+/// before White's app claimed anything (#143).
+#[test]
+fn a_result_on_time_without_a_claim_stays_after_a_restart() {
+    let won = (Some(Ending::Flag(Color::Black)), true);
+    let mut net = Net::started(195, (40, 40));
+    for ply in 0..3 {
+        net.send_now(ply as usize % 2, mv(ply)).unwrap();
+        net.run_for(2_000);
+    }
+    let due = net.judged(0, 1).unwrap().deadline().unwrap();
+    run_to(&mut net, due + 200);
+    let shown = |net: &Net| net.judged(0, 1).map(|j| (j.end, j.final_)).unwrap();
+    assert_eq!(shown(&net), won, "shown with no claim sent");
+    net.cut_now(1, 10, 100);
+    net.sleep_now(1, 1_000_000_000);
+    net.crash_now(0);
+    net.run_for(30_000);
+    assert_eq!(shown(&net), won, "still shown, opened again");
+}
+
+/// Your own time ran out while the friend is away: nobody claims it, and the loss stays shown
+/// after the app is opened again (#143).
+#[test]
+fn a_loss_on_time_with_the_friend_away_stays_after_a_restart() {
+    let lost = (Some(Ending::Flag(Color::Black)), true);
+    let mut net = Net::started(12, (40, 40));
+    for ply in 0..3 {
+        net.send_now(ply as usize % 2, mv(ply)).unwrap();
+        net.run_for(2_000);
+    }
+    net.run_for(10_000);
+    let due = net.judged(1, 1).unwrap().deadline().unwrap();
+    net.cut_now(0, 10, 100);
+    net.sleep_now(0, 1_000_000_000);
+    run_to(&mut net, due + 35_000);
+    let shown = |net: &Net| net.judged(1, 1).map(|j| (j.end, j.final_)).unwrap();
+    assert_eq!(shown(&net), lost);
+    net.crash_now(1);
+    net.run_for(30_000);
+    assert_eq!(shown(&net), lost, "still shown, opened again");
+}
+
+/// A rematch offered after a win on time, and the app closed before the relay's receipt: the offer
+/// goes out again and its time is open until the friend is back, but the win stays final (#147).
+#[test]
+fn a_rematch_offer_sent_twice_leaves_the_result_final() {
+    let (mut net, due) = black_goes_away_on_its_turn(10, None);
+    run_to(&mut net, due + 20);
+    net.send_now(0, OnlineMessage::FlagClaim).unwrap();
+    net.run_for(1000);
+    let shown = |net: &Net| net.judged(0, 1).map(|j| (j.end, j.final_)).unwrap();
+    let won = (Some(Ending::Flag(Color::Black)), true);
+    assert_eq!(shown(&net), won);
+    let sent = net.send_now(0, OnlineMessage::RematchOffer).unwrap();
+    net.crash_now(0);
+    net.run_for(90_000);
+    let log = net.apps[0].session.as_ref().unwrap().log(1).unwrap();
+    assert!(!log.own(sent.seq).unwrap().certain(), "its time is open");
+    assert_eq!(shown(&net), won);
 }
 
 /// The friend comes back around its deadline with a move it made on the dead line. The relay's
@@ -2651,6 +2722,7 @@ fn random_chat_on_a_rough_network_never_leaves_the_two_sides_in_different_chats(
             notice_max: 20_000,
             restart: 1,
             skew_back: 0,
+            skew_max: 2_000,
             crash: 2,
             sleep: 0,
             duplicate: 10,
@@ -3278,4 +3350,237 @@ fn a_restored_game_names_the_friend_before_its_log() {
         })
         .collect();
     assert_eq!(order, [Some("Asha".to_owned()), None], "the name, the log");
+}
+
+/// Black, away, is out of time, and White's win on time is final. The relay restarts on a machine
+/// whose clock is `behind`, and Black is there first with a move it made too late, `back` after its
+/// line broke. Answers how long after the restart that move reached the relay.
+///
+/// The move stays too late in both apps while the clock is behind by less than that (#146). A clock
+/// further behind is not covered: the move then gets a stamp below the deadline, and the win is
+/// taken back in both apps. Cloudflare's machines differ by milliseconds, and coming back takes
+/// several round trips. Stamps that begin ahead of the clock after a restart would cover more, but
+/// they made moves that came in time too late
+/// (`a_move_made_in_time_counts_when_the_relay_has_just_restarted`).
+fn a_win_on_time_stays_when_the_relays_clock_goes_back(
+    behind: u64,
+    back: u64,
+    white_reopened: bool,
+) -> u64 {
+    let mut net = Net::started(1, (2, 2));
+    for ply in 0..3 {
+        net.send_now(ply as usize % 2, mv(ply)).unwrap();
+        net.run_for(2_000);
+    }
+    let due = net.judged(0, 1).unwrap().deadline().unwrap();
+    run_to(&mut net, due - 2_000);
+    net.cut_now(1, 10, back);
+    run_to(&mut net, due - 500);
+    let late = net.send_now(1, mv(3)).unwrap().seq;
+    run_to(&mut net, due + 5);
+    net.send_now(0, OnlineMessage::FlagClaim).unwrap();
+    net.run_for(5);
+    let won = (3, Some(Ending::Flag(Color::Black)), true);
+    let shown = |net: &Net, i: usize| {
+        net.judged(i, 1)
+            .map(|j| (j.plies, j.end, j.final_))
+            .unwrap()
+    };
+    assert_eq!(shown(&net, 0), won);
+
+    if white_reopened {
+        net.crash_now(0);
+    } else {
+        net.sleep_now(0, 8_000);
+    }
+    let restarted = sim::EPOCH + net.now;
+    net.restart_relay_now();
+    net.relay.skew -= behind as i64;
+    net.run_for(4_000);
+    let black = net.apps[1].session.as_ref().unwrap();
+    let stamp = black.log(1).unwrap().own(late).unwrap().receipt_stamp;
+    assert!(
+        stamp.is_some_and(|t| t > due),
+        "{stamp:?} after {due} ({behind} behind, back after {back})"
+    );
+    for _ in 0..600 {
+        net.run_for(100);
+        // Nothing is shown while the app is closed.
+        if net.judged(0, 1).is_some() {
+            assert_eq!(shown(&net, 0), won, "White's result at {}", net.now);
+        }
+    }
+    assert_eq!(shown(&net, 0), won, "White's app is back");
+    assert_eq!(shown(&net, 1), won, "Black's app agrees");
+    stamp.unwrap() + behind - restarted
+}
+
+#[test]
+fn a_win_on_time_stays_when_the_relays_clock_goes_back_and_the_friend_is_there_first() {
+    let mut soonest = u64::MAX;
+    // From the first moment after the restart on.
+    for back in (1_502..1_630).step_by(8) {
+        for reopened in [false, true] {
+            let took = a_win_on_time_stays_when_the_relays_clock_goes_back(0, back, reopened);
+            a_win_on_time_stays_when_the_relays_clock_goes_back(took - 1, back, reopened);
+            soonest = soonest.min(took);
+        }
+    }
+    assert!(
+        soonest < 20,
+        "Black is there {soonest} ms after the restart"
+    );
+}
+
+/// White resigns while Black is away, and that is final. Black, away, had resigned too, a little
+/// before White did, and gets to the relay first after it restarted with its clock `behind`: White
+/// is still the one whose resignation came first, in both apps, while the clock is behind by less
+/// than Black needed to come back (#146; further behind is not covered, as above). `back` after its
+/// line broke Black notices. Answers how long after the restart its resignation reached the relay.
+fn a_resignation_stays_when_the_relays_clock_goes_back(behind: u64, back: u64) -> u64 {
+    let mut net = Net::started(1, (2, 2));
+    for ply in 0..3 {
+        net.send_now(ply as usize % 2, mv(ply)).unwrap();
+        net.run_for(2_000);
+    }
+    net.cut_now(1, 10, back);
+    net.run_for(900);
+    let second = net.send_now(1, OnlineMessage::Resign).unwrap().seq;
+    net.run_for(600);
+    let first = net.send_now(0, OnlineMessage::Resign).unwrap().seq;
+    net.run_for(5);
+    let shown = |net: &Net, i: usize| net.judged(i, 1).map(|j| (j.end, j.final_)).unwrap();
+    let lost = (Some(Ending::Resigned(Role::Creator)), true);
+    assert_eq!(shown(&net, 0), lost, "final while Black is away");
+
+    net.sleep_now(0, 8_000);
+    let restarted = sim::EPOCH + net.now;
+    net.restart_relay_now();
+    net.relay.skew -= behind as i64;
+    for _ in 0..600 {
+        net.run_for(100);
+        // The window remembers this end as final for as long as it is the same one.
+        let end = shown(&net, 0).0;
+        assert_eq!(end, lost.0, "White's result at {} ({back})", net.now);
+    }
+    let stamp = |app: usize, seq| {
+        let log = net.apps[app].session.as_ref().unwrap().log(1).unwrap();
+        log.own(seq).unwrap().receipt_stamp.unwrap()
+    };
+    assert!(stamp(1, second) > stamp(0, first), "back after {back}");
+    assert_eq!(shown(&net, 0), lost);
+    assert_eq!(shown(&net, 1), lost, "Black's app agrees");
+    stamp(1, second) + behind - restarted
+}
+
+#[test]
+fn a_resignation_stays_when_the_relays_clock_goes_back_and_the_friend_is_there_first() {
+    let mut soonest = u64::MAX;
+    // From the first moment after the restart on.
+    for back in (1_044..1_170).step_by(8) {
+        let took = a_resignation_stays_when_the_relays_clock_goes_back(0, back);
+        a_resignation_stays_when_the_relays_clock_goes_back(took - 1, back);
+        soonest = soonest.min(took);
+    }
+    assert!(
+        soonest < 20,
+        "Black is there {soonest} ms after the restart"
+    );
+}
+
+/// Black's line breaks, and Black moves with 27 ms left on its clock. The relay restarts, and the
+/// move reaches it 438 ms later than it was made, less than the network's allowance: it counts, in
+/// both apps. The stamps of a restarted relay once began 100 ms ahead of its clock, and Black lost
+/// this game on time.
+#[test]
+fn a_move_made_in_time_counts_when_the_relay_has_just_restarted() {
+    let mut net = Net::started(1, (2, 2));
+    // Each move with the time its player really took.
+    let play = |net: &mut Net, ply: u32| {
+        let app = ply as usize % 2;
+        let mut message = mv(ply);
+        if ply > 0
+            && let OnlineMessage::Move { think_ms, .. } = &mut message
+        {
+            *think_ms = (net.now - net.turn_since(app, 1).unwrap()) as _;
+        }
+        net.send_now(app, message).unwrap().seq
+    };
+    for ply in 0..3 {
+        play(&mut net, ply);
+        net.run_for(2_000);
+    }
+    let due = net.judged(0, 1).unwrap().deadline().unwrap();
+    run_to(&mut net, due - 2_000);
+    net.cut_now(1, 10, 1_430);
+    run_to(&mut net, due - 525);
+    let seq = play(&mut net, 3);
+    run_to(&mut net, due - 120);
+    net.sleep_now(0, 8_000);
+    net.restart_relay_now();
+    net.run_for(4_000);
+    let black = net.apps[1].session.as_ref().unwrap();
+    let stamp = black.log(1).unwrap().own(seq).unwrap().receipt_stamp;
+    assert_eq!(stamp, Some(due - 89), "the time it reached the relay");
+    net.run_for(45_000);
+    for app in 0..2 {
+        let j = net.judged(app, 1).unwrap();
+        assert_eq!((j.plies, j.end), (4, None), "app {app}");
+    }
+}
+
+/// White's chat line reached Black but its receipt did not reach White, so White sends it again,
+/// stamped after Black's deadline. Black's answer in chat follows the first copy, and Black's move,
+/// made in time, comes behind it (it goes again at RESEND_RATE). White's window must not call the
+/// flag final on the word of the chat line sent twice.
+#[test]
+fn a_chat_line_sent_twice_never_makes_a_flag_final_before_the_friends_move() {
+    let mut net = Net::started(12, (40, 40));
+    net.open_chat_now();
+    for ply in 0..3 {
+        net.send_now(ply as usize % 2, mv(ply)).unwrap();
+        net.run_for(2_000);
+    }
+    net.run_for(10_000);
+    let due = net.judged(0, 1).unwrap().deadline().unwrap();
+    let chat = |text: &str| OnlineMessage::Chat { text: text.into() };
+    run_to(&mut net, due - 20_000);
+    net.send_now(0, chat("good luck")).unwrap();
+    net.cut_now(0, 60, 500);
+    net.sleep_now(0, 23_000);
+    net.run_for(5_000);
+    net.send_now(1, chat("thanks")).unwrap();
+    net.run_for(5_000);
+    net.send_now(1, mv(3)).unwrap();
+    net.run_for(1_000);
+    let black = net.apps[1].session.as_ref().unwrap().log(1).unwrap();
+    let moved = black.last_own_move().unwrap().receipt_stamp.unwrap();
+    assert!(moved < due, "Black moved in time");
+    for _ in 0..4_000 {
+        net.run_for(5);
+        let j = net.judged(0, 1).unwrap();
+        assert!(
+            !(j.final_ && j.plies == 3),
+            "final without Black's move: {:?} at {}",
+            j.end,
+            net.now
+        );
+    }
+    assert_eq!(net.judged(0, 1).unwrap().plies, 4, "Black's move counts");
+    agree(&net, 1);
+}
+
+/// A damaged file: the friend's last entry acknowledges more than we ever sent.
+#[test]
+fn a_saved_acknowledgement_past_our_own_entries_does_not_crash_the_app() {
+    let mut net = Net::started(12, (40, 40));
+    for ply in 0..4 {
+        net.send_now(ply as usize % 2, mv(ply)).unwrap();
+        net.run_for(2_000);
+    }
+    let mut saved = net.apps[0].saved.clone().unwrap();
+    let log = saved.logs.last_mut().unwrap();
+    log.peer.last_mut().unwrap().ack = 99;
+    // Refused as damaged, or read: both are fine.
+    let _ = Session::restore(net.now, &saved, sim::APP_VERSION, 7);
 }

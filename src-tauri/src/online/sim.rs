@@ -908,6 +908,8 @@ impl RelayModel {
         };
         let stage = r.stage;
         let session = r.session;
+        // Never a time below a stamp given (#77).
+        let t = t.max(r.last_stamp);
         self.rooms.insert(room.clone(), r);
         let c = self.conns.get_mut(&conn).unwrap();
         c.role = Some(role);
@@ -1217,6 +1219,9 @@ pub struct Faults {
     pub restart: u64,
     /// Chance per relay restart that its clock comes back behind.
     pub skew_back: u64,
+    /// By less than this. (Both apps end every game the same however far it is; for what else
+    /// holds, see `sample_faults_for`.)
+    pub skew_max: u64,
     /// Chance per app step that it crashes (and comes back from its file).
     pub crash: u64,
     /// Chance per player step that the app sleeps or goes away for long.
@@ -1234,6 +1239,7 @@ impl Faults {
         notice_max: 0,
         restart: 0,
         skew_back: 0,
+        skew_max: 2_000,
         crash: 0,
         sleep: 0,
         duplicate: 0,
@@ -1246,6 +1252,7 @@ impl Faults {
         notice_max: 35_000,
         restart: 2,
         skew_back: 500,
+        skew_max: 2_000,
         crash: 3,
         sleep: 4,
         duplicate: 10,
@@ -1353,6 +1360,8 @@ pub struct App {
     /// entries of each game's last Log event in that life.
     pub trace: Vec<serde_json::Value>,
     trace_generation: u64,
+    /// The app was killed with a save still to do: its file lacks what was just shown.
+    killed_unsaved: bool,
     trace_prev: BTreeMap<u32, TracedEntries>,
 }
 
@@ -1551,6 +1560,7 @@ impl Net {
                 mismatches: BTreeMap::new(),
                 trace: Vec::new(),
                 trace_generation: 0,
+                killed_unsaved: false,
                 trace_prev: BTreeMap::new(),
             })
             .collect();
@@ -1677,8 +1687,10 @@ impl Net {
         self.apps[app].chat_told_open = self.apps[app]
             .chat_view
             .is_some_and(|v| v.phase == super::chat::ChatPhase::Open);
+        let last_save = actions.iter().rposition(|a| matches!(a, Action::Save(_)));
         for (i, action) in actions.into_iter().enumerate() {
             if Some(i) == crash_at {
+                self.apps[app].killed_unsaved |= last_save.is_some_and(|s| i <= s);
                 self.crash(app);
                 return;
             }
@@ -3098,7 +3110,7 @@ impl Net {
         self.trace("relay restarts".into());
         let conns = self.relay.restart();
         if self.dice.chance(self.faults.skew_back) {
-            self.relay.skew -= self.dice.between(1, 2_000) as i64;
+            self.relay.skew -= self.dice.between(1, self.faults.skew_max) as i64;
         }
         for conn in conns {
             for app in 0..self.apps.len() {
@@ -3559,7 +3571,7 @@ fn agreed(net: &Net) -> Result<(), String> {
                 .as_ref()
                 .ok_or("an app has no session")?;
             let log = s.log(g).ok_or("no log")?;
-            if !log.settled() {
+            if !log.settled() || !log.own.iter().all(|e| e.certain()) {
                 return Err(format!("game {g} not settled on app {app}"));
             }
             if log.unacked_count() > 0 {

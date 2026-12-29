@@ -1689,6 +1689,11 @@ await exercise("Friend clocks and draw, game search, PGN and deletion", async ({
   await shot(p, "81-game-actions");
   await click("Copy PGN");
   await expect(p.getByText("PGN copied.")).toBeVisible();
+  // Android's clipboard has it: pasted into the search, as the keyboard's Paste does.
+  await search.focus();
+  adb("shell", "input", "keyevent", "KEYCODE_PASTE");
+  await expect(search).toHaveValue(/1\. e4.*1\/2-1\/2/);
+  await search.fill("");
   await click("Saved game actions");
   await click("Delete game");
   await click("Cancel");
@@ -1873,10 +1878,11 @@ await exercise("Update from inside the app keeps the games", async ({ p, click, 
     response.writeHead(200, { "Content-Length": size });
     if (answer === "whole") return createReadStream(apk).pipe(response);
     // Half of it, then the line is cut, or stays silent until the test sends the rest.
-    rest = () => createReadStream(apk, { start: (size >> 1) + 1 }).pipe(response);
-    createReadStream(apk, { end: size >> 1 })
-      .on("end", () => answer === "cut" && response.destroy())
-      .pipe(response, { end: false });
+    const half = createReadStream(apk, { end: size >> 1 });
+    const send = () => createReadStream(apk, { start: (size >> 1) + 1 }).pipe(response);
+    // Never before the first half is through: the two would mix.
+    rest = () => (half.readableEnded ? send() : half.once("end", send));
+    half.on("end", () => answer === "cut" && response.destroy()).pipe(response, { end: false });
   });
   await new Promise((ready) => server.listen(18428, "127.0.0.1", ready));
   adb("reverse", "tcp:18428", "tcp:18428");
@@ -1922,7 +1928,9 @@ await exercise("Update from inside the app keeps the games", async ({ p, click, 
     await shot(p, "95-update-failed");
     answer = "silent";
     await dialog.getByRole("button", { name: "Try again" }).click();
-    await expect(dialog.getByRole("status")).toContainText(/^Downloading, [45]\d%/, { timeout: 60000 });
+    const halfway = () =>
+      expect(dialog.getByRole("status")).toContainText(/^Downloading, 50%/, { timeout: 60000 });
+    await halfway();
     await shot(p, "95-update-downloading");
     await dialog.getByRole("button", { name: "Cancel" }).click();
     await expect(p.getByRole("dialog")).toHaveCount(0);
@@ -1944,14 +1952,30 @@ await exercise("Update from inside the app keeps the games", async ({ p, click, 
     await p.waitForTimeout(3000);
     assert.equal(downloads, before, "a cancelled update downloads nothing");
 
+    // A Cancel names its update. One that comes to the app before its update is still the last word…
+    const cancel = (id) =>
+      p.evaluate((id) => window.__TAURI_INTERNALS__.invoke("android_update_cancel", { id }), id);
+    await cancel(5);
+    const refused = await p.evaluate(() => {
+      const { invoke, transformCallback } = window.__TAURI_INTERNALS__;
+      const onProgress = `__CHANNEL__:${transformCallback(() => {})}`;
+      return invoke("android_update", { install: true, id: 5, onProgress }).catch(String);
+    });
+    assert.equal(refused, "cancelled");
+    assert.equal(downloads, before, "an update cancelled before it began downloads nothing");
+
     // Android's question is left for the home screen and the app opened by its icon: Android closes
     // the question without an answer. It can be shown again, and a No to it closes the window.
     // Android 11 closes the app with its first question. Android 10 keeps a No to its first warning
     // to itself: the window stays, with the question to show again.
     const sdk = Number(shell("getprop", "ro.build.version.sdk"));
-    answer = "whole";
     await click("Update");
+    // …and one for another update leaves this one alone: it goes on to Android's question.
+    await halfway();
+    await cancel(5);
+    rest();
     await installerOnTop();
+    answer = "whole";
     if (sdk !== 30) {
       shell("input", "keyevent", "KEYCODE_HOME");
       launch();

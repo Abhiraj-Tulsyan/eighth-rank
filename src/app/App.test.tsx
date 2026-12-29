@@ -22,6 +22,7 @@ import { setSpeechBackend } from "@/features/blindfold/speech";
 import { useVoiceOfferStore } from "@/features/blindfold/VoiceOffer";
 import { INITIAL_FEN, newGame, positionFromFen } from "@/features/game/game";
 import { useGameStore } from "@/features/game/gameStore";
+import { useAutosaveStore } from "@/features/games/savedGames";
 import { useBasicsStore } from "@/features/learn/basics/basicsStore";
 import { lessonById } from "@/features/learn/basics/lessons";
 import { startSession } from "@/features/learn/endgameSession";
@@ -31,6 +32,7 @@ import { Rng } from "@/features/learn/vision/random";
 import { rotate180 } from "@/features/learn/vision/squares";
 import { useVisionStore } from "@/features/learn/vision/visionStore";
 import { useReviewStore } from "@/features/myPuzzles/reviewStore";
+import { useClassroom } from "@/features/sessions/classroom";
 import { DEFAULT_SETTINGS, useSettingsStore } from "@/features/settings/settingsStore";
 import { setAudioBackend } from "@/features/sound/player";
 import { SOUND_GAIN } from "@/features/sound/sounds";
@@ -105,6 +107,7 @@ beforeEach(async () => {
 function updates(
   parts: {
     check?: () => Promise<UpdateCheck>;
+    download?: () => Promise<void>;
     install?: (
       onProgress: (step: InstallProgress) => void,
       installIfBackupFails: boolean,
@@ -114,12 +117,16 @@ function updates(
     quit?: () => Promise<void>;
   } = {},
 ) {
-  const counts = { checks: 0, installs: 0, restarts: 0, prepares: 0, quits: 0 };
+  const counts = { checks: 0, downloads: 0, installs: 0, restarts: 0, prepares: 0, quits: 0 };
   setUpdaterBackend({
     async check() {
       counts.checks += 1;
       if (!parts.check) throw new Error("no update check expected");
       return parts.check();
+    },
+    async download() {
+      counts.downloads += 1;
+      await parts.download?.();
     },
     async install(onProgress, installIfBackupFails) {
       counts.installs += 1;
@@ -635,7 +642,7 @@ describe("updates (Settings → Updates)", () => {
     expect(opened).toEqual(["https://github.com/Abhiraj-Tulsyan/eighth-rank/releases/tag/v0.1.0"]);
 
     await userEvent.click(screen.getByRole("button", { name: "Restart now" }));
-    expect(counts).toEqual({ checks: 1, installs: 1, restarts: 1, prepares: 0, quits: 0 });
+    expect(counts).toEqual({ checks: 1, downloads: 1, installs: 1, restarts: 1, prepares: 0, quits: 0 });
   });
 
   it.each([
@@ -976,6 +983,21 @@ describe("the start-up update dialog", () => {
     download.open();
     expect(await screen.findByText("Version 0.3.1 is installed")).toBeInTheDocument();
     expect(screen.getByTestId("update-backup")).toHaveTextContent("pre-update-0.1.0-to-0.3.1");
+    // A game that ended meanwhile and could not be saved comes first.
+    act(() => useAutosaveStore.setState({ unsavedPrevious: 1 }));
+    expect(screen.getByRole("button", { name: "Restart now" })).toBeDisabled();
+    expect(
+      within(screen.getByTestId("update-waits-for-save")).getByRole("button", { name: "Retry save" }),
+    ).toBeEnabled();
+    act(() => useAutosaveStore.setState({ unsavedPrevious: 0 }));
+    expect(screen.queryByTestId("update-waits-for-save")).toBeNull();
+    // So does a session that began meanwhile.
+    act(() => useClassroom.setState({ phase: "live" }));
+    expect(screen.getByRole("button", { name: "Restart now" })).toBeDisabled();
+    expect(screen.getByTestId("update-waits")).toHaveTextContent(
+      "Restarting waits until you leave the session.",
+    );
+    act(() => useClassroom.setState({ phase: "idle" }));
     await userEvent.click(screen.getByRole("button", { name: "Restart now" }));
     expect(counts.installs).toBe(1);
     expect(counts.restarts).toBe(1);
@@ -1196,6 +1218,9 @@ describe("a required update (the whole window is blocked)", () => {
     const shown = await blocking();
     expect(await within(shown).findByText("Version 0.7.1 is installed")).toBeInTheDocument();
     expect(within(shown).getByTestId("update-backup")).toHaveTextContent("pre-update-0.1.0-to-0.3.1");
+    // It hides a session that goes on: that cannot hold the restart, which is the only way out.
+    act(() => useClassroom.setState({ phase: "live" }));
+    expect(within(shown).queryByTestId("update-waits")).toBeNull();
     await userEvent.click(within(shown).getByRole("button", { name: "Restart now" }));
     expect(counts.installs).toBe(1);
     expect(counts.restarts).toBe(1);
@@ -1255,9 +1280,11 @@ describe("a required update (the whole window is blocked)", () => {
     });
     renderApp("/");
     await userEvent.click(within(await blocking()).getByRole("button", { name: "Update now" }));
-    await userEvent.click(
-      await within(await blocking()).findByRole("button", { name: "Install without a backup" }),
-    );
+    const without = await within(await blocking()).findByRole("button", { name: "Install without a backup" });
+    act(() => useAutosaveStore.setState({ unsavedPrevious: 1 }));
+    expect(without).toBeDisabled();
+    act(() => useAutosaveStore.setState({ unsavedPrevious: 0 }));
+    await userEvent.click(without);
     expect(await screen.findByTestId("update-backup")).toHaveTextContent(
       "No backup was made before this update (you chose to install without one).",
     );
@@ -1373,6 +1400,30 @@ describe("a required update (the whole window is blocked)", () => {
     );
     answer.open({ version: "0.7.1", confirmed: "downloaded" });
     expect(await blocking()).toBeInTheDocument();
+  });
+
+  it("confirmed after a check by hand that could not reach GitHub, it can still be installed, once", async () => {
+    backend();
+    const download = gate();
+    let checks = 0;
+    const counts = updates({
+      check: async () => (++checks === 1 ? found() : { kind: "unreachable", reason: "offline" }),
+      prepare: async () => {
+        await download.promise;
+        return confirmed();
+      },
+      install: installed,
+    });
+    renderApp("/settings#updates");
+    await screen.findByTestId("update-available");
+    await userEvent.click(screen.getByRole("button", { name: "Check for updates" }));
+    await waitFor(() => expect(useUpdateStore.getState().status.kind).toBe("unreachable"));
+    download.open();
+    const now = within(await blocking()).getByRole("button", { name: "Update now" });
+    await userEvent.click(now);
+    await userEvent.click(now);
+    expect(await within(await blocking()).findByText("Version 0.3.1 is installed")).toBeInTheDocument();
+    expect(counts.installs).toBe(1);
   });
 });
 
@@ -1776,6 +1827,21 @@ describe("voice setup (Settings → Voice)", () => {
       args: { key: "blindfold.voiceOffered", valueJson: "true" },
     });
     expect(mic.state.downloads).toBe(0);
+  });
+
+  it("the offer closes also when the answer cannot be saved (a full disk)", async () => {
+    fakeMicrophone([], false);
+    backend({
+      settingsSet: () => {
+        throw { kind: "database", message: "disk full" };
+      },
+    });
+    renderApp("/");
+    const offer = within(await screen.findByTestId("voice-offer"));
+    await userEvent.click(offer.getByRole("button", { name: "Not now" }));
+    await waitFor(() => expect(screen.queryByTestId("voice-offer")).toBeNull());
+    await new Promise((later) => setTimeout(later, 50)); // It would be back by now.
+    expect(screen.queryByTestId("voice-offer")).toBeNull();
   });
 
   it("at first start your name is asked first, then the voice download; Save keeps it, cleaned, and tells Rust", async () => {

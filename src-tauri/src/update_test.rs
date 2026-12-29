@@ -240,12 +240,17 @@ async fn finish_install<R: Runtime>(app: &AppHandle<R>, state: &AppState) -> i32
             event(json!({ "event": "progress", "step": step }));
         }
     };
-    let result = updates::install(app, state, false, progress, || {
-        // On Windows the installer closes this process: the next start (the
-        // new version, opened by the installer) reports.
-        set_command("report");
-        event(json!({ "event": "installing", "enginesRunning": state.sessions.running() }));
-    })
+    let result = async {
+        // The install reports the download too, as one already made: said once.
+        updates::download(app, &state.updates, |_| {}).await?;
+        updates::install(app, state, false, progress, || {
+            // On Windows the installer closes this process: the next start (the
+            // new version, opened by the installer) reports.
+            set_command("report");
+            event(json!({ "event": "installing", "enginesRunning": state.sessions.running() }));
+        })
+        .await
+    }
     .await;
     match result {
         Ok(installed) => {

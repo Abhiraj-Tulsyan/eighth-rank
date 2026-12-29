@@ -1,5 +1,6 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { nativeOnline, type OnlineBackend } from "@/features/online/backend";
+import { savesDone } from "@/features/updates/unsaved";
 import { canCommunicate, lockedMessage } from "@/lib/family";
 
 export type UpdateStatus = "current" | "available" | "preview";
@@ -7,11 +8,16 @@ export type UpdateStatus = "current" | "available" | "preview";
 export const directReports =
   import.meta.env.VITE_ANDROID_RELEASE === "1" && import.meta.env.VITE_ANDROID_LOCAL !== "1";
 
-/** `progress`: the percentage downloaded, 100 once Android has the file, 101 once it has a question. */
+/**
+ * `progress`: the percentage downloaded, 100 once Android has the file, 101 once it has a question.
+ * `id`: this update's number, for `cancelUpdate`.
+ */
 export const androidUpdate =
-  (progress: (percent: number) => void = () => {}) =>
+  (progress: (percent: number) => void = () => {}, id = 0) =>
   (install: boolean) =>
-    invoke<UpdateStatus>("android_update", { install, onProgress: new Channel(progress) });
+    invoke<UpdateStatus>("android_update", { install, id, onProgress: new Channel(progress) });
+/** Stops this update and no other, also when its download has not begun yet. */
+export const cancelUpdate = (id: number) => void invoke("android_update_cancel", { id }).catch(() => {});
 
 export async function requestUpdate(
   install: boolean,
@@ -20,7 +26,8 @@ export async function requestUpdate(
 ): Promise<UpdateStatus> {
   if (install && blocked()) return "available";
   const status = await query(false);
-  // Recheck after the GitHub check. The user may have joined a game.
+  // Recheck after the GitHub check: a save may have begun, or the user may have joined a game.
+  if (install) await savesDone();
   if (!install || status !== "available" || blocked()) return status;
   return query(true);
 }

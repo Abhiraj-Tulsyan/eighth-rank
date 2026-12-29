@@ -1,19 +1,20 @@
 // What runs in the background (online-play.md §6, §12): the Games row of an online game, the
 // saving, and the flag claims. Rows are checked against §12; times against the §6 deadline.
+import { mockIPC } from "@tauri-apps/api/mocks";
+import { act, fireEvent, screen } from "@testing-library/react";
+import { createElement } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { PhoneUpdate, updatePhone } from "@/android/PhoneUpdate";
 import { gameFromPgn } from "@/features/game/pgn";
+import { deleteGame } from "@/features/games/deleteGame";
+import { UNSAVED } from "@/features/updates/unsaved";
 import { type GameInput, mockCommands } from "@/lib/bindings";
 import { installOnlineMock, type OnlineHooks } from "@/test/e2e/onlineMock";
 import { oneBoard } from "@/test/onlineOneBoard";
+import { renderWithMantine } from "@/test/render";
 import { setOnlineBackend } from "./backend";
 import { boardOfFen } from "./board";
-import {
-  ONLINE_PLAYERS,
-  onlineGameDeleted,
-  onlineGameInput,
-  startOnlineService,
-  useOnlineSaves,
-} from "./onlineService";
+import { ONLINE_PLAYERS, onlineGameInput, startOnlineService, useOnlineSaves } from "./onlineService";
 import { type Session, setMonotonicClock, stampedState, useOnlineStore } from "./onlineStore";
 
 /** The store as one game sees it (the main board): only the calls are mapped (src/test/onlineOneBoard.ts). */
@@ -508,7 +509,9 @@ describe("saving", () => {
   describe("a board left while its last save is on its way", () => {
     let rows: Map<string, GameInput>;
     let answers: { done: () => void; fail: () => void }[];
-    const remove = vi.fn(async (_row: string) => true);
+    /** Deletes a game as Games does. */
+    const remove = vi.fn(({ id }: { id: string }) => rows.delete(id));
+    const deleteIt = (onlineGameId: string) => deleteGame({ id: onlineGameId, onlineGameId });
     const answer = async (how: "done" | "fail") => {
       answers.shift()?.[how]();
       await settle();
@@ -518,6 +521,7 @@ describe("saving", () => {
     beforeEach(async () => {
       vi.spyOn(console, "warn").mockImplementation(() => undefined);
       remove.mockClear();
+      mockCommands({ settingsSet: () => null, gamesDelete: remove });
       rows = new Map();
       answers = [];
       stops.push(
@@ -527,12 +531,11 @@ describe("saving", () => {
               answers.push({
                 done: () => {
                   rows.set(onlineGameId, input);
-                  resolve(`row-${onlineGameId}`);
+                  resolve(onlineGameId);
                 },
                 fail: () => reject(new Error("disk full")),
               });
             }),
-          remove,
         }),
       );
       await createdGame();
@@ -570,6 +573,15 @@ describe("saving", () => {
       expect(answers).toEqual([]);
     });
 
+    it("is no longer counted as unsaved once it is deleted", async () => {
+      const id = session().onlineGameId;
+      await leave();
+      while (answers.length) await answer("fail");
+      expect(useOnlineSaves.getState().unsaved).toBe(1);
+      await deleteIt(id);
+      expect(useOnlineSaves.getState().unsaved).toBe(0);
+    });
+
     it("a rematch deleted in Games before its save began does not come back", async () => {
       hooks.friendOffersRematch();
       await settle();
@@ -580,28 +592,54 @@ describe("saving", () => {
       hooks.friendLeaves();
       await settle();
       await leave();
-      onlineGameDeleted(rematch);
+      await deleteIt(rematch);
       while (answers.length) await answer("done");
       expect([...rows.values()]).toMatchObject([end]);
-      expect(remove).not.toHaveBeenCalled();
     });
 
-    it("deleted while its own save runs, it is deleted again after it, or no longer tried", async () => {
-      const id = session().onlineGameId;
-      await leave();
-      onlineGameDeleted(id);
-      await answer("done");
-      expect(remove.mock.calls).toEqual([[`row-${id}`]]);
-      expect(answers).toEqual([]);
-    });
+    it.each(["done", "fail"] as const)(
+      "deleted while its own save runs: once that has ended (%s), and it stays deleted",
+      async (how) => {
+        const id = session().onlineGameId;
+        await leave();
+        const deleted = deleteIt(id);
+        await settle();
+        expect(remove).not.toHaveBeenCalled();
+        await answer(how);
+        await deleted;
+        expect(remove).toHaveBeenCalledOnce();
+        useOnlineSaves.getState().retry();
+        await settle();
+        expect(answers).toEqual([]);
+        expect(rows.size).toBe(0);
+        expect(useOnlineSaves.getState()).toMatchObject({ unsaved: 0, saving: false });
+      },
+    );
 
-    it("deleted while its own save runs, a failure of that save is no unsaved game", async () => {
+    it("a deletion that fails says so, and the result that waited is saved", async () => {
       const id = session().onlineGameId;
       await leave();
-      onlineGameDeleted(id);
+      remove.mockImplementationOnce(() => {
+        throw new Error("database is locked");
+      });
+      const deleted = expect(deleteIt(id)).rejects.toThrow("database is locked");
       await answer("fail");
-      expect(answers).toEqual([]);
+      await deleted;
+      await answer("done");
+      expect([...rows.values()]).toMatchObject([end]);
       expect(useOnlineSaves.getState().unsaved).toBe(0);
+      await deleteIt(id);
+      expect(rows.size).toBe(0);
+    });
+
+    it("says while a save runs, also after its board is left", async () => {
+      expect(useOnlineSaves.getState().saving).toBe(true);
+      await leave();
+      expect(useOnlineSaves.getState().saving).toBe(true);
+      await answer("fail");
+      expect(useOnlineSaves.getState().saving).toBe(true); // Tried once more.
+      await answer("done");
+      expect(useOnlineSaves.getState()).toMatchObject({ saving: false, unsaved: 0 });
     });
   });
 
@@ -891,5 +929,260 @@ describe("flag claims (§6)", () => {
     hooks.drop();
     await vi.advanceTimersByTimeAsync(400_000);
     expect(hooks.sent().filter((m) => m.type === "flagClaim")).toHaveLength(0);
+  });
+});
+
+// The update window of a phone with the real saving behind it, not a stand-in for its state (#144).
+describe("two online results that could not be saved, and an update of the app", () => {
+  const finished = () => useOnlineSaves.getState();
+  let rows: Map<string, GameInput>;
+  let full: boolean;
+  /** The save of this game waits for the test. */
+  let slow: { id: string; end: (error?: Error) => void } | null;
+  let installs: number;
+
+  async function twoLostResults(): Promise<string[]> {
+    vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    rows = new Map();
+    full = true;
+    slow = null;
+    installs = 0;
+    mockIPC((command, args) => {
+      if (command !== "android_update") return null;
+      if ((args as { install: boolean }).install) return new Promise(() => void installs++);
+      return "available";
+    });
+    stops.push(
+      startOnlineService({
+        save: async (input, id) => {
+          if (input.status === "finished") {
+            if (full) throw new Error("disk full");
+            const wait = slow;
+            if (id === wait?.id)
+              await new Promise<void>((resolve, reject) => {
+                wait.end = (error) => (error ? reject(error) : resolve());
+              });
+          }
+          rows.set(id, input);
+          return id;
+        },
+      }),
+    );
+    const ids: string[] = [];
+    for (let n = 0; n < 2; n++) {
+      useOnlineStore.getState().openDialog();
+      await settle(40);
+      await createdGame();
+      await play(["e2e4", "e7e5"]);
+      ids.push(session().onlineGameId);
+      hooks.friendResigns();
+      await settle();
+    }
+    expect(finished().unsaved).toBe(2);
+    return ids;
+  }
+  const acts = (what: () => unknown) =>
+    act(async () => {
+      await what();
+      await settle();
+    });
+
+  it("Retry save: Update is offered only once both are saved, also when the second fails again", async () => {
+    const [first, second] = await twoLostResults();
+    renderWithMantine(createElement(PhoneUpdate));
+    await acts(updatePhone);
+    const retry = await screen.findByRole("button", { name: "Retry save" });
+    full = false;
+    slow = { id: first ?? "", end: () => {} };
+    await acts(() => fireEvent.click(retry));
+    // The second is saved. The first is still being written, and its board changes: it is left.
+    expect(rows.get(second ?? "")?.status).toBe("finished");
+    const notYet = () => {
+      expect(finished().unsaved).toBe(1);
+      expect(screen.getByText(UNSAVED)).toBeVisible();
+      expect(screen.queryByRole("button", { name: "Update" })).toBeNull();
+    };
+    notYet();
+    await acts(() => {
+      hooks.select(1);
+      hooks.friendLeaves();
+    });
+    // The other board is left, which counts again.
+    hooks.select(2);
+    await acts(() => hooks.friendLeaves());
+    await acts(() => useOnlineStore.getState().leave(hooks.ids()[1] ?? ""));
+    notYet();
+    // It fails, and so does the try that follows by itself.
+    await acts(() => {
+      const { end } = slow ?? {};
+      slow = null;
+      full = true;
+      end?.(new Error("disk full"));
+    });
+    notYet();
+    expect(finished().saving).toBe(false);
+    full = false;
+    await acts(() => fireEvent.click(screen.getByRole("button", { name: "Retry save" })));
+    expect(finished()).toMatchObject({ unsaved: 0, saving: false });
+    expect(rows.get(first ?? "")?.status).toBe("finished");
+    expect(screen.getByText("Your game is saved.")).toBeVisible();
+    expect(installs).toBe(0);
+    await acts(() => fireEvent.click(screen.getByRole("button", { name: "Update" })));
+    expect(installs).toBe(1);
+  });
+});
+
+// An update must see every save that is still to come, not only the one being written.
+describe("an update while an online game is being saved", () => {
+  let rows: GameInput[];
+  /** The saves that wait for the test, in order: each call lets one of them end. */
+  let writing: (() => void)[];
+  const saving = () => useOnlineSaves.getState().saving;
+
+  /** The saving, where the saves that `waits` picks end only when the test says so. */
+  async function savedGame(waits: (input: GameInput) => boolean, moves: string[]): Promise<void> {
+    rows = [];
+    writing = [];
+    stops.push(
+      startOnlineService({
+        save: async (input) => {
+          if (waits(input)) await new Promise<void>((end) => writing.push(end));
+          rows.push(input);
+          return "row";
+        },
+      }),
+    );
+    await createdGame();
+    await play(moves);
+    await settle();
+  }
+  /** What Android is asked, in order; for an install, what the database held at that moment. */
+  function phone(check: () => Promise<unknown> = async () => {}) {
+    const asked: string[] = [];
+    mockIPC(async (command, args) => {
+      if (command !== "android_update") return;
+      if ((args as { install: boolean }).install) asked.push(`install after ${rows.at(-1)?.status}`);
+      else {
+        asked.push("check");
+        await check();
+      }
+      return "available";
+    });
+    return asked;
+  }
+
+  it("a name the friend takes back while it is being saved is taken back in the saved game too", async () => {
+    await savedGame((input) => input.black === "Asha", ["e2e4", "e7e5"]);
+    expect(rows.at(-1)?.black).toBe("Friend");
+    hooks.friendNamed("Asha");
+    await settle();
+    expect(saving()).toBe(true);
+    hooks.friendNamed(null);
+    await settle();
+    writing[0]?.();
+    await settle();
+    expect(saving()).toBe(false);
+    expect(rows.map(({ black }) => black).slice(-2)).toEqual(["Asha", "Friend"]);
+  });
+
+  it("a save that begins while the phone asks GitHub ends before anything is installed", async () => {
+    await savedGame((input) => input.black === "Asha", ["e2e4", "e7e5"]);
+    hooks.friendResigns();
+    await settle();
+    let answer = () => {};
+    const asked = phone(
+      () =>
+        new Promise<void>((done) => {
+          answer = done;
+        }),
+    );
+    const update = updatePhone();
+    await settle();
+    hooks.friendNamed("Asha");
+    await settle();
+    expect(saving()).toBe(true);
+    answer();
+    await settle();
+    expect(asked).toEqual(["check"]);
+    writing[0]?.();
+    await update;
+    expect(rows.at(-1)?.black).toBe("Asha");
+    expect(asked).toEqual(["check", "install after finished"]);
+  });
+
+  it("a name that could not be saved, and is taken back, leaves nothing unsaved", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    let full = false;
+    stops.push(
+      startOnlineService({
+        save: async () => {
+          if (full) throw new Error("disk full");
+          return "row";
+        },
+      }),
+    );
+    await createdGame();
+    await play(["e2e4", "e7e5"]);
+    hooks.friendResigns();
+    await settle();
+    full = true;
+    hooks.friendNamed("Asha");
+    await settle();
+    expect(useOnlineSaves.getState().unsaved).toBe(1);
+    hooks.friendNamed(null);
+    await settle();
+    // The database holds that already: nothing is written, and nothing keeps an update waiting.
+    expect(useOnlineSaves.getState()).toMatchObject({ unsaved: 0, saving: false });
+  });
+
+  /** 1.e4 e5 2.Nf3 is being written when the friend resigns; the board is left. */
+  async function resultBehindAWrite(): Promise<string> {
+    await savedGame(({ plyCount }) => plyCount === 3, ["e2e4", "e7e5", "g1f3"]);
+    const { onlineGameId } = session();
+    hooks.friendResigns();
+    await settle();
+    await store().leave();
+    await settle();
+    expect(writing).toHaveLength(1);
+    return onlineGameId;
+  }
+
+  it("two saves of one game, one after the other: no moment between them counts as saved", async () => {
+    await resultBehindAWrite();
+    const asked = phone();
+    const update = updatePhone();
+    await settle();
+    writing[0]?.();
+    await settle();
+    expect(writing).toHaveLength(2);
+    expect(asked).toEqual([]);
+    writing[1]?.();
+    await update;
+    expect(asked).toEqual(["check", "install after finished"]);
+  });
+
+  it("a result that waits for its game's deletion is not saved yet: the deletion can fail", async () => {
+    const onlineGameId = await resultBehindAWrite();
+    let fail = () => {};
+    mockCommands({
+      gamesDelete: () =>
+        new Promise<boolean>((_, reject) => {
+          fail = () => reject(new Error("database is locked"));
+        }),
+    });
+    const deletion = expect(deleteGame({ id: "row", onlineGameId })).rejects.toThrow("database is locked");
+    writing[0]?.();
+    await settle();
+    expect(saving()).toBe(true);
+    const asked = phone();
+    const update = updatePhone();
+    await settle();
+    expect(asked).toEqual([]);
+    fail();
+    await deletion;
+    await settle();
+    writing[1]?.();
+    await update;
+    expect(asked).toEqual(["check", "install after finished"]);
   });
 });

@@ -21,13 +21,22 @@ import app.tauri.plugin.Channel
 import app.tauri.plugin.Invoke
 import app.tauri.plugin.Plugin
 import java.io.IOException
+import java.io.InputStream
+import java.io.OutputStream
 import java.net.HttpURLConnection
 import java.net.URL
 
 @InvokeArg
 class NewVersion {
+    /** The window's number for this update: Cancel names it. */
+    var id = 0L
     lateinit var url: String
     lateinit var onProgress: Channel
+}
+
+@InvokeArg
+class Cancelled {
+    var id = 0L
 }
 
 /**
@@ -38,6 +47,8 @@ class NewVersion {
 @TauriPlugin
 class UpdatesPlugin(private val host: Activity) : Plugin(host) {
     private var running: Download? = null
+    /** Every update cancelled so far: Cancel can come before its download begins. */
+    private val cancelled = mutableSetOf<Long>()
     private var visible = true
     /** Android's own question, until it is answered, and whether it still has to be shown. */
     private var question: Intent? = null
@@ -63,14 +74,18 @@ class UpdatesPlugin(private val host: Activity) : Plugin(host) {
         // Google Play updates its own copies and allows no other way (app/build.gradle.kts).
         if (!BuildConfig.SELF_UPDATE) return refuse(invoke, "not in this copy", "failed")
         val version = invoke.parseArgs(NewVersion::class.java)
+        if (version.id in cancelled) return refuse(invoke, "before the download began", "cancelled")
         running?.cancelled = true
-        running = Download(version.url, version.onProgress, invoke).also { it.start() }
+        running = Download(version, invoke).also { it.start() }
         host.runOnUiThread { host.window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
     }
 
     @Command
     fun cancel(invoke: Invoke) {
-        running?.cancelled = true
+        val id = invoke.parseArgs(Cancelled::class.java).id
+        cancelled += id
+        // Another update that began since goes on.
+        running?.let { if (it.version.id == id) it.cancelled = true }
         invoke.resolve()
     }
 
@@ -104,21 +119,22 @@ class UpdatesPlugin(private val host: Activity) : Plugin(host) {
 
     /** Writes the APK straight into Android's installer: nothing of it stays in the app's files. */
     private inner class Download(
-        private val url: String,
-        private val progress: Channel,
+        val version: NewVersion,
         private val invoke: Invoke,
     ) : Thread("update") {
+        private val progress = version.onProgress
         @Volatile var cancelled = false
+        /** The window's code when the step it is at now fails. */
+        private var failure = "network"
 
         override fun run() {
             val installer = host.packageManager.packageInstaller
-            // One that nobody answered stays for ever, with its 200 MB.
+            // One that nobody answered stays for days, with its 200 MB.
             for (old in installer.mySessions) runCatching { installer.abandonSession(old.sessionId) }
             var id = -1
-            var failure = "network"
             try {
-                progress.sendObject(0) // Connecting can take a while. Cancel works from here on.
-                val connection = URL(url).openConnection() as HttpURLConnection
+                progress.sendObject(0) // Connecting can take a while.
+                val connection = URL(version.url).openConnection() as HttpURLConnection
                 connection.connectTimeout = TIMEOUT_MS
                 connection.readTimeout = TIMEOUT_MS
                 connection.setRequestProperty("Accept-Encoding", "identity")
@@ -129,12 +145,12 @@ class UpdatesPlugin(private val host: Activity) : Plugin(host) {
                 wanted.setSize(size)
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S)
                     wanted.setRequireUserAction(SessionParams.USER_ACTION_NOT_REQUIRED)
+                val download = connection.inputStream
                 failure = "space" // Android makes room for `size` now, or refuses.
                 id = installer.createSession(wanted)
-                failure = "network"
                 installer.openSession(id).use { session ->
                     session.openWrite("8th-rank.apk", 0, size).use { file ->
-                        connection.inputStream.use { copy(it, file, size) }
+                        download.use { copy(it, file, size) }
                         session.fsync(file)
                     }
                     if (cancelled) throw IOException("cancelled")
@@ -160,22 +176,13 @@ class UpdatesPlugin(private val host: Activity) : Plugin(host) {
             }
         }
 
-        private fun copy(from: java.io.InputStream, to: java.io.OutputStream, size: Long) {
-            val part = ByteArray(1 shl 16)
-            var done = 0L
+        private fun copy(from: InputStream, to: OutputStream, size: Long) {
             var told = -1
-            while (true) {
-                val read = from.read(part)
+            copyUpdate(from, to, size, { failure = it }) { percent ->
                 if (cancelled) throw IOException("cancelled")
-                if (read < 0) break
-                to.write(part, 0, read)
-                done += read
-                // 100 is for a finished download that Android has taken over.
-                val percent = (done * 100 / size).toInt().coerceAtMost(99)
                 if (percent != told) progress.sendObject(percent)
                 told = percent
             }
-            if (done != size) throw IOException("cut short")
         }
     }
 
@@ -208,6 +215,33 @@ class UpdatesPlugin(private val host: Activity) : Plugin(host) {
         const val ANSWER = "org.eighthrank.chess.UPDATE_ANSWER."
         const val TIMEOUT_MS = 20_000
     }
+}
+
+/**
+ * Copies the download into Android's installer. `step` gets the window's code for what can fail next:
+ * reading is the connection, writing is a phone that is full. `tell` gets how much there is, in percent.
+ */
+internal fun copyUpdate(
+    from: InputStream,
+    to: OutputStream,
+    size: Long,
+    step: (String) -> Unit,
+    tell: (Int) -> Unit,
+) {
+    val part = ByteArray(1 shl 16)
+    var done = 0L
+    while (true) {
+        step("network")
+        val read = from.read(part)
+        if (read < 0) break
+        step("space")
+        to.write(part, 0, read)
+        done += read
+        // 100 is for a finished download that Android has taken over.
+        tell((done * 100 / size).toInt().coerceAtMost(99))
+    }
+    if (done != size) throw IOException("cut short")
+    step("space") // Android still writes what it has.
 }
 
 /**

@@ -193,6 +193,12 @@ export const commands = {
 	 */
 	updatePrepare: (options?: InvokeOptions) => __TAURI_INVOKE<PreparedUpdate>("update_prepare", undefined, options),
 	/**
+	 * Downloads the version found by the last `update_check` and verifies its
+	 * signature, for `update_install`. The window looks again between the two: an
+	 * online game may have begun meanwhile, and an install closes the app.
+	 */
+	updateDownload: (onProgress: Channel<InstallProgress_Serialize>, options?: InvokeOptions) => __TAURI_INVOKE<null>("update_download", { onProgress }, options),
+	/**
 	 * Installs the version found by the last `update_check`: download, verify its
 	 * signature, back up the database (verified), then install. Nothing is
 	 * installed if the backup fails, unless `install_if_backup_fails` (the
@@ -2612,6 +2618,7 @@ export type MockCommandHandlers = {
     customPuzzlesDelete: (args: { id: string }) => boolean | Promise<boolean>,
     updateCheck: () => UpdateCheck_Serialize | Promise<UpdateCheck_Serialize>,
     updatePrepare: () => PreparedUpdate | Promise<PreparedUpdate>,
+    updateDownload: (args: { onProgress: Channel<InstallProgress_Serialize> }) => null | Promise<null>,
     updateInstall: (args: { installIfBackupFails: boolean; onProgress: Channel<InstallProgress_Serialize> }) => InstalledUpdate_Serialize | Promise<InstalledUpdate_Serialize>,
     updateQuit: () => null | Promise<null>,
     errorReportPrepare: (args: { kind: ReportKind; module: string; message: string; stack: string }) => Report_Serialize | null | Promise<Report_Serialize | null>,
@@ -2779,6 +2786,7 @@ export function mockCommands(handlers: Partial<MockCommandHandlers> = {}): MockC
             case "custom_puzzles_delete": calls.push({ command: "customPuzzlesDelete", args }); return mockCommandHandler(mockHandlers.customPuzzlesDelete, "custom_puzzles_delete", args);
             case "update_check": calls.push({ command: "updateCheck", args }); return mockCommandHandler(mockHandlers.updateCheck, "update_check", args);
             case "update_prepare": calls.push({ command: "updatePrepare", args }); return mockCommandHandler(mockHandlers.updatePrepare, "update_prepare", args);
+            case "update_download": calls.push({ command: "updateDownload", args }); return mockCommandHandler(mockHandlers.updateDownload, "update_download", args);
             case "update_install": calls.push({ command: "updateInstall", args }); return mockCommandHandler(mockHandlers.updateInstall, "update_install", args);
             case "update_quit": calls.push({ command: "updateQuit", args }); return mockCommandHandler(mockHandlers.updateQuit, "update_quit", args);
             case "error_report_prepare": calls.push({ command: "errorReportPrepare", args }); return mockCommandHandler(mockHandlers.errorReportPrepare, "error_report_prepare", args);

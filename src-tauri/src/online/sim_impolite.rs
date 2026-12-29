@@ -744,7 +744,8 @@ impl Net {
         let a = &mut self.apps[app];
         if a.trace_generation != generation {
             if a.trace_generation != 0 {
-                a.trace.push(json!(["g"]));
+                a.trace.push(json!(["g", u8::from(a.killed_unsaved)]));
+                a.killed_unsaved = false;
             }
             a.trace_generation = generation;
             a.trace_prev.clear();
@@ -840,7 +841,9 @@ pub fn play_impolite_room(seed: u64, faults: Faults, games: u32) -> (Outcome, Va
     net.record = true;
     net.time_control = IMPOLITE_CONTROL;
     net.plies = (40, LONG_LINE.len() as u32);
-    let (mut outcome, net) = run_room(net, false);
+    // Most rooms chat too: chat is no part of the game, but its stamps and what the
+    // friend's app acknowledged are (#147).
+    let (mut outcome, net) = run_room(net, !matches!(seed % 8, 0 | 6));
     outcome.rudeness = net.rudeness;
     let trace = net.trace_json();
     (outcome, trace)

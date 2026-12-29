@@ -96,9 +96,10 @@ export function onlineGameInput(session: Session, friendName: string | null = nu
 
 type Pending = { input: GameInput; name: string; json: string; failed?: true };
 type BoardSaves = {
-  saving: boolean;
-  /** The save on its way, and whether its game was deleted since. */
-  writing: { onlineGameId: string; deleted: boolean } | null;
+  /** Its waiting states are being saved, one after the other. */
+  busy: boolean;
+  /** The save on its way, and when it has ended. */
+  writing: { onlineGameId: string; ended: Promise<unknown> } | null;
   pending: Map<string, Pending>;
   saved: Map<string, string>;
 };
@@ -107,40 +108,55 @@ type BoardSaves = {
  * that is gone keeps its place until nothing of it waits.
  */
 const saves = new Map<GameId, BoardSaves>();
+/** Games being deleted (`holdOnlineSaves`). */
+const held = new Set<string>();
 
-/** Online games that could not be saved and that no next move will save: shown with Retry save. */
-export const useOnlineSaves = create<{ unsaved: number; retry(): void }>()(() => ({
+/**
+ * Online games that could not be saved and that no next move will save, counted until they are:
+ * shown with Retry save. And whether a save is running now.
+ */
+export const useOnlineSaves = create<{ unsaved: number; saving: boolean; retry(): void }>()(() => ({
   unsaved: 0,
+  saving: false,
   retry() {},
 }));
 function countUnsaved(): void {
   let unsaved = 0;
-  for (const [id, { pending }] of saves) {
+  let saving = false;
+  for (const [id, { pending, writing }] of saves) {
+    // What waits for its game's deletion is not saved yet either: the deletion can fail.
+    saving ||= !!writing || [...pending.keys()].some((game) => held.has(game));
     const session = useOnlineStore.getState().boards[id]?.session;
     const going = session && inProgress(session) ? session.onlineGameId : null;
     for (const [onlineGameId, { failed }] of pending) if (failed && onlineGameId !== going) unsaved++;
   }
-  useOnlineSaves.setState({ unsaved });
+  useOnlineSaves.setState({ unsaved, saving });
 }
+/** The online games of the last start are back on their boards, or could not be read (startOnlineService). */
+let restored: Promise<void> = Promise.resolve();
+export const onlineRestored = () => restored;
 onTestReset(() => {
   saves.clear();
+  held.clear();
+  restored = Promise.resolve();
   useOnlineSaves.setState(useOnlineSaves.getInitialState());
 });
-/** After a game was deleted in Games: what still waits to be saved must not bring it back. */
-export function onlineGameDeleted(onlineGameId?: string | null): void {
-  if (!onlineGameId) return;
-  for (const { pending, writing } of saves.values()) {
-    pending.delete(onlineGameId);
-    if (writing?.onlineGameId === onlineGameId) writing.deleted = true;
-  }
-  countUnsaved();
+/** Holds the saves of one online game while it is being deleted (`HoldSaves`, savedGames.ts). */
+export async function holdOnlineSaves(onlineGameId?: string | null): Promise<(deleted: boolean) => void> {
+  if (!onlineGameId) return () => {};
+  held.add(onlineGameId);
+  for (const { writing } of saves.values()) if (writing?.onlineGameId === onlineGameId) await writing.ended;
+  return (deleted) => {
+    held.delete(onlineGameId);
+    if (deleted) for (const { pending } of saves.values()) pending.delete(onlineGameId);
+    else useOnlineSaves.getState().retry();
+    countUnsaved();
+  };
 }
 
 export interface OnlineServiceDeps {
   /** Saves a game under its online game id, with its board and the board's name (shown in Games). */
   save?: (input: GameInput, onlineGameId: string, board: GameId, name: string) => Promise<string>;
-  /** Deletes a saved game by its row's id. */
-  remove?: (id: string) => Promise<unknown>;
 }
 
 /**
@@ -153,7 +169,6 @@ export function startOnlineService(deps: OnlineServiceDeps = {}): () => void {
     deps.save ??
     ((input: GameInput, onlineGameId: string, board: GameId, name: string) =>
       commands.gamesSaveOnline(input, onlineGameId, board, name));
-  const remove = deps.remove ?? ((id: string) => commands.gamesDelete(id));
   const store = useOnlineStore;
 
   // --- Saving: one at a time per board. Each change notes its game's newest state at once, by
@@ -173,46 +188,56 @@ export function startOnlineService(deps: OnlineServiceDeps = {}): () => void {
       void flush(id);
       return;
     }
-    const state = saves.get(id) ?? { saving: false, writing: null, pending: new Map(), saved: new Map() };
+    const state = saves.get(id) ?? { busy: false, writing: null, pending: new Map(), saved: new Map() };
     saves.set(id, state);
     // Its board's name is saved with it: a rename saves it again.
     const json = JSON.stringify({ input, name: board.name });
     if (state.saved.get(session.onlineGameId) === json) {
-      state.pending.delete(session.onlineGameId);
+      // Also when its last change could not be saved, and has now been taken back.
+      if (state.pending.delete(session.onlineGameId)) countUnsaved();
       return;
     }
-    state.pending.set(session.onlineGameId, { input, name: board.name, json });
+    // One that could not be saved stays counted until it is, also when its state changes meanwhile.
+    state.pending.set(session.onlineGameId, {
+      ...state.pending.get(session.onlineGameId),
+      input,
+      name: board.name,
+      json,
+    });
     void flush(id);
   }
   async function flush(id: GameId): Promise<void> {
     const state = saves.get(id);
-    if (!state || state.saving) return;
-    state.saving = true;
+    if (!state || state.busy) return;
+    state.busy = true;
     // Each state once a run: a game that cannot be saved does not hold up the other.
     const tried = new Set<Pending>();
     // Oldest game first; each game's newest state (a later change replaces it while it waits).
-    const waiting = () => [...state.pending].find(([, p]) => !tried.has(p));
+    const waiting = () => [...state.pending].find(([game, p]) => !tried.has(p) && !held.has(game));
     for (let next = waiting(); next; next = waiting()) {
       const [onlineGameId, pending] = next;
       tried.add(pending);
-      const writing = { onlineGameId, deleted: false };
-      state.writing = writing;
+      const before = state.saved.get(onlineGameId);
       try {
         // Noted again while the same state was being saved: nothing new.
-        if (state.saved.get(onlineGameId) !== pending.json) {
-          const row = await save(pending.input, onlineGameId, id, pending.name);
+        if (before !== pending.json) {
+          // Not known until this save has ended: going back to `before` meanwhile is a change too.
+          state.saved.delete(onlineGameId);
+          const saved = save(pending.input, onlineGameId, id, pending.name);
+          state.writing = { onlineGameId, ended: saved.catch(() => {}) };
+          countUnsaved();
+          await saved;
           state.saved.set(onlineGameId, pending.json);
-          // Deleted meanwhile: this save may have written it again after the deletion.
-          if (writing.deleted) await remove(row);
         }
         if (state.pending.get(onlineGameId) === pending) state.pending.delete(onlineGameId);
       } catch (err) {
         pending.failed = true;
+        if (before !== undefined) state.saved.set(onlineGameId, before);
         console.warn("the online game could not be saved:", err);
       }
     }
     state.writing = null;
-    state.saving = false;
+    state.busy = false;
     if (!state.pending.size && !store.getState().boards[id]) saves.delete(id);
     countUnsaved();
   }
@@ -297,7 +322,7 @@ export function startOnlineService(deps: OnlineServiceDeps = {}): () => void {
       void flush(id);
     }
   });
-  void store.getState().loadSaved();
+  restored = store.getState().loadSaved();
   // Closing the window during an online game: Rust holds it, and the window asks first.
   let stopListening: (() => void) | null = null;
   let stopped = false;

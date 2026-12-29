@@ -1,8 +1,8 @@
 /**
  * In-app updates, the window's side (docs/architecture.md, "Updates"). Rust
  * does the work: `update_check` asks GitHub's latest.json for a newer version,
- * `update_install` downloads it, checks its signature, backs up the database
- * and installs it. A required update is confirmed genuine first by
+ * `update_download` downloads it and checks its signature, `update_install`
+ * backs up the database and installs it. A required update is confirmed genuine first by
  * `update_prepare` (docs/signing.md, "Required updates"); `update_quit`
  * closes the app. Restarting uses tauri-plugin-process.
  */
@@ -29,8 +29,10 @@ export type { PreparedUpdate };
 export interface UpdaterBackend {
   /** Asks GitHub for the newest version. Network trouble comes back as `unreachable`, not an error. */
   check(): Promise<UpdateCheck>;
+  /** Downloads what the last check found and checks its signature: kept for `install`. */
+  download(onProgress: (step: InstallProgress) => void): Promise<void>;
   /**
-   * Installs what the last check found: download (verified), backup, install.
+   * Installs what the last check found: the download (made before, or now), backup, install.
    * Nothing is installed if the backup fails, unless `installIfBackupFails`
    * (the person's choice after being told it failed).
    */
@@ -54,6 +56,11 @@ export interface UpdaterBackend {
 
 export const nativeUpdater: UpdaterBackend = {
   check: () => commands.updateCheck(),
+  async download(onProgress) {
+    const channel = new Channel<InstallProgress>();
+    channel.onmessage = onProgress;
+    await commands.updateDownload(channel);
+  },
   install(onProgress, installIfBackupFails) {
     const channel = new Channel<InstallProgress>();
     channel.onmessage = onProgress;

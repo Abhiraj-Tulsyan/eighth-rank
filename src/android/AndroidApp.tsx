@@ -52,6 +52,7 @@ import {
 import { isHumanTurn, useGameStore } from "@/features/game/gameStore";
 import { hintArrows, hintButtonLabel, hintSquares } from "@/features/game/hint";
 import { PhoneBoard } from "@/features/game/PhoneBoard";
+import { openSavedGame, stopOpening } from "@/features/games/deleteGame";
 import { fromRecord, startAutosave, useAutosaveStore } from "@/features/games/savedGames";
 import { useCallStore } from "@/features/online/callStore";
 import { PhoneBoards, WaitingBoard } from "@/features/online/OnlineBoards";
@@ -200,7 +201,7 @@ function Play({ analyse }: { analyse: () => void }) {
   );
 }
 function ResumeMatch({ opponent, onResume }: { opponent: "computer" | "friend"; onResume: () => void }) {
-  const [match, setMatch] = useState<{ game: ReturnType<typeof fromRecord>; updatedAt: number } | null>(null);
+  const [match, setMatch] = useState<{ id: string; moves: number; updatedAt: number } | null>(null);
   const [failed, setFailed] = useState(false);
   useEffect(() => {
     let active = true;
@@ -210,7 +211,7 @@ function ResumeMatch({ opponent, onResume }: { opponent: "computer" | "friend"; 
         if (!active || !record) return;
         const game = fromRecord(record);
         if (game.mode === (opponent === "computer" ? "vs_engine" : "vs_friend") && !outcomeOf(game.game))
-          setMatch({ game, updatedAt: record.updatedAt });
+          setMatch({ id: record.id, moves: game.game.moves.length, updatedAt: record.updatedAt });
       })
       .catch(() => {
         if (active) setFailed(true);
@@ -219,6 +220,8 @@ function ResumeMatch({ opponent, onResume }: { opponent: "computer" | "friend"; 
       active = false;
     };
   }, [opponent]);
+  // Cancelled, or another choice opened, while Continue reads the game: the board stays as it is.
+  useEffect(() => stopOpening, []);
   if (failed)
     return (
       <Text size="sm" c="red">
@@ -226,7 +229,7 @@ function ResumeMatch({ opponent, onResume }: { opponent: "computer" | "friend"; 
       </Text>
     );
   if (!match) return null;
-  const count = match.game.game.moves.length;
+  const count = match.moves;
   return (
     <Group justify="space-between" wrap="nowrap" gap="xs">
       <div>
@@ -240,10 +243,13 @@ function ResumeMatch({ opponent, onResume }: { opponent: "computer" | "friend"; 
       </div>
       <Button
         variant="light"
-        onClick={() => {
-          useGameStore.getState().loadGame(match.game);
-          onResume();
-        }}
+        // Read again: its last change can have been saved, or have failed to, since it was found.
+        onClick={() =>
+          openSavedGame(match.id).then(
+            (opened) => opened && onResume(),
+            () => setFailed(true),
+          )
+        }
       >
         Continue
       </Button>

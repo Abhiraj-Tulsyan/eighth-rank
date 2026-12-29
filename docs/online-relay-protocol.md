@@ -12,7 +12,8 @@ Conventions:
   includes the sealed frame header of §7 (game `u32`, sequence `u64`).
 - Times are **relay time**: milliseconds since the Unix epoch (UTC), from the
   relay's `Date.now()`. Every relay message that carries `now` gives the relay's
-  time when it was sent, so the app can estimate relay time.
+  time when it was sent, so the app can estimate relay time; just after a restart
+  the room's last stamp instead, if that is later (§3.3).
 - `base64url` means RFC 4648 §5 without padding.
 - Roles: `creator` = 0, `joiner` = 1 (the same numbers as the frame's sender byte).
 - A room is the first 5 characters of the game code, **uppercase canonical
@@ -220,12 +221,19 @@ would otherwise be charged to the mover's clock.
 Stamps are strictly increasing within one life of the room's object, also across
 hibernation (`last` is kept in the sockets' attachments). After a restart (or
 when both seats were gone, so nothing was left to rebuild from), every new stamp
-is above the ticket's `issued` and every floor shown since; it can **equal** a
-stamp given before the restart to a frame the resuming app never saw (the relay
-keeps nothing). So two frames of **different senders** may share a stamp; the
-apps' order `(stamp, sender, seq)` stays total and the same on both sides. A
-sender's own frames never share a stamp (its floor covers them). A resend with a
-valid receipt keeps its original `T` and does not move `last`.
+is above the ticket's `issued` and every floor shown since, and no `now` is
+below them either (#77), except in an `error`, which carries the clock as it is.
+A stamp can equal, or be below, a stamp given before the restart to a frame that
+the resuming app never saw (the relay keeps nothing): only when the new
+machine's clock is behind the last one's by more than the time the app needed to
+come back (#146). The clocks of Cloudflare's machines differ by milliseconds,
+and coming back takes several round trips. The stamps do not begin ahead of the
+clock after a restart to rule that out too: a move that came in time was then
+stamped too late, and lost on time. So two frames of **different senders** may
+share a stamp; the apps' order `(stamp, sender, seq)` stays total and the same
+on both sides. A sender's own frames never share a stamp (its floor covers
+them). A resend with a valid receipt keeps its original `T` and does not move
+`last`.
 
 ### 3.4 Receipt, 24 bytes
 

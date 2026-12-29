@@ -19,16 +19,15 @@ import { useDebouncedValue, useMediaQuery } from "@mantine/hooks";
 import { IconChartLine, IconCopy, IconPlayerPlay, IconSearch, IconTrash } from "@tabler/icons-react";
 import { useLocation, useNavigate } from "@tanstack/react-router";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { useGameStore } from "@/features/game/gameStore";
+import { useShallow } from "zustand/react/shallow";
 import { ChesscomSyncBar } from "@/features/imports/ChesscomSyncBar";
 import { chesscomDetails, outcomeFor } from "@/features/imports/chesscomGames";
 import { timeControlLabel, useChesscomStore } from "@/features/imports/chesscomStore";
 import { OutcomeMark } from "@/features/imports/OutcomeMark";
-import { onlineGameDeleted } from "@/features/online/onlineService";
-import { useOnlineStore } from "@/features/online/onlineStore";
+import { gameOpen, useOnlineStore } from "@/features/online/onlineStore";
 import { commands, type GameOpponent, type GameSummary } from "@/lib/bindings";
 import { copyText } from "@/lib/clipboard";
-import { fromRecord, gameDeleted } from "./savedGames";
+import { deleteGame, openSavedGame } from "./deleteGame";
 
 export const PAGE_SIZE = 50;
 
@@ -132,6 +131,8 @@ function ChesscomGames() {
   );
 }
 
+const STILL_OPEN = "This online game is still open. Go back to it, finish it and leave its board first.";
+
 /** Saved games, newest first: continue, open, copy as PGN or delete; search by name or id. */
 function GamesList({
   filter,
@@ -192,8 +193,7 @@ function GamesList({
 
   const open = async (summary: GameSummary) => {
     try {
-      useGameStore.getState().loadGame(fromRecord(await commands.gamesGet(summary.id)));
-      await navigate({ to: "/" });
+      if (await openSavedGame(summary.id)) await navigate({ to: "/" });
     } catch (err) {
       setError(`That game could not be opened: ${message(err)}`);
     }
@@ -214,20 +214,19 @@ function GamesList({
     setToDelete(null);
     if (!target) return;
     try {
-      await commands.gamesDelete(target.id);
-      gameDeleted(target.id);
-      onlineGameDeleted(target.onlineGameId);
+      await deleteGame(target);
       setGames((prev) => prev.filter((g) => g.id !== target.id));
     } catch (err) {
       setError(`The game could not be deleted: ${message(err)}`);
     }
   };
 
-  // An online game is saved again whenever its board changes (a move, a new name): while the board
-  // is open the game cannot be deleted.
-  const boards = useOnlineStore((s) => s.boards);
-  const boardOpen = (g: GameSummary) =>
-    !!g.onlineGameId && Object.values(boards).some((b) => b.session?.onlineGameId === g.onlineGameId);
+  // An online game is saved again whenever its board changes (a move, a new name): while it is open
+  // it cannot be deleted.
+  const online = useOnlineStore(
+    useShallow(({ boards, kept, order, hidden }) => ({ boards, kept, order, hidden })),
+  );
+  const boardOpen = (g: GameSummary) => gameOpen(online, g.onlineGameId);
 
   const chesscom = filter === "chesscom";
   return (
@@ -446,11 +445,7 @@ function GamesList({
                             variant="subtle"
                             color="red"
                             disabled={boardOpen(g)}
-                            title={
-                              boardOpen(g)
-                                ? "This game's online board is still open. Finish the game and leave its board first."
-                                : undefined
-                            }
+                            title={boardOpen(g) ? STILL_OPEN : undefined}
                             onClick={() => setToDelete(g)}
                             aria-label={`Delete the game ${g.white} vs ${g.black}`}
                           >
@@ -481,11 +476,21 @@ function GamesList({
           {toDelete?.white} vs {toDelete?.black} will be deleted. This cannot be undone.
           {toDelete?.source && " Sync does not bring it back."}
         </Text>
+        {/* Its board can come back while this question is open (the app was still starting). */}
+        {toDelete && boardOpen(toDelete) && (
+          <Text size="sm" mb="md">
+            {STILL_OPEN}
+          </Text>
+        )}
         <Group justify="flex-end">
           <Button variant="default" onClick={() => setToDelete(null)}>
             Keep it
           </Button>
-          <Button color="red" onClick={() => void confirmDelete()}>
+          <Button
+            color="red"
+            disabled={!!toDelete && boardOpen(toDelete)}
+            onClick={() => void confirmDelete()}
+          >
             Delete
           </Button>
         </Group>

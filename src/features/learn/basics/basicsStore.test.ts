@@ -81,6 +81,7 @@ describe("the Basics store", () => {
     saves[1]?.answer(true);
     basics().goToStep(6);
     basics().tap("d1"); // the white queen's square
+    await waitFor(() => expect(saves).toHaveLength(3));
     expect(written(1).steps.board).toEqual(["corner-white", "corner-black"]);
     expect(written(2).steps.board).toEqual(["corner-white", "corner-black", "queen"]);
   });

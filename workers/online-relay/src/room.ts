@@ -541,7 +541,8 @@ export class Room {
   }
 
   private send(s: Socket | undefined, type: string, fields: Record<string, unknown> = {}): void {
-    if (s) trySend(s.ws, message(type, { ...fields, now: Date.now() }));
+    // Never a time below a stamp given: this machine's clock can be behind the last one's (#77).
+    if (s) trySend(s.ws, message(type, { ...fields, now: Math.max(Date.now(), this.last) }));
   }
 
   // ------------------------------------------------------------ health numbers

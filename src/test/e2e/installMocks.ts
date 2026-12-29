@@ -1050,7 +1050,7 @@ setUpdaterBackend({
         return { kind: "upToDate", current: "0.1.0" };
     }
   },
-  async install(onProgress, installIfBackupFails) {
+  async download(onProgress) {
     for (const percent of [0, 40]) {
       onProgress({ step: "downloading", percent });
       await pause(30);
@@ -1060,6 +1060,8 @@ setUpdaterBackend({
       throw { kind: "update", message: "update error: signature verification failed" };
     }
     onProgress({ step: "downloading", percent: 100 });
+  },
+  async install(onProgress, installIfBackupFails) {
     onProgress({ step: "backingUp" });
     await pause(30);
     if ((updateMode === "backup-fails" || updateMode === "required-backup-fails") && !installIfBackupFails) {

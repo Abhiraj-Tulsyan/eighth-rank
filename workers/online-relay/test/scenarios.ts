@@ -443,20 +443,54 @@ export const scenarios: Scenario[] = [
       const creator = await resume(relay, g.room, g.tickets.creator, {
         floor: await floor(last.receiptBytes, last.frame),
       });
-      expect(await creator.json("resumed")).toMatchObject({
-        role: "creator",
-        state: "started",
-        peer: "away",
-      });
+      const resumed = await creator.json("resumed");
+      expect(resumed).toMatchObject({ role: "creator", state: "started", peer: "away" });
       const joiner = await resume(relay, g.room, g.tickets.joiner);
-      expect(await joiner.json("resumed")).toMatchObject({ peer: "here" });
-      expect((await creator.json("peer")).state).toBe("here");
+      const second = await joiner.json("resumed");
+      expect(second).toMatchObject({ peer: "here" });
+      const peer = await creator.json("peer");
+      expect(peer.state).toBe("here");
+      // The times it tells are never below a stamp it gave (#77).
+      for (const { now } of [resumed, second, peer]) expect(now).toBeGreaterThanOrEqual(last.stamp);
       const next = await move(joiner, creator, "joiner", 1, 1);
       expect(next.stamp).toBeGreaterThan(last.stamp);
       // A frame stamped before the restart keeps its stamp when sent again.
       creator.send(resend(last.frame, last.receiptBytes));
       expect((await creator.json("receipt")).stamp).toBe(last.stamp);
       expect(readStamped(await joiner.binary()).stamp).toBe(last.stamp);
+    },
+  },
+  {
+    name: "after a restart a frame's stamp is its arrival, never later; only a stamp floor that is higher moves it up",
+    async run(relay) {
+      const g = await startGame(relay, newRoom());
+      const known = await move(g.creator, g.joiner, "creator", 1, 1);
+      await relay.advance(3_000);
+      const last = await move(g.creator, g.joiner, "creator", 1, 2);
+      await relay.restart();
+      await g.creator.closed();
+      await g.joiner.closed();
+      await relay.advance(50);
+
+      // The joiner moves at once. Any time added here would be charged to its clock.
+      const joiner = await resume(relay, g.room, g.tickets.joiner, {
+        floor: await floor(known.receiptBytes, known.frame),
+      });
+      const resumed = await joiner.json("resumed");
+      expect(resumed).toMatchObject({ role: "joiner", state: "started", peer: "away", now: last.stamp + 50 });
+      expect((await move(joiner, null, "joiner", 1, 1)).stamp).toBe(last.stamp + 50);
+
+      // Again, with the clock behind: a floor above it is respected, one below it adds nothing.
+      await relay.restart();
+      await joiner.closed();
+      await relay.advance(-1_000);
+      const creator = await resume(relay, g.room, g.tickets.creator, {
+        floor: await floor(last.receiptBytes, last.frame),
+      });
+      expect((await creator.json("resumed")).now).toBe(last.stamp);
+      expect((await move(creator, null, "creator", 1, 3)).stamp).toBe(last.stamp + 1);
+      await relay.advance(2_000);
+      expect((await move(creator, null, "creator", 1, 4)).stamp).toBe(last.stamp + 1_050);
     },
   },
   {

@@ -95,9 +95,11 @@ failed. Offline play stays available. Settings checks the same GitHub release.
 downloads the release's APK (`8th.Rank_VERSION_android.apk`, about 200 MB) and hands it to
 Android's own installer (`UpdatesPlugin.kt`). The user decides when: nothing downloads by itself,
 and an online game, a call (also one with your voice off) or a session must end first; if a friend
-joins a waiting code during the download, the download stops. A game that could not be saved must be
-saved first (**Retry save**), as Android closes the app. **Cancel** stops the download too. The APK is
-written straight into the installer, so a stopped or refused one leaves nothing behind. Android
+joins a waiting code during the download, the download stops. Android closes the app for an update, so
+nothing is downloaded while a game is being saved, and a game that could not be saved must be saved
+first (**Retry save**). **Cancel** stops the download too. It names the update it stops (the window
+gives each a number), so it counts also when it arrives before the download began, and never stops an
+update started after it. The APK is written straight into the installer, so a stopped or refused one leaves nothing behind. Android
 refuses a file that is broken, older or signed with another key, and keeps the installed app and
 its data.
 
@@ -125,7 +127,8 @@ back and compares it with that file.
 
 `Update from inside the app keeps the games` in `scripts/android-ui.mjs` tests all of this on the
 emulator with this computer in GitHub's place: an APK that is missing, cut short, broken,
-cancelled half-way, whole with Android's question left and answered No, and whole. By hand, the local test build looks for releases at
+cancelled half-way, cancelled before it began, a Cancel meant for another update, whole with Android's
+question left and answered No, and whole. By hand, the local test build looks for releases at
 `http://127.0.0.1:18428` (`adb reverse tcp:18428 tcp:18428`).
 
 That test runs with the debug build. The release build is shrunk by R8, which could drop code the
@@ -133,7 +136,12 @@ updater needs, so run the same test with it by hand before a release that change
 separate copy of the repository, give `release` in `app/build.gradle.kts` the `.debug` suffix, clear-text
 traffic and the debug signing key, then build with `CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS=true
 VITE_ANDROID_LOCAL=1 pnpm tauri android build --apk --target x86_64 --ci --features online-test`. Never
-publish that APK. Done for 0.9.9 on Android 16.
+publish that APK. Done for 0.9.9 on Android 14 and 16.
+
+Two things can look like a fault of the updater there and are not. On a new emulator with a network,
+Google Play services restarts itself and Android closes the app with it (#83): turn the network off
+first, as `scripts/android-emulators.sh` does. And Android asks again when an app updates itself twice
+within 30 seconds: wait a little before a second run.
 
 Android excludes the Online reconnect files in `online-games/` from cloud
 backup and device transfers. A new phone cannot resume an active seat from

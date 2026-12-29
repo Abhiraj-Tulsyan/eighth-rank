@@ -19,14 +19,14 @@ import {
   IconRefresh,
   IconWifiOff,
 } from "@tabler/icons-react";
+import { RetrySave } from "@/app/AppProviders";
 import { ExternalLink } from "@/app/ExternalLink";
-import { onlineGameInProgress, useOnlineStore } from "@/features/online/onlineStore";
-import { useSessionInProgress } from "@/features/sessions/classroom";
 import { useSettingsStore } from "@/features/settings/settingsStore";
 import { RELEASES_URL } from "@/lib/links";
 import { noteLines } from "./notes";
+import { UNSAVED, useGoingOn, useUnsavedGame } from "./unsaved";
 import type { AvailableUpdate } from "./updater";
-import { type UpdateStatus, useUpdateStore } from "./updateStore";
+import { isBlocked, type UpdateStatus, useUpdateStore } from "./updateStore";
 
 /** What happens before an update is installed (here and in the start-up dialog). */
 export const INSTALL_SAFETY =
@@ -70,6 +70,16 @@ export function ReleaseNotes({
   );
 }
 
+/** Why an update waits for a game that could not be saved, with Retry save. */
+export function UnsavedGame() {
+  return (
+    <Alert color="yellow" data-testid="update-waits-for-save">
+      <Text size="sm">{UNSAVED}</Text>
+      <RetrySave />
+    </Alert>
+  );
+}
+
 /** The version found: its number, its notes (plain text) and how to get it. */
 function Available({
   update,
@@ -80,8 +90,9 @@ function Available({
 }) {
   const install = useUpdateStore((s) => s.install);
   // Installing restarts the app: it waits until an online game is over (online-play.md §10).
-  const onlineGame = useOnlineStore(onlineGameInProgress);
-  const session = useSessionInProgress();
+  const goingOn = useGoingOn();
+  const unsaved = useUnsavedGame();
+  const wait = goingOn !== null || unsaved;
   const backupFailed = failure?.backupFailed ?? false;
   return (
     <Paper withBorder p="sm" data-testid="update-available">
@@ -141,28 +152,19 @@ function Available({
       {update.install.canInstall ? (
         <Stack gap={4} mt="sm">
           <Group>
-            <Button
-              leftSection={<IconDownload size={16} />}
-              onClick={() => void install()}
-              disabled={onlineGame || session}
-            >
+            <Button leftSection={<IconDownload size={16} />} onClick={() => void install()} disabled={wait}>
               {failure ? "Try again" : "Download and install"}
             </Button>
             {backupFailed && (
-              <Button
-                variant="light"
-                color="orange"
-                onClick={() => void install(true)}
-                disabled={onlineGame || session}
-              >
+              <Button variant="light" color="orange" onClick={() => void install(true)} disabled={wait}>
                 Install without a backup
               </Button>
             )}
           </Group>
-          {session && <Text size="sm">Installing waits until you leave the session.</Text>}
-          {onlineGame && (
-            <Text size="sm" data-testid="update-waits-for-online-game">
-              Installing waits until your online game is over.
+          {unsaved && <UnsavedGame />}
+          {goingOn && (
+            <Text size="sm" data-testid="update-waits">
+              Installing waits {goingOn}.
             </Text>
           )}
           <Text size="xs" c="dimmed" data-testid="update-safety">
@@ -228,16 +230,32 @@ export function Installed({
   status: Extract<UpdateStatus, { kind: "installed" | "restartFailed" }>;
 }) {
   const restart = useUpdateStore((s) => s.restart);
+  const unsaved = useUnsavedGame();
+  // A required update covers what goes on: only restarting brings it back.
+  const blocked = useUpdateStore(isBlocked);
+  const goingOn = useGoingOn();
+  const wait = blocked ? null : goingOn;
   const { result } = status;
   return (
     <Alert color="teal" icon={<IconCircleCheck size={16} />} title={`Version ${result.version} is installed`}>
       <Stack gap={6}>
         <Text size="sm">Restart 8th Rank to finish.</Text>
         <Group>
-          <Button size="xs" leftSection={<IconRefresh size={14} />} onClick={() => void restart()}>
+          <Button
+            size="xs"
+            leftSection={<IconRefresh size={14} />}
+            onClick={() => void restart()}
+            disabled={unsaved || wait !== null}
+          >
             Restart now
           </Button>
         </Group>
+        {unsaved && <UnsavedGame />}
+        {wait && (
+          <Text size="sm" data-testid="update-waits">
+            Restarting waits {wait}.
+          </Text>
+        )}
         {status.kind === "restartFailed" && (
           <Text size="sm" data-testid="update-restart-failed">
             8th Rank could not restart itself ({status.message}). Close it and open it again.

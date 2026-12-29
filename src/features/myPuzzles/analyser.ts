@@ -121,16 +121,21 @@ export class EngineAnalyser implements Analyser {
   }
 
   async lines(request: LinesRequest): Promise<EngineLine[]> {
-    const connection = await this.#connect();
-    if (this.#multiPv !== request.multiPv) {
-      await connection.configure({ MultiPV: request.multiPv });
-      this.#multiPv = request.multiPv;
-    }
     const infos: InfoLine[] = [];
-    await connection.analyse(
-      { startFen: request.startFen, moves: request.moves, depth: request.depth },
-      (info) => infos.push(info),
-    );
+    try {
+      const connection = await this.#connect();
+      if (this.#multiPv !== request.multiPv) {
+        await connection.configure({ MultiPV: request.multiPv });
+        this.#multiPv = request.multiPv;
+      }
+      await connection.analyse(
+        { startFen: request.startFen, moves: request.moves, depth: request.depth },
+        (info) => infos.push(info),
+      );
+    } catch (err) {
+      // Closed before the search began, the engine only says that it is gone.
+      if (!this.#closed) throw err;
+    }
     if (this.#closed) throw new AnalyserClosedError("the review engine was closed");
     return finalLines(infos).slice(0, request.multiPv);
   }

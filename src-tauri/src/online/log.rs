@@ -43,6 +43,31 @@ use super::message::{BODY_LEN, Message, OnlineMessage};
 /// hostile app could otherwise fill the memory).
 pub const MAX_BUFFERED_AHEAD: u64 = 256;
 
+/// Whether a message can change the game: its moves, its end or its clocks
+/// (`log.ts` reads the others, sent during a game or after it, only for the
+/// rematch and the chat; the time they came can show a flag that had fallen,
+/// never move one).
+fn changes_game(message: &Message) -> bool {
+    match message {
+        Message::Game(m) => match m {
+            OnlineMessage::Move { .. }
+            | OnlineMessage::DrawOffer { .. }
+            | OnlineMessage::DrawDecline { .. }
+            | OnlineMessage::DrawAccept { .. }
+            | OnlineMessage::Resign
+            | OnlineMessage::Abort
+            | OnlineMessage::BoardMismatch { .. } => true,
+            OnlineMessage::FlagClaim
+            | OnlineMessage::RematchOffer
+            | OnlineMessage::RematchAccept
+            | OnlineMessage::RematchDecline
+            | OnlineMessage::Leave
+            | OnlineMessage::Chat { .. } => false,
+        },
+        _ => false,
+    }
+}
+
 /// One of our own entries.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OwnEntry {
@@ -558,30 +583,32 @@ impl GameLog {
             .collect()
     }
 
-    /// Every stamp final, nothing waiting after a gap, and nothing the
-    /// friend's sync says it sent that we do not hold yet (a frame still on
-    /// its way could fall before a deadline or an end: docs/online-play.md §9).
+    /// Every stamp that can change the game final, nothing waiting after a
+    /// gap, and nothing the friend's sync says it sent that we do not hold yet
+    /// (a frame still on its way could fall before a deadline or an end:
+    /// docs/online-play.md §9). What we sent after the last message that can
+    /// change the game does not count: a rematch offer the relay has not
+    /// answered yet leaves the result before it as it is (#147).
     pub fn settled(&self) -> bool {
+        // Ours up to our last such message, or up to the last one that a
+        // message of the friend's which can change the game had seen: the
+        // order of those depends on them (`effective`).
+        let ours = self.own.iter().rev().find(|e| changes_game(&e.message));
+        let theirs = self.peer.iter().rev().find(|e| changes_game(&e.message));
+        let upto = ours.map_or(0, |e| e.seq).max(theirs.map_or(0, |e| e.ack)) as usize;
         self.buffered.is_empty()
             && !self.missing_from_peer()
-            && self.own.iter().all(OwnEntry::certain)
-            && self.effective().0.iter().all(Option::is_some)
+            && self.own[..upto].iter().all(OwnEntry::certain)
+            && self.effective().0[..upto].iter().all(Option::is_some)
     }
 
     /// From the friend's frames alone: the relay time up to which every frame
     /// of theirs is held (the last one held in full order, or a sync whose
-    /// "sent so far" we hold in full).
+    /// "sent so far" we hold in full). Its own stamp, not the one it is shown with
+    /// (`effective`): that one can rest on a later stamp of ours, which the friend's report
+    /// takes back, and the friend's next frames can be stamped in between.
     pub fn peer_horizon(&self) -> Option<u64> {
-        let (_, peer_eff) = self.effective();
-        let last = self
-            .peer
-            .last()
-            .zip(peer_eff.last())
-            .map(|(e, eff)| eff.unwrap_or(e.stamp));
-        match (last, self.sync_horizon) {
-            (Some(a), Some(b)) => Some(a.max(b)),
-            (a, b) => a.or(b),
-        }
+        self.peer.last().map(|e| e.stamp).max(self.sync_horizon)
     }
 
     /// The highest checkable stamp held: a receipt and its frame's hash.
@@ -819,13 +846,17 @@ impl GameLog {
             if s.seq != i as u64 + 1 {
                 return Err(Damaged("the friend's entries are not in order"));
             }
-            log.deliver(s.to_entry()?);
+            let mut entry = s.to_entry()?;
+            entry.ack = entry.ack.min(log.sent_hi()); // as `arrive` does
+            log.deliver(entry);
         }
         for s in &saved.buffered {
             if s.seq <= log.recv_upto() + 1 {
                 return Err(Damaged("a waiting entry"));
             }
-            log.buffered.insert(s.seq, s.to_entry()?);
+            let mut entry = s.to_entry()?;
+            entry.ack = entry.ack.min(log.sent_hi());
+            log.buffered.insert(s.seq, entry);
         }
         if saved.peer_ack > log.sent_hi() {
             return Err(Damaged("an acknowledgement"));
@@ -888,6 +919,7 @@ pub mod hex_opt {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::online::message::MismatchOn;
 
     fn mv(ply: u32) -> Message {
         Message::Game(OnlineMessage::Move {
@@ -1070,6 +1102,72 @@ mod tests {
         assert!(log.settled());
     }
 
+    /// What was sent after the last message that can change the game does not unsettle it (#147):
+    /// every kind of message after a resignation, and each that can change a game does.
+    #[test]
+    fn only_messages_that_can_change_the_game_unsettle_the_log() {
+        let game = |m: OnlineMessage| Message::Game(m);
+        let after_the_end = [
+            game(OnlineMessage::FlagClaim),
+            game(OnlineMessage::RematchOffer),
+            game(OnlineMessage::RematchAccept),
+            game(OnlineMessage::RematchDecline),
+            game(OnlineMessage::Leave),
+            game(OnlineMessage::Chat { text: "gg".into() }),
+            Message::Ready,
+        ];
+        let in_the_game = [
+            mv(1),
+            game(OnlineMessage::DrawOffer { ply: 1 }),
+            game(OnlineMessage::DrawAccept { offer_seq: 1 }),
+            game(OnlineMessage::DrawDecline { offer_seq: 1 }),
+            game(OnlineMessage::Resign),
+            game(OnlineMessage::Abort),
+            game(OnlineMessage::BoardMismatch {
+                ply: 1,
+                on: MismatchOn::Move,
+            }),
+        ];
+        let ended_with = |message: &Message, stamp: Option<u64>| {
+            let mut log = GameLog::new(1, Role::Creator);
+            log.push_own(own(1, mv(0), 0, Some(50)));
+            log.arrive(peer(1, game(OnlineMessage::Resign), 1, 100));
+            let mut last = own(2, message.clone(), 1, stamp);
+            last.uncertain = true;
+            log.push_own(last);
+            log
+        };
+        for stamp in [None, Some(200)] {
+            for m in &after_the_end {
+                assert!(ended_with(m, stamp).settled(), "{m:?} {stamp:?}");
+            }
+            for m in &in_the_game {
+                assert!(!ended_with(m, stamp).settled(), "{m:?} {stamp:?}");
+            }
+        }
+    }
+
+    /// A chat line without a certain time counts while something that can change the game came
+    /// after it: their order depends on it.
+    #[test]
+    fn a_message_before_the_games_last_one_still_unsettles_the_log() {
+        let chat = Message::Game(OnlineMessage::Chat { text: "hi".into() });
+        // Ours after it.
+        let mut log = GameLog::new(1, Role::Creator);
+        log.push_own(own(1, chat.clone(), 0, None));
+        assert!(log.settled());
+        log.push_own(own(2, mv(0), 0, Some(50)));
+        assert!(!log.settled());
+        // The friend's, sent once it had seen it.
+        let mut log = GameLog::new(1, Role::Creator);
+        log.push_own(own(1, mv(0), 0, Some(50)));
+        log.push_own(own(2, chat, 0, None));
+        log.arrive(peer(1, mv(1), 1, 100));
+        assert!(log.settled(), "the friend had not seen it");
+        log.arrive(peer(2, Message::Game(OnlineMessage::Resign), 2, 200));
+        assert!(!log.settled(), "the resignation comes after it");
+    }
+
     #[test]
     fn the_receivers_copy_of_a_stamp_wins_within_causal_bounds() {
         let mut log = GameLog::new(1, Role::Creator);
@@ -1210,6 +1308,23 @@ mod tests {
         assert!(log.peer_offered_rematch());
         log.push_own(own(1, accept, 1, Some(6)));
         assert!(log.rematch_agreed());
+    }
+
+    /// Our offer was stamped twice (the app closed before the first receipt came), and the
+    /// friend's answer has its own stamp between the two: it is shown after our second stamp,
+    /// but the friend can have sent more since the answer, stamped before that. So the friend's
+    /// frames are held only up to the answer's own stamp.
+    #[test]
+    fn the_peer_horizon_never_rests_on_a_stamp_of_ours() {
+        let mut log = GameLog::new(1, Role::Creator);
+        let offer = Message::Game(OnlineMessage::DrawOffer { ply: 0 });
+        let answer = Message::Game(OnlineMessage::DrawAccept { offer_seq: 1 });
+        log.push_own(own(1, offer, 0, Some(900)));
+        log.arrive(peer(1, answer, 1, 300));
+        assert_eq!(log.effective().1, vec![Some(901)]);
+        assert_eq!(log.peer_horizon(), Some(300));
+        log.peer_synced(400, 1);
+        assert_eq!(log.peer_horizon(), Some(400));
     }
 
     #[test]
@@ -1392,6 +1507,17 @@ mod tests {
         assert_ne!(a.cut_hash(a.cut(1, 0)), empty.cut_hash(empty.cut(0, 0)));
         // And a chat is not a move: the ply count stays.
         assert_eq!(a.cut_hash(a.cut(1, 0)).unwrap().1, 0);
+    }
+
+    #[test]
+    fn a_saved_waiting_entry_never_acknowledges_more_than_we_sent() {
+        let mut log = GameLog::new(1, Role::Creator);
+        log.push_own(own(1, chat("hello"), 0, Some(1)));
+        log.arrive(peer(2, chat("after a gap"), 1, 300));
+        let mut saved = log.save_unshown();
+        saved.buffered[0].ack = 99;
+        let back = GameLog::restore(&saved, Role::Creator).unwrap();
+        assert_eq!(back.buffered[&2].ack, 1);
     }
 
     #[test]

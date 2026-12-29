@@ -6,8 +6,15 @@
 import type { Channel } from "@tauri-apps/api/core";
 import { mockIPC } from "@tauri-apps/api/mocks";
 import { describe, expect, it, vi } from "vitest";
+import { useAutosaveStore } from "@/features/games/savedGames";
+import { setOnlineBackend } from "@/features/online/backend";
+import { useCallStore } from "@/features/online/callStore";
+import { useOnlineSaves } from "@/features/online/onlineService";
+import { onlineGameInProgress, useOnlineStore } from "@/features/online/onlineStore";
+import { useClassroom } from "@/features/sessions/classroom";
 import { useSettingsStore } from "@/features/settings/settingsStore";
 import { mockCommands } from "@/lib/bindings";
+import { installOnlineMock } from "@/test/e2e/onlineMock";
 import { type BlockMoment, blockMoment } from "./RequiredUpdate";
 import { type DialogMoment, dialogMoment } from "./UpdateDialog";
 import {
@@ -18,7 +25,7 @@ import {
   type UpdateCheck,
   type UpdaterBackend,
 } from "./updater";
-import { useUpdateStore } from "./updateStore";
+import { isBlocked, useUpdateStore } from "./updateStore";
 
 const OFFERED: AvailableUpdate = {
   currentVersion: "0.3.0",
@@ -41,6 +48,7 @@ const INSTALLED = {
 function fake(parts: Partial<UpdaterBackend>) {
   const counts = {
     checks: 0,
+    downloads: 0,
     installs: 0,
     restarts: 0,
     prepares: 0,
@@ -51,6 +59,10 @@ function fake(parts: Partial<UpdaterBackend>) {
     async check() {
       counts.checks += 1;
       return (parts.check ?? (async (): Promise<UpdateCheck> => ({ kind: "upToDate", current: "0.3.0" })))();
+    },
+    async download(onProgress) {
+      counts.downloads += 1;
+      await parts.download?.(onProgress);
     },
     async install(onProgress, installIfBackupFails) {
       counts.installs += 1;
@@ -394,6 +406,165 @@ describe("installing", () => {
     expect(counts.restarts).toBe(1);
   });
 
+  describe("a game that is not saved", () => {
+    /** On the board, an earlier game of the board, or an online game. */
+    const UNSAVED = {
+      board: () => useAutosaveStore.setState({ error: "The game could not be saved: disk full" }),
+      previous: () => useAutosaveStore.setState({ unsavedPrevious: 1 }),
+      online: () => useOnlineSaves.setState({ unsaved: 1 }),
+    };
+    const saved = () => {
+      useAutosaveStore.setState({ error: null, unsavedPrevious: 0 });
+      useOnlineSaves.setState({ unsaved: 0 });
+    };
+    const kinds = ["board", "previous", "online"] as const;
+
+    it.each(kinds)("keeps an update from installing until it is saved (%s)", async (kind) => {
+      const counts = fake({ check: async () => ({ kind: "available", ...OFFERED }) });
+      await store().check();
+      UNSAVED[kind]();
+      await store().install();
+      expect(counts.installs).toBe(0);
+      expect(store().status).toEqual({ kind: "available", update: { kind: "available", ...OFFERED } });
+      saved();
+      await store().install();
+      expect(counts.installs).toBe(1);
+    });
+
+    it.each(kinds)("keeps the app from restarting until it is saved (%s)", async (kind) => {
+      const counts = fake({ check: async () => ({ kind: "available", ...OFFERED }) });
+      await store().check();
+      await store().install();
+      UNSAVED[kind]();
+      await store().restart();
+      expect(counts.restarts).toBe(0);
+      expect(store().status.kind).toBe("installed");
+      saved();
+      await store().restart();
+      expect(counts.restarts).toBe(1);
+    });
+
+    it.each(["saved", "failed"] as const)("a save that is running ends first (%s)", async (end) => {
+      const counts = fake({ check: async () => ({ kind: "available", ...OFFERED }) });
+      await store().check();
+      useAutosaveStore.setState({ saving: true });
+      const installing = store().install();
+      await new Promise((later) => setTimeout(later));
+      expect(counts.installs).toBe(0);
+      useAutosaveStore.setState({ saving: false, unsavedPrevious: end === "failed" ? 1 : 0 });
+      await installing;
+      expect(counts.installs).toBe(end === "failed" ? 0 : 1);
+    });
+
+    it.each(["saved", "failed"] as const)("so does one that runs at the restart (%s)", async (end) => {
+      const counts = fake({ check: async () => ({ kind: "available", ...OFFERED }) });
+      await store().check();
+      await store().install();
+      useOnlineSaves.setState({ saving: true });
+      const restarting = store().restart();
+      await new Promise((later) => setTimeout(later));
+      expect(counts.restarts).toBe(0);
+      useOnlineSaves.setState({ saving: false, unsaved: end === "failed" ? 1 : 0 });
+      await restarting;
+      expect(counts.restarts).toBe(end === "failed" ? 0 : 1);
+    });
+  });
+
+  describe("what the update would cut short", () => {
+    /** An online game, a session or a call, begun and over again. */
+    const GOING_ON = {
+      "an online game": {
+        begin: async () => {
+          const { backend } = installOnlineMock(new URLSearchParams("online=running"));
+          setOnlineBackend(backend);
+          await useOnlineStore.getState().loadSaved();
+          await vi.waitFor(() => expect(onlineGameInProgress(useOnlineStore.getState())).toBe(true));
+        },
+        end: () => useOnlineStore.setState({ boards: {}, order: [] }),
+      },
+      "a session": {
+        begin: async () => useClassroom.setState({ phase: "live" }),
+        end: () => useClassroom.setState({ phase: "idle" }),
+      },
+      "a call": {
+        begin: async () =>
+          useCallStore.setState({ calls: { game: { view: { phase: "ringing" } } } } as never),
+        end: () => useCallStore.setState({ calls: {} }),
+      },
+    };
+    const kinds = Object.entries(GOING_ON);
+    const check = async (): Promise<UpdateCheck> => ({ kind: "available", ...OFFERED });
+
+    it.each(kinds)("%s that begins during the download holds the install", async (_, { begin, end }) => {
+      const counts = fake({ check, download: begin });
+      await store().check();
+      await store().install();
+      expect(counts).toMatchObject({ downloads: 1, installs: 0 });
+      // Offered again, as before; it installs once that is over.
+      expect(store().status).toEqual({ kind: "available", update: { kind: "available", ...OFFERED } });
+      end();
+      const later = fake({});
+      await store().install();
+      expect(later.installs).toBe(1);
+    });
+
+    it.each(kinds)("%s holds an install before anything is downloaded", async (_, { begin }) => {
+      const counts = fake({ check });
+      await store().check();
+      await begin();
+      await store().install();
+      expect(counts).toMatchObject({ downloads: 0, installs: 0 });
+    });
+
+    it.each(kinds)("%s that began after the install holds the restart", async (_, { begin, end }) => {
+      const counts = fake({ check });
+      await store().check();
+      await store().install();
+      await begin();
+      await store().restart();
+      expect(counts.restarts).toBe(0);
+      expect(store().status.kind).toBe("installed");
+      end();
+      await store().restart();
+      expect(counts.restarts).toBe(1);
+    });
+
+    it("a game that ends unsaved during the download holds it too; one still being saved ends first", async () => {
+      let saved = () => {};
+      const counts = fake({
+        check,
+        download: async () => {
+          useAutosaveStore.setState({ saving: true });
+          saved = () => useAutosaveStore.setState({ saving: false, unsavedPrevious: 1 });
+        },
+      });
+      await store().check();
+      const installing = store().install();
+      await vi.waitFor(() => expect(counts.downloads).toBe(1));
+      saved();
+      await installing;
+      expect(counts.installs).toBe(0);
+      expect(store().status.kind).toBe("available");
+    });
+
+    it("a download that fails is an install that failed: nothing is installed", async () => {
+      const counts = fake({
+        check,
+        download: async () => {
+          throw { kind: "update", message: "signature verification failed" };
+        },
+      });
+      await store().check();
+      await store().install();
+      expect(counts.installs).toBe(0);
+      expect(store().status).toMatchObject({
+        kind: "installFailed",
+        backupFailed: false,
+        message: "signature verification failed",
+      });
+    });
+  });
+
   it("no second check while a check or an install runs", async () => {
     let finish!: () => void;
     const counts = fake({
@@ -407,6 +578,7 @@ describe("installing", () => {
     const installing = store().install();
     await store().check();
     expect(counts.checks).toBe(1);
+    await vi.waitFor(() => expect(counts.installs).toBe(1));
     finish();
     await installing;
   });
@@ -606,6 +778,119 @@ describe("a required update", () => {
     expect(store().status).toMatchObject({ kind: "installed" });
   });
 
+  describe("blocking the app", () => {
+    async function blocked(parts: Partial<UpdaterBackend> = {}) {
+      const counts = fake({ check: found, prepare: confirmed(), ...parts });
+      await store().checkOnStart();
+      store().block();
+      expect(isBlocked(store())).toBe(true);
+      return counts;
+    }
+
+    it("does not wait for a session it hides, but for a game that is not saved", async () => {
+      const counts = await blocked();
+      useClassroom.setState({ phase: "live" });
+      useAutosaveStore.setState({ unsavedPrevious: 1 });
+      await store().install();
+      expect(counts.installs).toBe(0);
+      useAutosaveStore.setState({ unsavedPrevious: 0 });
+      await store().install();
+      expect(counts.installs).toBe(1);
+      await store().restart();
+      expect(counts.restarts).toBe(1);
+    });
+
+    it.each([
+      [
+        "could not reach GitHub",
+        async (): Promise<UpdateCheck> => ({ kind: "unreachable", reason: "offline" }),
+      ],
+      ["failed", () => Promise.reject(new Error("bad file"))],
+    ])("it installs after a check by hand that %s", async (_, check) => {
+      await blocked();
+      const counts = fake({ check });
+      await store().check();
+      expect(isBlocked(store())).toBe(true);
+      await store().install();
+      expect(counts.installs).toBe(1);
+      // Pressed once more: installed already.
+      await store().install();
+      expect(counts.installs).toBe(1);
+    });
+
+    it("is over when a check finds that it was taken back: Rust has nothing to install then", async () => {
+      await blocked();
+      fake({});
+      await store().check();
+      expect(store().required).toEqual({ kind: "none" });
+      expect(store().status.kind).toBe("upToDate");
+    });
+
+    it("is over when the install finds that it was taken back meanwhile (seen by online play's check, say)", async () => {
+      await blocked();
+      const none = () => Promise.reject({ kind: "update", message: "no update to install" });
+      // Still published, or GitHub does not answer: the block stays, with the reason.
+      for (const check of [found, async (): Promise<UpdateCheck> => ({ kind: "unreachable", reason: "" })]) {
+        fake({ check, download: none });
+        await store().install();
+        expect(store().status).toMatchObject({ kind: "installFailed", message: "no update to install" });
+        expect(isBlocked(store())).toBe(true);
+      }
+      const counts = fake({ download: none });
+      await store().install();
+      expect(counts.installs).toBe(0);
+      expect(isBlocked(store())).toBe(false);
+      expect(store().status).toEqual({ kind: "upToDate", current: "0.3.0" });
+    });
+
+    it("does not begin when it was taken back while it was being confirmed", async () => {
+      let confirm = () => {};
+      const checks: UpdateCheck[] = [await found(), { kind: "upToDate", current: "0.3.0" }];
+      fake({
+        check: async () => checks.shift() as UpdateCheck,
+        prepare: () =>
+          new Promise((done) => {
+            confirm = () => done({ version: "0.7.1", confirmed: "downloaded" });
+          }),
+      });
+      const starting = store().checkOnStart();
+      await vi.waitFor(() => expect(store().required.kind).toBe("confirming"));
+      await store().check();
+      confirm();
+      await starting;
+      expect(store().required).toEqual({ kind: "none" });
+      expect(store().dialog).toBeNull();
+    });
+
+    it.each([
+      [
+        "could not reach GitHub",
+        (done: (answer: UpdateCheck) => void) => done({ kind: "unreachable", reason: "" }),
+      ],
+      ["failed", (_: unknown, fail: (err: Error) => void) => fail(new Error("bad file"))],
+    ])("it installs while a check by hand runs, which then %s: that changes nothing", async (_, end) => {
+      await blocked();
+      let answer = () => {};
+      const counts = fake({
+        check: () =>
+          new Promise((done, fail) => {
+            answer = () => end(done, fail);
+          }),
+      });
+      const checking = store().check();
+      // Waiting for a game that is not saved, it is still offered, not "checking" for ever.
+      useAutosaveStore.setState({ unsavedPrevious: 1 });
+      await store().install();
+      expect(store().status).toMatchObject({ kind: "available", update: { version: "0.7.1" } });
+      useAutosaveStore.setState({ unsavedPrevious: 0 });
+      await store().install();
+      answer();
+      await checking;
+      expect(counts.installs).toBe(1);
+      expect(store().status.kind).toBe("installed");
+    });
+  });
+
   it("a confirmation for another version than the one found does not count", async () => {
     vi.spyOn(console, "warn").mockImplementation(() => {});
     fake({ check: found, prepare: async () => ({ version: "0.7.2", confirmed: "downloaded" }) });
@@ -659,18 +944,22 @@ describe("when a required update blocks", () => {
 });
 
 describe("the real backend", () => {
-  it("checks, installs with progress through a channel, and restarts through the process plugin", async () => {
+  it("checks, downloads and installs with progress through a channel, and restarts through the process plugin", async () => {
     const calls: string[] = [];
     mockIPC((cmd, args) => {
       calls.push(cmd);
       if (cmd === "update_check") return { kind: "upToDate", current: "0.3.0" };
       if (cmd === "update_prepare") return { version: "0.3.1", confirmed: "downloaded" };
+      if (cmd === "update_download") {
+        const channel = (args as { onProgress: Channel<InstallProgress> }).onProgress;
+        channel.onmessage({ step: "downloading", percent: 10 });
+        return null;
+      }
       if (cmd === "update_install") {
         calls.push(
           `installIfBackupFails=${(args as { installIfBackupFails: boolean }).installIfBackupFails}`,
         );
         const channel = (args as { onProgress: Channel<InstallProgress> }).onProgress;
-        channel.onmessage({ step: "downloading", percent: 10 });
         channel.onmessage({ step: "backingUp" });
         return INSTALLED;
       }
@@ -678,6 +967,7 @@ describe("the real backend", () => {
     });
     expect(await nativeUpdater.check()).toEqual({ kind: "upToDate", current: "0.3.0" });
     const steps: InstallProgress[] = [];
+    await nativeUpdater.download((s) => steps.push(s));
     expect(await nativeUpdater.install((s) => steps.push(s), false)).toEqual(INSTALLED);
     expect(steps).toEqual([{ step: "downloading", percent: 10 }, { step: "backingUp" }]);
     await nativeUpdater.install(() => {}, true);
@@ -686,6 +976,7 @@ describe("the real backend", () => {
     await nativeUpdater.quit();
     expect(calls).toEqual([
       "update_check",
+      "update_download",
       "update_install",
       "installIfBackupFails=false",
       "update_install",

@@ -154,6 +154,7 @@ pub fn specta_builder<R: tauri::Runtime>() -> tauri_specta::Builder<R> {
             commands::custom_puzzles_delete,
             commands::update_check::<R>,
             commands::update_prepare::<R>,
+            commands::update_download::<R>,
             commands::update_install::<R>,
             commands::update_quit::<R>,
             commands::error_report_prepare,

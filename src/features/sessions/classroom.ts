@@ -70,10 +70,16 @@ const initial: Session = {
 };
 export const useClassroom = create<Session>()(() => initial);
 
-/** Keep identical student names distinguishable when results reorder the roster. */
+/**
+ * Keep identical student names distinguishable when results reorder the roster: "Ravi (1)" and
+ * "Ravi (2)", and "Ravi (1) (3)" for a student who typed the first one's name on screen.
+ */
 export function sessionStudentName(people: Session["people"], id: number) {
-  const name = people.find((p) => p.id === id)?.name ?? `Student ${id}`;
-  return people.some((p) => p.id !== 0 && p.id !== id && (p.name ?? `Student ${p.id}`) === name)
+  const typed = (of: number) => people.find((p) => p.id === of)?.name ?? `Student ${of}`;
+  const name = typed(id);
+  return people.some(
+    (p) => p.id !== 0 && p.id !== id && [typed(p.id), `${typed(p.id)} (${p.id})`].includes(name),
+  )
     ? `${name} (${id})`
     : name;
 }

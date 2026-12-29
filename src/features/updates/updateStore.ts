@@ -26,6 +26,7 @@
 import { create } from "zustand";
 import { useSettingsStore } from "@/features/settings/settingsStore";
 import { onTestReset } from "@/lib/resettable";
+import { goingOn, savesDone, unsavedGame } from "./unsaved";
 import {
   type AvailableUpdate,
   type InstalledUpdate,
@@ -86,7 +87,7 @@ interface UpdateStore {
    * without it only if it fails again.
    */
   install(withoutBackup?: boolean): Promise<void>;
-  /** "Restart now", after an install. */
+  /** "Restart now", after an install (not while the update must wait, as `install`). */
   restart(): Promise<void>;
   dismissNotice(): void;
   /**
@@ -133,6 +134,10 @@ function busy(status: UpdateStatus): boolean {
 export function stopsThisCopy(update: AvailableUpdate): boolean {
   return update.required && update.install.kind !== "other";
 }
+
+/** A required update covers the whole app now (RequiredUpdate.tsx). */
+export const isBlocked = (s: Pick<UpdateStore, "required">): boolean =>
+  s.required.kind === "ready" && s.required.blocked;
 
 /**
  * The confirmation running now, if any: an install waits for it, so the
@@ -182,6 +187,24 @@ export const useUpdateStore = create<UpdateStore>()((set, get) => {
     return run;
   }
 
+  /**
+   * Installing or restarting closes the app: a save that is running ends first. True when the update
+   * must still wait: for a game that could not be saved, or for an online game, a session or a call
+   * (unless a required update hides them already: they go on after the restart). Settings → Updates
+   * says so.
+   */
+  async function mustWait(): Promise<boolean> {
+    await savesDone();
+    return unsavedGame() || (!isBlocked(get()) && goingOn() !== null);
+  }
+
+  /** What is shown once no newer version is published. */
+  const upToDate = (current: string): Partial<UpdateStore> => ({
+    status: { kind: "upToDate", current },
+    notice: null,
+    required: { kind: "none" },
+  });
+
   return {
     status: { kind: "idle" },
     notice: null,
@@ -192,16 +215,20 @@ export const useUpdateStore = create<UpdateStore>()((set, get) => {
     async check() {
       if (busy(get().status)) return;
       set({ status: { kind: "checking" } });
+      // A required update that blocks the app can be installed meanwhile: then this check is over.
+      const over = () => get().status.kind !== "checking";
       try {
         const result = await updater().check();
+        if (over()) return;
         if (result.kind === "available") {
           set({ status: { kind: "available", update: result } });
           await confirmRequired(result);
         } else if (result.kind === "upToDate")
-          set({ status: { kind: "upToDate", current: result.current }, notice: null });
+          // One that was required has been taken back: Rust has forgotten it, so nothing may block for it.
+          set(upToDate(result.current));
         else set({ status: { kind: "unreachable", reason: result.reason } });
       } catch (err) {
-        set({ status: { kind: "error", message: errorMessage(err) } });
+        if (!over()) set({ status: { kind: "error", message: errorMessage(err) } });
       }
     },
 
@@ -240,29 +267,45 @@ export const useUpdateStore = create<UpdateStore>()((set, get) => {
     },
 
     async install(withoutBackup = false) {
-      const status = get().status;
-      if (status.kind !== "available" && status.kind !== "installFailed") return;
-      const update = status.update;
+      const { status, required } = get();
+      if (status.kind === "installing" || status.kind === "installed" || status.kind === "restartFailed")
+        return;
+      const offered = status.kind === "available" || status.kind === "installFailed" ? status.update : null;
+      // The one that blocks the app stays there to install, whatever a later check answered (offline, say).
+      const update = offered ?? (required.kind === "ready" && required.blocked ? required.update : null);
+      if (!update) return;
       if (!update.install.canInstall) return;
       const installIfBackupFails = withoutBackup && status.kind === "installFailed" && status.backupFailed;
       set({ status: { kind: "installing", update, step: "downloading", percent: null } });
       // A required update being confirmed: its verified download is used, not fetched again.
       if (confirmation) await confirmation;
+      // What it goes back to while the update waits (a check may have been running, under the block).
+      const waiting: UpdateStatus = offered ? status : { kind: "available", update };
+      if (await mustWait()) return set({ status: waiting });
+      const show = (step: InstallProgress) =>
+        set({
+          status: {
+            kind: "installing",
+            update,
+            step: step.step,
+            percent: step.step === "downloading" ? (step.percent ?? null) : 100,
+          },
+        });
       try {
-        const result = await updater().install(
-          (step) =>
-            set({
-              status: {
-                kind: "installing",
-                update,
-                step: step.step,
-                percent: step.step === "downloading" ? (step.percent ?? null) : 100,
-              },
-            }),
-          installIfBackupFails,
-        );
+        await updater().download(show);
+        // It took minutes: a rematch, a session or a call may have begun. Rust keeps the download.
+        if (await mustWait()) return set({ status: waiting });
+        const result = await updater().install(show, installIfBackupFails);
         set({ status: { kind: "installed", result }, notice: null });
       } catch (err) {
+        // The blocked app has no "Check for updates": ask once more, so that a required version that
+        // was taken back meanwhile does not block it until it is closed.
+        const now = isBlocked(get())
+          ? await updater()
+              .check()
+              .catch(() => null)
+          : null;
+        if (now?.kind === "upToDate") return set(upToDate(now.current));
         set({
           status: {
             kind: "installFailed",
@@ -277,6 +320,7 @@ export const useUpdateStore = create<UpdateStore>()((set, get) => {
     async restart() {
       const status = get().status;
       if (status.kind !== "installed" && status.kind !== "restartFailed") return;
+      if (await mustWait()) return;
       try {
         await updater().restart();
       } catch (err) {

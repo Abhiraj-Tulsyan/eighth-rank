@@ -865,7 +865,7 @@ be the same on both, and they should send the two PGNs if not.
 | A-d | Production closes evicted sockets with 1001 or 1006 | both are handled the same; live test |
 | A-e | `wrangler dev` answers protocol pings while hibernated, as production does | I: ping after 11 s idle, then check the constructor count is unchanged |
 | A-f | GitHub's ubuntu-24.04 runners still restrict user namespaces | does not matter: netem stays by hand |
-| A-g | Clocks of Cloudflare machines differ by milliseconds (H6) | the floor makes it irrelevant |
+| A-g | Clocks of Cloudflare machines differ by milliseconds (H6) | the floor covers it for every stamp an app that is back has seen; for the others, coming back takes longer than the difference (#146) |
 | A-h | Simulation speed (games per second in debug) | measure before setting the CI counts |
 | A-i | What error 1027 looks like for a WebSocket upgrade | any non-101 answer is treated the same |
 | A-j | Directory fsync and rename durability on Windows | the failpoint tests cover what can be tested; Windows has no folder fsync |
@@ -1177,7 +1177,10 @@ Found in the independent review of #69 (the relay's message order, pinned by
 |---|---|---|
 | #74 | Your own flag is final at once on your own app: a flag's proof names only the flagged side, and `endIsFinal` accepts your own seat. A friend's resignation or draw acceptance stamped before your deadline, still on its way after your line dropped, then changes the result | Fix now (shows a wrong result): a flag waits for both seats, as an abort does; the impolite players also resign on the friend's turn so the replay sample covers it |
 | - | A resend that keeps its old stamp, sent after a frame restamped on reconnect, can let the horizon pass a friend frame not yet held | Mostly closed by "a move that reached nobody goes again at once"; a narrow variant is unproven |
-| #77 | After a relay restart on a host whose clock is behind, `resumed` carries a time below stamps already given | Known issue: very unlikely; one line in the relay, needs a deploy |
+| - | One of our own frames sent twice (its receipt was lost) has a second, later stamp until the friend's report comes; the friend's answer was placed after it, and the horizon with it, past a friend's move not yet here | Fixed: the horizon is the friend's own stamp (`GameLog::peer_horizon`). Most of the simulated rooms chat now, which is how it shows; three such rooms are in the replay sample |
+| - | After a restart of the app, a finished game can wait for its confirmation again until the friend's next message is here (a rematch answer still on its way) | Accepted: the result shown is the same, and it is confirmed as that message comes |
+| #77 | After a relay restart on a host whose clock is behind, `resumed` carries a time below stamps already given | Fixed: `resumed` is never below a stamp the room has given since the restart or been shown in a floor (one nobody has shown it yet is #146) |
+| #146 | After a relay restart, a friend who was away and comes back first can get a stamp below one given before: a result that was final can change | Accepted: only with a clock behind by more than the friend needed to come back; two tests hold the result up to exactly that. Stamps that began 100 ms ahead of the clock covered more, and made a move that came in time lose the game; taken out again |
 | #78 | The Rust simulation's horizon check is a no-op; only the window replay checks that a final result stays final | Known issue (test gap) |
 
 ## Sources

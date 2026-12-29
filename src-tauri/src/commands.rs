@@ -450,6 +450,21 @@ pub async fn update_quit<R: tauri::Runtime>(app: tauri::AppHandle<R>) -> Result<
     Ok(())
 }
 
+/// Downloads the version found by the last `update_check` and verifies its
+/// signature, for `update_install`. The window looks again between the two: an
+/// online game may have begun meanwhile, and an install closes the app.
+#[tauri::command]
+pub async fn update_download<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    state: State<'_, AppState>,
+    on_progress: Channel<crate::updates::InstallProgress>,
+) -> Result<(), CommandError> {
+    Ok(crate::updates::download(&app, &state.updates, move |step| {
+        let _ = on_progress.send(step);
+    })
+    .await?)
+}
+
 /// Installs the version found by the last `update_check`: download, verify its
 /// signature, back up the database (verified), then install. Nothing is
 /// installed if the backup fails, unless `install_if_backup_fails` (the

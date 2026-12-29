@@ -2,14 +2,13 @@ import { ActionIcon, Alert, Button, Group, Loader, Modal, Stack, Text, TextInput
 import { IconDots, IconSearch } from "@tabler/icons-react";
 import { useEffect, useState } from "react";
 import { loadInAnalysis } from "@/features/analysis/openInAnalysis";
-import { useGameStore } from "@/features/game/gameStore";
-import { fromRecord, gameDeleted, useAutosaveStore } from "@/features/games/savedGames";
+import { deleteGame, openSavedGame } from "@/features/games/deleteGame";
+import { fromRecord, useAutosaveStore } from "@/features/games/savedGames";
 import { ChesscomSyncBar } from "@/features/imports/ChesscomSyncBar";
 import { type ChesscomDetails, chesscomDetails, outcomeFor } from "@/features/imports/chesscomGames";
 import { timeControlLabel, useChesscomStore } from "@/features/imports/chesscomStore";
 import { OutcomeMark } from "@/features/imports/OutcomeMark";
-import { onlineGameDeleted } from "@/features/online/onlineService";
-import { boardsShown, useOnlineStore } from "@/features/online/onlineStore";
+import { boardsShown, gameOpen, useOnlineStore } from "@/features/online/onlineStore";
 import { commands, type GameSummary_Serialize as Summary } from "@/lib/bindings";
 import { copyText } from "@/lib/clipboard";
 import { allowed, useFamily } from "@/lib/family";
@@ -57,14 +56,8 @@ export function SavedGames({
   const [search, setSearch] = useState("");
   const [selected, setSelected] = useState<Summary | null>(null);
   // As on a computer, but a finished board that Play does not show cannot be left either.
-  const boardOpen = useOnlineStore(
-    (s) =>
-      !!selected?.onlineGameId &&
-      Object.values(s.boards).some(
-        ({ session }) =>
-          session?.onlineGameId === selected.onlineGameId && !(session.ended && !boardsShown(s)),
-      ),
-  );
+  const boardOpen = useOnlineStore((s) => gameOpen(s, selected?.onlineGameId, true));
+  const inPlay = useOnlineStore(boardsShown);
   const [confirm, setConfirm] = useState(false);
   const [notice, setNotice] = useState("");
   const [rows, setRows] = useState<Summary[]>([]);
@@ -92,7 +85,8 @@ export function SavedGames({
           .gamesList(PAGE_SIZE, offset, search.trim() || null, opponent)
           .then((games) => {
             if (!active) return;
-            setRows((prev) => (offset ? [...prev, ...games] : games));
+            // The list is also read again after a save: a page is put in its place, never added twice.
+            setRows((prev) => [...prev.slice(0, offset), ...games]);
             setMore(games.length === PAGE_SIZE);
           })
           .catch(() => {
@@ -116,16 +110,16 @@ export function SavedGames({
   async function open(id: string, analyse = false) {
     setBusy(true);
     try {
-      const loaded = fromRecord(await commands.gamesGet(id));
       const row = rows.find((g) => g.id === id);
       // An online game, or one from Chess.com, is analysed here (never continued).
       if (analyse || row?.online || row?.source) {
+        const loaded = fromRecord(await commands.gamesGet(id));
         loadInAnalysis(loaded.game, loaded.game.moves.length, loaded.playerColor);
         onOpen(true);
         return;
       }
+      if (!(await openSavedGame(id))) return setBusy(false);
       if (boardsShown(useOnlineStore.getState())) useOnlineStore.setState({ hidden: true });
-      useGameStore.getState().loadGame(loaded);
       onOpen();
     } catch {
       setBusy(false);
@@ -140,9 +134,10 @@ export function SavedGames({
     setError(false);
     try {
       if (kind === "delete") {
-        await commands.gamesDelete(row.id);
-        gameDeleted(row.id);
-        onlineGameDeleted(row.onlineGameId);
+        await deleteGame(row, true);
+        // Its ended board, which Play did not show, would save it again with its next change (#140).
+        const { order, boards, leave } = useOnlineStore.getState();
+        for (const id of order) if (boards[id]?.session?.onlineGameId === row.onlineGameId) void leave(id);
         setRows((prev) => prev.filter((g) => g.id !== row.id));
       } else {
         const { pgn } = await commands.gamesGet(row.id);
@@ -294,7 +289,9 @@ export function SavedGames({
               </Button>
               {boardOpen && (
                 <Text size="sm" c="dimmed">
-                  This game's online board is still open. Finish the game and leave its board first.
+                  {selected.status === "in_progress"
+                    ? "This online game is still open. Go back to it, finish it and leave its board first."
+                    : `The board of this online game is still open. ${inPlay ? "Go to Play and leave it first." : "Tap Online in Play to leave it first."}`}
                 </Text>
               )}
               <Button disabled={boardOpen} color="red" variant="light" onClick={() => setConfirm(true)}>

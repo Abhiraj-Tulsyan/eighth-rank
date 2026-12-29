@@ -549,7 +549,8 @@ export function startAnalysis(deps: AnalysisDeps): () => void {
         await applySizes(c, await (deps.sizes ?? (() => loadEngineSizes("analysis")))());
         limitMs = deps.timeLimitMs ?? TIME_LIMIT_MS[(await systemResources()).platform];
         failedEngine = null;
-        set({ status: "running", engineName: engine.name ?? c.info.name });
+        // Its name comes with its first search: the lines shown until then are another engine's.
+        set({ status: "running" });
       } catch (err) {
         // An engine that stopped answering is not left running.
         await closeEngine();
@@ -585,9 +586,11 @@ export function startAnalysis(deps: AnalysisDeps): () => void {
     if (finishedKey === shownKey) return;
     // A new search for the shown position: the screen no longer shows the finished one.
     finishedKey = null;
+    const engineName = engine.name ?? connection.info.name;
     if (!want.target) {
       set({
         status: "running",
+        engineName,
         lines: [],
         fen: currentFen(useGameStore.getState().game),
         finished: true,
@@ -607,6 +610,7 @@ export function startAnalysis(deps: AnalysisDeps): () => void {
     set({
       status: "running",
       error: null,
+      engineName,
       fen: target.fen,
       lines: [],
       finished: false,

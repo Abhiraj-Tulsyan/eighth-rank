@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { useAppStore } from "@/app/appStore";
 import { setTransportFactory } from "@/engine/engineStore";
 import type { EngineSizes } from "@/engine/resources";
@@ -102,18 +102,22 @@ describe("the review's engine", () => {
     await engine.close(); // twice is fine
   });
 
-  it("closed while searching, the search ends and says so", async () => {
-    const engine = new EngineAnalyser({
-      engine: () => ({ id: 1 }),
-      createTransport: () => new FakeEngineTransport({ thinkMs: 5_000 }),
-    });
-    const start = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
-    const search = engine.lines({ startFen: start, moves: [], depth: 20, multiPv: 1 });
-    await new Promise((r) => setTimeout(r, 50));
-    expect(engine.name).toBe("Fake Engine 1.0"); // the engine's own name when none is registered
-    await engine.close();
-    await expect(search).rejects.toBeInstanceOf(AnalyserClosedError);
-  });
+  it.each(["starting", "searching"])(
+    "closed while %s, the search ends and says so, and the engine is closed",
+    async (moment) => {
+      const transport = new FakeEngineTransport({ thinkMs: 5_000 });
+      const engine = new EngineAnalyser({ engine: () => ({ id: 1 }), createTransport: () => transport });
+      const start = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
+      const search = engine.lines({ startFen: start, moves: [], depth: 20, multiPv: 1 });
+      const ended = expect(search).rejects.toBeInstanceOf(AnalyserClosedError);
+      if (moment === "searching") await vi.waitFor(() => expect(transport.sent).toContain("go depth 20"));
+      await engine.close();
+      await ended;
+      expect(engine.name).toBe("Fake Engine 1.0"); // the engine's own name when none is registered
+      expect(transport.sent.includes("go depth 20")).toBe(moment === "searching");
+      expect(transport.stopped).toBe(true);
+    },
+  );
 
   it("explains when there is no engine, and a crashed engine is started again", async () => {
     const none = new EngineAnalyser({ engine: () => null, createTransport: () => new FakeEngineTransport() });

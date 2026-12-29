@@ -347,8 +347,9 @@ pub struct PreparedUpdate {
 /// install is running.
 pub struct UpdateState {
     pending: Mutex<Option<Update>>,
-    /// A verified download of a required update ([`prepare`]), by version:
-    /// [`install`] uses it instead of downloading the file again.
+    /// A verified download ([`download`], or [`prepare`] of a required
+    /// update), by version: [`install`] uses it instead of downloading the
+    /// file again.
     prepared: Mutex<Option<(String, Vec<u8>)>>,
     installing: AtomicBool,
     /// The new version is being put in place (after the download and the
@@ -412,6 +413,21 @@ impl UpdateState {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clone()
+    }
+
+    fn pending_to_install(&self) -> AppResult<Update> {
+        self.pending()
+            .ok_or_else(|| AppError::Update("no update to install: check for updates first".into()))
+    }
+
+    /// One download or install at a time; `installing` is false again after it.
+    fn begin_install(&self) -> AppResult<()> {
+        if self.installing.swap(true, Ordering::SeqCst) {
+            return Err(AppError::Update(
+                "an update is already being installed".into(),
+            ));
+        }
+        Ok(())
     }
 
     fn set_prepared(&self, version: &str, bytes: Vec<u8>) {
@@ -534,11 +550,13 @@ pub(crate) async fn check_unless<R: Runtime>(
         .build()
         .map_err(|e| AppError::Update(e.to_string()))?;
     let found = updater.check().await;
-    state.set_pending(None);
-    state.keep_prepared_only_for(match &found {
-        Ok(Some(update)) => Some(update.version.as_str()),
-        _ => None,
-    });
+    // A check that got no answer changes nothing: what an earlier one found can still be installed.
+    // Nor does one during a download or an install (online play checks too): that version goes on.
+    let installing = state.installing.load(Ordering::SeqCst);
+    if let (Ok(found), false) = (&found, installing) {
+        state.set_pending(found.clone());
+        state.keep_prepared_only_for(found.as_ref().map(|update| update.version.as_str()));
+    }
     match found {
         Ok(Some(update)) => {
             let required = marked_required(&update.raw_json);
@@ -568,7 +586,6 @@ pub(crate) async fn check_unless<R: Runtime>(
                     ""
                 }
             );
-            state.set_pending(Some(update));
             Ok(UpdateCheck::Available(available))
         }
         Ok(None) => {
@@ -837,8 +854,83 @@ where
     Ok(backup_path)
 }
 
-/// Downloads the update found by the last [`check`], checks its signature,
-/// backs up the database and installs it (without the backup only when it
+/// Downloads `update` with progress and checks its signature.
+async fn fetch(
+    state: &UpdateState,
+    update: &Update,
+    progress: &(dyn Fn(InstallProgress) + Send + Sync),
+) -> AppResult<Vec<u8>> {
+    let mut downloaded: u64 = 0;
+    let mut last_sent: Option<(Option<u32>, u64)> = None;
+    update
+        .download(
+            |chunk, total| {
+                downloaded += chunk as u64;
+                let percent = total
+                    .filter(|t| *t > 0)
+                    .map(|t| u32::try_from((downloaded * 100 / t).min(100)).unwrap_or(100));
+                let megabytes = downloaded >> 20;
+                // At most one message per percent (or per MB while the size is unknown).
+                let changed = match last_sent {
+                    None => true,
+                    Some((p, mb)) => p != percent || (percent.is_none() && mb != megabytes),
+                };
+                if changed {
+                    last_sent = Some((percent, megabytes));
+                    progress(InstallProgress::Downloading { percent });
+                }
+            },
+            || {},
+        )
+        .await
+        .map_err(|e| download_error(e, state.stall_timeout()))
+}
+
+/// The first half of an install in the window: downloads the update found by
+/// the last [`check`], checks its signature and keeps it for [`install`]. The
+/// window then looks at what began meanwhile (an online game, say) before it
+/// goes on, as an install closes the app.
+pub async fn download<R: Runtime>(
+    app: &AppHandle<R>,
+    state: &UpdateState,
+    progress: impl Fn(InstallProgress) + Send + Sync + 'static,
+) -> AppResult<()> {
+    self_updating(app)?;
+    keep_download(state, &progress).await
+}
+
+/// [`download`] without the install-kind check. Refused while an install runs.
+pub(crate) async fn keep_download(
+    state: &UpdateState,
+    progress: &(dyn Fn(InstallProgress) + Send + Sync),
+) -> AppResult<()> {
+    let update = state.pending_to_install()?;
+    state.begin_install()?;
+    let result = async {
+        if !state.is_prepared(&update.version) {
+            let bytes = fetch(state, &update, progress).await?;
+            state.set_prepared(&update.version, bytes);
+        }
+        Ok(())
+    }
+    .await;
+    state.installing.store(false, Ordering::SeqCst);
+    result
+}
+
+/// Refuses for a copy that cannot install an update itself, with the reason.
+fn self_updating<R: Runtime>(app: &AppHandle<R>) -> AppResult<()> {
+    let support = install_support_here(app);
+    if support.can_install {
+        return Ok(());
+    }
+    Err(AppError::Update(support.reason.unwrap_or_else(|| {
+        "this copy of 8th Rank cannot update itself".into()
+    })))
+}
+
+/// Downloads the update found by the last [`check`] (unless [`download`] did),
+/// checks its signature, backs up the database and installs it (without the backup only when it
 /// fails and `install_if_backup_fails`). `before_install` runs just before
 /// the new version is put in place. On Windows a successful install closes
 /// the app (the installer reopens it), so this only returns on failure there.
@@ -849,12 +941,7 @@ pub async fn install<R: Runtime>(
     progress: impl Fn(InstallProgress) + Send + Sync + 'static,
     before_install: impl FnOnce() + Send,
 ) -> AppResult<InstalledUpdate> {
-    let support = install_support_here(app);
-    if !support.can_install {
-        return Err(AppError::Update(support.reason.unwrap_or_else(|| {
-            "this copy of 8th Rank cannot update itself".into()
-        })));
-    }
+    self_updating(app)?;
     run_install(
         state,
         install_if_backup_fails,
@@ -895,22 +982,13 @@ where
     I: FnOnce(Update, Vec<u8>) -> F,
     F: Future<Output = AppResult<()>>,
 {
-    let update = state
-        .updates
-        .pending()
-        .ok_or_else(|| AppError::Update("no update to install: check for updates first".into()))?;
-    if state.updates.installing.swap(true, Ordering::SeqCst) {
-        return Err(AppError::Update(
-            "an update is already being installed".into(),
-        ));
-    }
+    let update = state.updates.pending_to_install()?;
+    state.updates.begin_install()?;
     let result = async {
         let backups_dir = state.data_dir.join(db::BACKUPS_DIR_NAME);
         let (from, to) = (update.current_version.clone(), update.version.clone());
 
-        let mut downloaded: u64 = 0;
-        let mut last_sent: Option<(Option<u32>, u64)> = None;
-        // A required update's file was downloaded and verified already.
+        // Downloaded and verified already, by [`download`] or [`prepare`]?
         let prepared = state.updates.take_prepared(&to);
         let download = async {
             if let Some(bytes) = prepared {
@@ -918,28 +996,7 @@ where
                 progress(InstallProgress::Downloading { percent: Some(100) });
                 return Ok(bytes);
             }
-            update
-                .download(
-                    |chunk, total| {
-                        downloaded += chunk as u64;
-                        let percent = total
-                            .filter(|t| *t > 0)
-                            .map(|t| u32::try_from((downloaded * 100 / t).min(100)).unwrap_or(100));
-                        let megabytes = downloaded >> 20;
-                        // At most one message per percent (or per MB while the size is unknown).
-                        let changed = match last_sent {
-                            None => true,
-                            Some((p, mb)) => p != percent || (percent.is_none() && mb != megabytes),
-                        };
-                        if changed {
-                            last_sent = Some((percent, megabytes));
-                            progress(InstallProgress::Downloading { percent });
-                        }
-                    },
-                    || {},
-                )
-                .await
-                .map_err(|e| download_error(e, state.updates.stall_timeout()))
+            fetch(&state.updates, &update, &progress).await
         };
         let backup_path = download_backup_install(
             download,

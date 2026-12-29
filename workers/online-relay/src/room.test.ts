@@ -333,9 +333,11 @@ describe("the rate (5 a second, bursts of 20)", () => {
     await relay.advance(60_000);
     for (let i = 0; i < 20; i++) g.creator.send(sealed("creator", 1, i + 1));
     for (let i = 0; i < 49; i++) g.creator.send("{}"); // dropped: not even read
-    for (let i = 0; i < 20; i++) await g.creator.json("receipt");
+    let stamp: unknown;
+    for (let i = 0; i < 20; i++) stamp = (await g.creator.json("receipt")).stamp;
+    expect(stamp).toBe(T0 + 60_000 + 19); // stamps always rise, and no time told is below one (#77)
     for (let i = 0; i < 49; i++)
-      expect(await g.creator.json("error")).toEqual({ type: "error", code: "rate", now: T0 + 60_000 });
+      expect(await g.creator.json("error")).toEqual({ type: "error", code: "rate", now: stamp });
     for (let i = 0; i < 20; i++) await g.joiner.binary();
     await relay.advance(200); // one token: the next message is accepted, and the drops start again from 0
     await move(g.creator, g.joiner, "creator", 1, 100);
