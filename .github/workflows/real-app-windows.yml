@@ -150,3 +150,23 @@ jobs:
           path: ${{ runner.temp }}/e2e-app
           if-no-files-found: ignore
           retention-days: 14
+
+      # Now and then a page does not answer for a whole test. Pass or fail, for the log: what else the
+      # machine was busy with, to compare with the times of the starts above (#105).
+      - name: What the machine did besides the tests
+        if: always()
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          $boot = (Get-CimInstance Win32_OperatingSystem).LastBootUpTime
+          "Now $(Get-Date -Format s), started $($boot.ToString('s'))"
+          foreach ($source in 'Microsoft-Windows-WindowsUpdateClient', 'Microsoft-Windows-Windows Defender') {
+            "`n${source}:"
+            Get-WinEvent -FilterHashtable @{ ProviderName = $source; StartTime = $boot } -ErrorAction SilentlyContinue |
+              Sort-Object TimeCreated |
+              ForEach-Object { "$($_.TimeCreated.ToString('s')) $($_.Id) $(($_.Message -split '\r?\n')[0])" }
+          }
+          "`nMost processor time since then, in seconds:"
+          Get-CimInstance Win32_Process |
+            Select-Object Name, ProcessId, CreationDate, @{ n = 'Seconds'; e = { [int](($_.KernelModeTime + $_.UserModeTime) / 1e7) } } |
+            Sort-Object Seconds -Descending | Select-Object -First 15 | Format-Table -AutoSize

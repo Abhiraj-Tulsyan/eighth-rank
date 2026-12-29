@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { _android as android, expect } from "@playwright/test";
 import reference from "../src-tauri/tests/fixtures/maia/reference.json" with { type: "json" };
 import { aLegalMove } from "./a-legal-move.mjs";
-import { checkAppFocus } from "./android-focus.mjs";
+import { checkAppFocus, goHome } from "./android-focus.mjs";
 import { capture } from "./android-screens.mjs";
 import { openAppPage } from "./android-webview.mjs";
 export function webviewBounds(activity, windows) {
@@ -1977,7 +1977,7 @@ await exercise("Update from inside the app keeps the games", async ({ p, click, 
     await installerOnTop();
     answer = "whole";
     if (sdk !== 30) {
-      shell("input", "keyevent", "KEYCODE_HOME");
+      await goHome(shell, onTop);
       launch();
       await expect.poll(onTop).toContain(pkg);
       await shot(p, "95-update-question");

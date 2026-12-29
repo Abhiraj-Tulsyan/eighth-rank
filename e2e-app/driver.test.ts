@@ -16,7 +16,7 @@ function fixture() {
   const pending = new Promise<void>((resolve) => {
     finish = resolve;
   });
-  const app = { deleteSession: vi.fn(() => pending) } as unknown as App;
+  const app = { deleteSession: vi.fn(() => pending), on: vi.fn(), execute: vi.fn() } as unknown as App;
   return { driver, stop, app, finish };
 }
 
@@ -223,7 +223,7 @@ describe("desktop test isolation", () => {
   it("allows a slow Windows session handshake once, then restores the normal command deadline", async () => {
     const { driver, app, finish } = fixture();
     vi.spyOn(driver, "startDriver").mockResolvedValue(undefined);
-    vi.spyOn(driver, "saveScreenshot").mockResolvedValue(undefined);
+    vi.spyOn(driver, "saveFailure").mockResolvedValue(undefined);
     const options = { connectionRetryTimeout: 105_000 };
     const waitUntil = vi.fn(async () => {
       throw Error("stop before board checks");
@@ -277,12 +277,12 @@ describe("desktop test isolation", () => {
   it("cleans up a failed engine start and preserves the original error", async () => {
     const { driver, app, stop, finish } = fixture();
     vi.spyOn(driver, "startDriver").mockResolvedValue(undefined);
-    const screenshot = vi.spyOn(driver, "saveScreenshot").mockResolvedValue(undefined);
+    const saved = vi.spyOn(driver, "saveFailure").mockResolvedValue(undefined);
     Object.assign(app, { options: {}, waitUntil: vi.fn().mockRejectedValue(Error("engine failed")) });
     vi.mocked(remote).mockResolvedValueOnce(app);
     finish();
     await expect(driver.launchApp("test-profile")).rejects.toThrow("engine failed");
-    expect(screenshot).toHaveBeenCalledWith(app, "start");
+    expect(saved).toHaveBeenCalledWith(app, "start");
     expect(app.deleteSession).toHaveBeenCalledOnce();
     expect(stop).toHaveBeenCalledOnce();
   });

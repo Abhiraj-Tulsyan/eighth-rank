@@ -165,3 +165,18 @@ describe("Android builds", () => {
     expect(text.indexOf("bash scripts/check-android-stockfish.sh"), text).toBeGreaterThan(install);
   });
 });
+
+describe("Real app (Windows)", () => {
+  it("its last step always says what else the machine was busy with, and never fails the run (#105)", () => {
+    const last = steps(workflow("real-app-windows.yml")).at(-1) ?? "";
+    expect(last).toContain("        if: always()\n        continue-on-error: true\n");
+    for (const needed of [
+      "LastBootUpTime",
+      "'Microsoft-Windows-WindowsUpdateClient'",
+      "'Microsoft-Windows-Windows Defender'",
+      "KernelModeTime",
+    ]) {
+      expect(last).toContain(needed);
+    }
+  });
+});

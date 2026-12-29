@@ -75,6 +75,65 @@ async function cleanupRequest<T>(request: Promise<T>): Promise<T> {
   }
 }
 
+/**
+ * Runs in the page: keeps what it writes to its console from now on, its errors and what each
+ * press hits, for `failureNotes` (WebKitWebDriver has no command that gives them).
+ */
+export function keepConsole(): void {
+  const kept: string[] = [];
+  Object.assign(window, { e2eConsole: kept });
+  const keep = (kind: string, ...said: unknown[]) =>
+    kept.push(`${new Date().toISOString()} ${kind}: ${said.map(String).join(" ")}`);
+  for (const kind of ["log", "info", "warn", "error"] as const) {
+    // biome-ignore lint/suspicious/noConsole: what it says is kept here, and still goes to the console
+    const write = console[kind].bind(console);
+    console[kind] = (...said: unknown[]) => {
+      keep(kind, ...said);
+      write(...said);
+    };
+  }
+  addEventListener("error", (event) => keep("uncaught", event.message));
+  addEventListener("unhandledrejection", (event) => keep("unhandled rejection", event.reason));
+  addEventListener(
+    "pointerdown",
+    (event) => keep("pressed", (event.target as Element).outerHTML.slice(0, 200)),
+    true,
+  );
+}
+
+/**
+ * Runs in the page: what a failed test needs besides its picture. The element it looked for last (its
+ * HTML, whether it can be used, where it is and what a click there would hit), `keepConsole`'s, the page.
+ */
+export function failureNotes(selector: string): string {
+  const tag = (el: Element | null) => el?.outerHTML.slice(0, 500) ?? "nothing";
+  const state = () => {
+    const el = selector.startsWith("/")
+      ? (document.evaluate(selector, document, null, XPathResult.FIRST_ORDERED_NODE_TYPE)
+          .singleNodeValue as Element | null)
+      : document.querySelector(selector);
+    if (!el) return "It is not in the page.";
+    const { x, y, width, height } = el.getBoundingClientRect();
+    return [
+      tag(el),
+      `${el.matches(":disabled") ? "disabled" : "not disabled"}, ${width} × ${height} at ${x}, ${y}`,
+      `At its centre: ${tag(document.elementFromPoint(x + width / 2, y + height / 2))}`,
+    ].join("\n");
+  };
+  let looked: string;
+  try {
+    looked = state();
+  } catch (err) {
+    looked = String(err);
+  }
+  const kept = (window as { e2eConsole?: string[] }).e2eConsole ?? ["(not kept: the page was loaded again)"];
+  return [
+    `Looked for last: ${selector}\n${looked}`,
+    `Console, errors and presses:\n${kept.join("\n")}`,
+    `The page:\n${document.body.outerHTML}`,
+  ].join("\n\n");
+}
+
 // A closing driver can refuse connections while the OS still holds its
 // address. Probe the operation the next driver needs (Windows error 10048).
 function canBind(port: number): Promise<boolean> {
@@ -154,6 +213,8 @@ export class AppDriver {
   /** The data home of the app tauri-driver launches now. */
   private currentHome: string | null = null;
   private currentEnv: Record<string, string> = {};
+  /** The selector the running app was asked for last. */
+  private lookedFor = "";
 
   constructor(ports: { port: number; nativePort: number }, binary: string = APP_BINARY) {
     this.port = ports.port;
@@ -302,6 +363,13 @@ export class AppDriver {
     );
     try {
       app.options.connectionRetryTimeout = 30_000;
+      // An element is asked for by `using` and `value`; helpers such as `text` pass a script its selector.
+      app.on("command", ({ body }) => {
+        const { using, value, args } = (body ?? {}) as { using?: string; value?: string; args?: unknown[] };
+        const asked = using ? value : args?.[0];
+        if (typeof asked === "string") this.lookedFor = asked;
+      });
+      await app.execute(keepConsole);
       await timed("engine ready", () =>
         app.waitUntil(async () => (await text(app, '[data-testid="engine-status"]')).endsWith("ready"), {
           timeout: 30_000,
@@ -329,26 +397,30 @@ export class AppDriver {
   }
 
   /**
-   * A screenshot of the app, saved in its data folder as `failed-<what>.png`
-   * (CI uploads the tests' data folders when a run fails). Never throws, and
-   * gives up after 10 s (a hung window): a missing screenshot must not hide, or
-   * hold up, the failure it was taken for.
+   * A screenshot of the app, saved in its data folder as `failed-<what>.png`, and its
+   * `failureNotes` beside it as `.txt` (CI uploads the tests' data folders when a run fails).
+   * Never throws, and gives up on each after 10 s (a hung window): what is missing must not
+   * hide, or hold up, the failure it was saved for.
    */
-  async saveScreenshot(app: App, what: string): Promise<void> {
+  async saveFailure(app: App, what: string): Promise<void> {
     if (!this.currentHome) return;
-    const file = join(this.currentHome, `failed-${what.replace(/[^\w-]+/g, "-").slice(0, 80)}.png`);
-    try {
-      const shot = await cleanupRequest(app.takeScreenshot());
-      writeFileSync(file, Buffer.from(shot, "base64"));
-      console.warn(`[real-app] screenshot of the failure: ${file}`);
-    } catch (err) {
-      console.warn(`[real-app] no screenshot of the failure: ${String(err)}`);
+    const file = join(this.currentHome, `failed-${what.replace(/[^\w-]+/g, "-").slice(0, 80)}`);
+    for (const [ending, read] of [
+      [".png", async () => Buffer.from(await app.takeScreenshot(), "base64")],
+      [".txt", () => app.execute(failureNotes, this.lookedFor)],
+    ] as const) {
+      try {
+        writeFileSync(file + ending, await cleanupRequest<string | Buffer>(read()));
+        console.warn(`[real-app] saved from the failure: ${file}${ending}`);
+      } catch (err) {
+        console.warn(`[real-app] not saved from the failure: ${file}${ending}: ${String(err)}`);
+      }
     }
   }
 
   /**
    * Closes the app and everything tauri-driver started (webdriver, app, engines).
-   * After a failed test, a screenshot of the app as the test left it is saved first.
+   * After a failed test, the app as the test left it is saved first (`saveFailure`).
    */
   async closeApp(app: App | undefined): Promise<void> {
     this.closed++;
@@ -356,13 +428,13 @@ export class AppDriver {
     await this.dispose(app, test?.result?.state === "fail" ? test.name : undefined);
   }
 
-  private async dispose(app: App | undefined, screenshot?: string): Promise<void> {
+  private async dispose(app: App | undefined, failed?: string): Promise<void> {
     // A timed-out Vitest hook can resume after another test has begun.
     // It owns only the child process it started closing.
     const owner = this.driver;
     if (!owner) return this.stopping;
     try {
-      if (app && screenshot) await this.saveScreenshot(app, screenshot);
+      if (app && failed) await this.saveFailure(app, failed);
       if (app && this.driver === owner)
         await timed("close the app (end the session)", () => cleanupRequest(app.deleteSession()));
     } catch (err) {

@@ -32,3 +32,14 @@ export async function checkAppFocus(device, pkg, target, timeout = 15000) {
     )
     .toContain(component);
 }
+
+/**
+ * Presses Home and waits for the home screen. Android notes the key and lets `input` come back, then does
+ * the work (PhoneWindowManager posts it): an app opened in between ends up behind the home screen (#161).
+ */
+export async function goHome(shell, onTop) {
+  shell("input", "keyevent", "KEYCODE_HOME");
+  await expect
+    .poll(onTop, { timeout: 60000, message: "the home screen after the Home key" })
+    .toMatch(/launcher/i);
+}

@@ -1,6 +1,6 @@
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
-import { checkAppFocus } from "./android-focus.mjs";
+import { checkAppFocus, goHome } from "./android-focus.mjs";
 
 const pkg = "org.eighthrank.chess.debug";
 const app = `mCurrentFocus=Window{123 u0 ${pkg}/org.eighthrank.chess.MainActivity}`;
@@ -57,4 +57,20 @@ test("an Android hang fails even if the app would regain focus next", async () =
   const device = { serial: () => "emulator-5584", shell: () => windows.shift() };
   await assert.rejects(checkAppFocus(device, pkg, "--emulators"), /Android ANR on emulator-5584/);
   assert.equal(windows.length, 1);
+});
+
+test("an app opened after Home stays in front, however late a busy phone handles the key (#161)", async () => {
+  // The key is handled at the third look at the phone; `input` has come back long before.
+  const screens = ["com.google.android.packageinstaller/.InstallStart"];
+  let looks = 0;
+  const onTop = () => {
+    if (++looks === 3) screens.push("com.google.android.apps.nexuslauncher/.NexusLauncherActivity");
+    return `topResumedActivity=ActivityRecord{1 u0 ${screens.at(-1)} t2}`;
+  };
+  const keys = [];
+  await goHome((...command) => keys.push(command.join(" ")), onTop);
+  screens.push(`${pkg}/org.eighthrank.chess.MainActivity`); // The app is opened.
+  for (let i = 0; i < 3; i++) onTop();
+  assert.deepEqual(keys, ["input keyevent KEYCODE_HOME"]);
+  assert.match(onTop(), new RegExp(pkg));
 });

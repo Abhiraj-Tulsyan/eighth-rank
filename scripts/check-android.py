@@ -48,15 +48,17 @@ def check_metadata(direct, play, config):
 # bundle has neither the permissions nor the code (app/build.gradle.kts).
 UPDATE_PERMISSIONS = {'android.permission.' + name for name in (
     'REQUEST_INSTALL_PACKAGES', 'UPDATE_PACKAGES_WITHOUT_USER_ACTION')}
-UPDATE_CODE = b'org.eighthrank.chess.UPDATE_ANSWER.'
+# Our code by a text of its own, and Android's installer by its class, which any code that uses it names.
+UPDATE_CODE = {b'org.eighthrank.chess.UPDATE_ANSWER.', b'Landroid/content/pm/PackageInstaller$Session;'}
 
 
 def check_update(name, manifest, archive, wanted):
     asked = {e.get(ANDROID + 'name') for e in manifest.iter() if e.tag.startswith('uses-permission')}
     if asked & UPDATE_PERMISSIONS != (UPDATE_PERMISSIONS if wanted else set()):
         raise ValueError(f'The {name} asks for the wrong update permissions: {sorted(asked & UPDATE_PERMISSIONS)}')
-    code = [file for file in archive.namelist() if file.endswith('.dex')]
-    if not code or any(UPDATE_CODE in archive.read(file) for file in code) != wanted:
+    code = [archive.read(file) for file in archive.namelist() if file.endswith('.dex')]
+    found = {text for text in UPDATE_CODE if any(text in dex for dex in code)}
+    if not code or found != (UPDATE_CODE if wanted else set()):
         raise ValueError(f'The {name} must {"" if wanted else "not "}hold the code that installs an update')
 
 
