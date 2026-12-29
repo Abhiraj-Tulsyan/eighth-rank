@@ -665,6 +665,48 @@ describe("autosave", () => {
       await nothingComesBack(rows);
     });
 
+    it("a deletion that fails while a rematch is being saved keeps the result that waited", async () => {
+      const { save, remove, rows, answer } = await savingAgain();
+      let fail = () => {};
+      remove.mockImplementationOnce(
+        () =>
+          new Promise<boolean>(
+            (_, reject) => (fail = () => reject(new Error("database is locked"))),
+          ) as never,
+      );
+      store().resign();
+      store().playAgain();
+      store().tryMove("d2", "d4");
+      let rematchSaved = () => {};
+      save.mockImplementationOnce(
+        () => new Promise<string>((resolve) => (rematchSaved = () => resolve("rematch"))),
+      );
+      const deleted = expect(deleteGame(row)).rejects.toThrow("database is locked");
+      answer.done();
+      // The rematch's save has passed the result over: its game is being deleted.
+      await vi.waitFor(() => expect(save).toHaveBeenCalledTimes(3));
+      await vi.waitFor(() => expect(remove).toHaveBeenCalledOnce());
+      fail();
+      await deleted;
+      expect(rows.get("g")?.status).toBe("in_progress");
+      rematchSaved();
+      await vi.waitFor(() => expect(rows.get("g")?.status).toBe("finished"));
+    });
+
+    it("asked for twice at once, it is deleted once, and what the first answers counts for both", async () => {
+      const { save, remove, rows, answer } = await savingAgain();
+      const both = [deleteGame(row), deleteGame(row)];
+      store().tryMove("g1", "f3");
+      answer.done();
+      await Promise.all(both);
+      expect(remove).toHaveBeenCalledOnce();
+      expect(save).toHaveBeenCalledTimes(2);
+      await nothingComesBack(rows);
+      // Later (brought back by a backup), it can be deleted again.
+      await deleteGame(row);
+      expect(remove).toHaveBeenCalledTimes(2);
+    });
+
     it("another game's save is left alone, and the same game brought back by a backup is saved", async () => {
       const { rows, answer } = await savingAgain();
       const kept = record(toGameInput(store(), "x"), "g");
@@ -678,6 +720,27 @@ describe("autosave", () => {
       await settled();
       expect(rows.get("g")).toMatchObject({ id: "g", plyCount: 3 });
     });
+  });
+
+  it("a game deleted before the answer to its first save has come stays deleted", async () => {
+    const rows = new Set<string>();
+    let answer = () => {};
+    mockCommands({ gamesDelete: (({ id }: { id: string }) => rows.delete(id)) as never });
+    const save = vi.fn((input: GameInput) => {
+      rows.add(input.id ?? "g"); // Written, so Games lists it already.
+      return input.id ? Promise.resolve(input.id) : new Promise<string>((done) => (answer = () => done("g")));
+    });
+    stop = startAutosave({ save, engineName: () => "x" });
+    computerGame();
+    store().tryMove("e2", "e4");
+    computerReplies("e7e5"); // It would be saved next, under the id that comes.
+    const deleted = deleteGame({ id: "g", onlineGameId: null });
+    await new Promise((later) => setTimeout(later));
+    answer();
+    await deleted;
+    await vi.waitFor(() => expect(useAutosaveStore.getState().saving).toBe(false));
+    expect([...rows]).toEqual([]);
+    expect(save).toHaveBeenCalledOnce();
   });
 
   it("shows a save failure and clears it after the next success", async () => {

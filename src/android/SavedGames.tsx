@@ -9,7 +9,7 @@ import { ChesscomSyncBar } from "@/features/imports/ChesscomSyncBar";
 import { type ChesscomDetails, chesscomDetails, outcomeFor } from "@/features/imports/chesscomGames";
 import { timeControlLabel, useChesscomStore } from "@/features/imports/chesscomStore";
 import { OutcomeMark } from "@/features/imports/OutcomeMark";
-import { boardsShown, useOnlineStore } from "@/features/online/onlineStore";
+import { boardsShown, gameOpen, useOnlineStore } from "@/features/online/onlineStore";
 import { commands, type GameSummary_Serialize as Summary } from "@/lib/bindings";
 import { copyText } from "@/lib/clipboard";
 import { allowed, useFamily } from "@/lib/family";
@@ -57,14 +57,7 @@ export function SavedGames({
   const [search, setSearch] = useState("");
   const [selected, setSelected] = useState<Summary | null>(null);
   // As on a computer, but a finished board that Play does not show cannot be left either.
-  const boardOpen = useOnlineStore(
-    (s) =>
-      !!selected?.onlineGameId &&
-      Object.values(s.boards).some(
-        ({ session }) =>
-          session?.onlineGameId === selected.onlineGameId && !(session.ended && !boardsShown(s)),
-      ),
-  );
+  const boardOpen = useOnlineStore((s) => gameOpen(s, selected?.onlineGameId, true));
   const [confirm, setConfirm] = useState(false);
   const [notice, setNotice] = useState("");
   const [rows, setRows] = useState<Summary[]>([]);
@@ -292,7 +285,7 @@ export function SavedGames({
               </Button>
               {boardOpen && (
                 <Text size="sm" c="dimmed">
-                  This game's online board is still open. Finish the game and leave its board first.
+                  This online game is still open. Go back to it, finish it and leave its board first.
                 </Text>
               )}
               <Button disabled={boardOpen} color="red" variant="light" onClick={() => setConfirm(true)}>

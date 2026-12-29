@@ -211,7 +211,8 @@ installed. There is no Later and no ×; Escape and clicks outside do nothing; th
 not drawn underneath. The window says "Update required. This version of 8th Rank has a problem
 that is fixed in X.Y.Z. It must be updated before you can go on.", shows the release notes, and
 offers **Update now** (the usual install: the download checked, the data backed up first,
-"Install without a backup" after a failed backup, then Restart now) and **Quit**. It is meant for
+"Install without a backup" after a failed backup, then Restart now) and **Quit**. A game that could
+not be saved is still kept: the window offers **Retry save**, and Update now waits for it. It is meant for
 a hole that must be closed everywhere at once, such as a way to cheat in online games.
 
 **How to mark a release required:** in its CHANGELOG section, a heading of its own, exactly

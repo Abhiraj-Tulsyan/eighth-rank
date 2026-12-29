@@ -26,6 +26,7 @@
 import { create } from "zustand";
 import { useSettingsStore } from "@/features/settings/settingsStore";
 import { onTestReset } from "@/lib/resettable";
+import { savesDone, unsavedGame } from "./unsaved";
 import {
   type AvailableUpdate,
   type InstalledUpdate,
@@ -86,7 +87,7 @@ interface UpdateStore {
    * without it only if it fails again.
    */
   install(withoutBackup?: boolean): Promise<void>;
-  /** "Restart now", after an install. */
+  /** "Restart now", after an install (not while a game could not be saved). */
   restart(): Promise<void>;
   dismissNotice(): void;
   /**
@@ -248,6 +249,10 @@ export const useUpdateStore = create<UpdateStore>()((set, get) => {
       set({ status: { kind: "installing", update, step: "downloading", percent: null } });
       // A required update being confirmed: its verified download is used, not fetched again.
       if (confirmation) await confirmation;
+      // Installing closes the app: a save that is running ends first, and a game that could not be
+      // saved keeps the update waiting (Settings → Updates says so, with Retry save).
+      await savesDone();
+      if (unsavedGame()) return set({ status });
       try {
         const result = await updater().install(
           (step) =>
@@ -277,6 +282,8 @@ export const useUpdateStore = create<UpdateStore>()((set, get) => {
     async restart() {
       const status = get().status;
       if (status.kind !== "installed" && status.kind !== "restartFailed") return;
+      await savesDone();
+      if (unsavedGame()) return;
       try {
         await updater().restart();
       } catch (err) {

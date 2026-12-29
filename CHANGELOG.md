@@ -37,7 +37,8 @@ All notable changes are listed here. The format follows
 - Taking back a move after a game against the computer has ended keeps the finished game in Games.
   Playing on is a new game. Before, the result was lost.
 - A game you delete in Games no longer comes back when a move of it was just being saved.
-- When a game could not be saved, you can try again from its own board.
+- When a game could not be saved, you can try again from its own board, and an update waits until
+  it is saved. Before, the update closed 8th Rank and the game was lost.
 - My puzzles: a page left open overnight counts the puzzles due today, and a move the engine could
   not check no longer counts as wrong.
 - Sessions: an answer in the last moment of a puzzle round counts, also on a slow connection, and

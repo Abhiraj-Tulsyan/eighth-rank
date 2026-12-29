@@ -4,9 +4,10 @@ import { mockIPC } from "@tauri-apps/api/mocks";
 import { act, fireEvent, screen } from "@testing-library/react";
 import { createElement } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { PhoneUpdate, UNSAVED, updatePhone } from "@/android/PhoneUpdate";
+import { PhoneUpdate, updatePhone } from "@/android/PhoneUpdate";
 import { gameFromPgn } from "@/features/game/pgn";
 import { deleteGame } from "@/features/games/deleteGame";
+import { UNSAVED } from "@/features/updates/unsaved";
 import { type GameInput, mockCommands } from "@/lib/bindings";
 import { installOnlineMock, type OnlineHooks } from "@/test/e2e/onlineMock";
 import { oneBoard } from "@/test/onlineOneBoard";
@@ -570,6 +571,15 @@ describe("saving", () => {
       expect(useOnlineSaves.getState().unsaved).toBe(0);
       useOnlineSaves.getState().retry();
       expect(answers).toEqual([]);
+    });
+
+    it("is no longer counted as unsaved once it is deleted", async () => {
+      const id = session().onlineGameId;
+      await leave();
+      while (answers.length) await answer("fail");
+      expect(useOnlineSaves.getState().unsaved).toBe(1);
+      await deleteIt(id);
+      expect(useOnlineSaves.getState().unsaved).toBe(0);
     });
 
     it("a rematch deleted in Games before its save began does not come back", async () => {

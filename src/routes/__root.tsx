@@ -22,15 +22,6 @@ function GameServices() {
           if (s.connection !== prev.connection) listener();
         }),
     });
-    const stopAutosave = startAutosave({
-      engineName: () => {
-        const { engines } = useAppStore.getState();
-        return engineDisplayName(
-          useEngineStore.getState().status,
-          engines.find((e) => e.isBundled)?.name ?? engines[0]?.name,
-        );
-      },
-    });
     const stopAnalysis = startAnalysis({
       engine: () =>
         analysisEngine(useAppStore.getState().engines, useSettingsStore.getState().settings.analysisEngineId),
@@ -46,12 +37,30 @@ function GameServices() {
         };
       },
     });
+    return () => {
+      stopComputer();
+      stopAnalysis();
+    };
+  }, []);
+  return null;
+}
+
+/** Saves the games. Not a part of the layout: a required update takes that away (AppLayout.tsx), never these. */
+function SavingServices() {
+  useEffect(() => {
+    const stopAutosave = startAutosave({
+      engineName: () => {
+        const { engines } = useAppStore.getState();
+        return engineDisplayName(
+          useEngineStore.getState().status,
+          engines.find((e) => e.isBundled)?.name ?? engines[0]?.name,
+        );
+      },
+    });
     // Online play: flag claims, saving its games, the game saved to return to.
     const stopOnline = startOnlineService();
     return () => {
-      stopComputer();
       stopAutosave();
-      stopAnalysis();
       stopOnline();
     };
   }, []);
@@ -82,11 +91,14 @@ function RootLayout() {
   if (!info) return <LoadingScreen />;
   if (!info.database.ok) return <DatabaseErrorScreen info={info} />;
   return (
-    <AppLayout>
-      <GameServices />
-      <StartupChecks />
-      <Outlet />
-    </AppLayout>
+    <>
+      <SavingServices />
+      <AppLayout>
+        <GameServices />
+        <StartupChecks />
+        <Outlet />
+      </AppLayout>
+    </>
   );
 }
 

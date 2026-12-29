@@ -19,12 +19,13 @@ import { useDebouncedValue, useMediaQuery } from "@mantine/hooks";
 import { IconChartLine, IconCopy, IconPlayerPlay, IconSearch, IconTrash } from "@tabler/icons-react";
 import { useLocation, useNavigate } from "@tanstack/react-router";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { useShallow } from "zustand/react/shallow";
 import { useGameStore } from "@/features/game/gameStore";
 import { ChesscomSyncBar } from "@/features/imports/ChesscomSyncBar";
 import { chesscomDetails, outcomeFor } from "@/features/imports/chesscomGames";
 import { timeControlLabel, useChesscomStore } from "@/features/imports/chesscomStore";
 import { OutcomeMark } from "@/features/imports/OutcomeMark";
-import { useOnlineStore } from "@/features/online/onlineStore";
+import { gameOpen, useOnlineStore } from "@/features/online/onlineStore";
 import { commands, type GameOpponent, type GameSummary } from "@/lib/bindings";
 import { copyText } from "@/lib/clipboard";
 import { deleteGame } from "./deleteGame";
@@ -221,11 +222,12 @@ function GamesList({
     }
   };
 
-  // An online game is saved again whenever its board changes (a move, a new name): while the board
-  // is open the game cannot be deleted.
-  const boards = useOnlineStore((s) => s.boards);
-  const boardOpen = (g: GameSummary) =>
-    !!g.onlineGameId && Object.values(boards).some((b) => b.session?.onlineGameId === g.onlineGameId);
+  // An online game is saved again whenever its board changes (a move, a new name): while it is open
+  // it cannot be deleted.
+  const online = useOnlineStore(
+    useShallow(({ boards, kept, order, hidden }) => ({ boards, kept, order, hidden })),
+  );
+  const boardOpen = (g: GameSummary) => gameOpen(online, g.onlineGameId);
 
   const chesscom = filter === "chesscom";
   return (
@@ -446,7 +448,7 @@ function GamesList({
                             disabled={boardOpen(g)}
                             title={
                               boardOpen(g)
-                                ? "This game's online board is still open. Finish the game and leave its board first."
+                                ? "This online game is still open. Go back to it, finish it and leave its board first."
                                 : undefined
                             }
                             onClick={() => setToDelete(g)}

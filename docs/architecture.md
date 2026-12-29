@@ -537,6 +537,8 @@ a required update (any check)
            the version in latest.json and HEAD the package
          ◄── {version, confirmed: downloaded | published} (blocks) | error (stays usable)
 "Download and install"
+  the window waits for a save that is running; a game that could not be saved keeps the update
+  waiting (Retry save), as does "Restart now" (src/features/updates/unsaved.ts, the phone's too)
   window ──update_install(progress channel)──► Rust:
            1. download the file for this install type, with progress (given
               up when nothing arrives for 60 s, so it never hangs; connecting

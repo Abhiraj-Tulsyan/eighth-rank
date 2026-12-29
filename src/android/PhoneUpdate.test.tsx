@@ -10,10 +10,11 @@ import { useOnlineSaves } from "@/features/online/onlineService";
 import { useOnlineStore } from "@/features/online/onlineStore";
 import { useClassroom } from "@/features/sessions/classroom";
 import { SessionsPage } from "@/features/sessions/SessionsPage";
+import { UNSAVED } from "@/features/updates/unsaved";
 import { setLinkOpener } from "@/lib/links";
 import { installOnlineMock } from "@/test/e2e/onlineMock";
 import { renderWithMantine } from "@/test/render";
-import { PhoneUpdate, UNSAVED, UPDATE_BLOCKED, updatePhone } from "./PhoneUpdate";
+import { PhoneUpdate, UPDATE_BLOCKED, updatePhone } from "./PhoneUpdate";
 
 type Install = { percent: (n: number) => void; fail: (code: string) => void; done: () => void };
 
@@ -50,7 +51,7 @@ function android(others: Record<string, () => unknown> = {}) {
       });
     });
   });
-  return { calls, installs, stopped };
+  return { calls, installs, ids, stopped };
 }
 const update = () => screen.findByRole("dialog", { name: "Update 8th Rank" });
 /** The dialog fades in. */
@@ -86,6 +87,13 @@ describe("updating the GitHub copy", () => {
     fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
     await closed();
     expect(calls).toEqual(["check", "install", "ask"]);
+  });
+
+  it("has a number that no update of an earlier window had (Rust keeps the cancelled ones)", async () => {
+    vi.useFakeTimers({ toFake: ["Date"], now: 5_000 });
+    const { ids } = android();
+    act(() => void updatePhone());
+    await waitFor(() => expect(ids).toEqual([5_000]));
   });
 
   it("Android's refusal stays, also when it comes before the end of the download is told", async () => {

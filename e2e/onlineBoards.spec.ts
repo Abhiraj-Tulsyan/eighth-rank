@@ -900,7 +900,7 @@ test.describe("the Games list", () => {
     await expect(bin).toBeDisabled();
     await expect(bin).toHaveAttribute(
       "title",
-      "This game's online board is still open. Finish the game and leave its board first.",
+      "This online game is still open. Go back to it, finish it and leave its board first.",
     );
     // Over, its board still open: as before.
     await on(page, 1, "friendResigns");

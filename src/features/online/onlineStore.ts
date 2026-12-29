@@ -546,6 +546,28 @@ export const parallelShown = (s: Pick<OnlineStore, "order" | "boards">, view: On
 export const toReturnTo = (s: Pick<OnlineStore, "order" | "hidden" | "kept">): number =>
   (s.hidden ? s.order.length : 0) + s.kept.filter((k) => !k.running).length;
 
+/** A game that trouble at the relay (or in 8th Rank) ended before it was over: it can go on later. */
+const canGoOn = (s: Session): boolean =>
+  !isFinal(s) && (s.ended?.kind === "relayError" || s.ended?.kind === "stopped");
+
+/**
+ * Whether an online game can still be saved again, by a move, its result or its board's new name: it
+ * is on a board, or kept to return to. On a phone (`phone`) a board that Play does not show and whose
+ * game is over cannot be left, so it does not count.
+ */
+export const gameOpen = (
+  s: Pick<OnlineStore, "boards" | "kept" | "order" | "hidden">,
+  onlineGameId: string | null | undefined,
+  phone = false,
+): boolean =>
+  !!onlineGameId &&
+  (s.kept.some((k) => !k.running && k.saved.onlineGameId === onlineGameId) ||
+    Object.values(s.boards).some(
+      ({ session }) =>
+        session?.onlineGameId === onlineGameId &&
+        !(phone && session.ended && !canGoOn(session) && !boardsShown(s)),
+    ));
+
 /** The turn a game is at: its ply count and the side to move. */
 const turnKeyOf = (state: OnlineGameState) => `${state.game.moves.length}:${sideToMove(state) ?? "-"}`;
 
@@ -1476,7 +1498,7 @@ export const useOnlineStore = create<OnlineStore>()((set, get) => {
       removeBoard(id);
       set({ confirmLeave: null });
       // After a problem at the relay (or in 8th Rank) the game stays saved, to return to later.
-      if (s && !isFinal(s) && (s.ended?.kind === "relayError" || s.ended?.kind === "stopped")) {
+      if (s && canGoOn(s)) {
         const saved = {
           role: s.role,
           game: s.game,
@@ -1487,8 +1509,10 @@ export const useOnlineStore = create<OnlineStore>()((set, get) => {
         };
         set({ kept: [...get().kept, { id, name: b.name, saved, running: false }] });
       }
-      // Nothing more to tell Rust when the room is over.
-      if (s ? s.ended : b.waiting?.end) return;
+      // Nothing more to tell Rust when the room is over, but for a finished game: Rust still keeps one
+      // that ended with the relay's trouble, and would open it again at the next start.
+      const over = s ? s.ended : b.waiting?.end;
+      if (over && !(s && isFinal(s) && over.kind === "relayError")) return;
       await online()
         .leave(id)
         .catch((err: unknown) => console.warn("could not leave the online game:", message(err)));

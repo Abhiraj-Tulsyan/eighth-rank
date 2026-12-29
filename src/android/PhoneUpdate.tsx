@@ -9,6 +9,7 @@ import { callOpen, useCallStore } from "@/features/online/callStore";
 import { useOnlineSaves } from "@/features/online/onlineService";
 import { onlineGameInProgress, useOnlineStore } from "@/features/online/onlineStore";
 import { useClassroom } from "@/features/sessions/classroom";
+import { savesDone, UNSAVED, unsavedGame, useSaving, useUnsavedGame } from "@/features/updates/unsaved";
 import { RELEASES_URL } from "@/lib/links";
 import { onTestReset } from "@/lib/resettable";
 import { androidUpdate, cancelUpdate, requestUpdate } from "./phoneServices";
@@ -23,7 +24,6 @@ type Step =
   | { kind: "failed"; reason: string; busy?: boolean; github?: boolean };
 
 export const usePhoneUpdate = create<{ step: Step | null }>()(() => ({ step: null }));
-onTestReset(() => usePhoneUpdate.setState({ step: null }));
 
 /** Android's part has begun with these, so this copy is not from Google Play (android.rs). */
 const REASONS: Record<string, string> = {
@@ -42,32 +42,21 @@ export const updateBlocked = () =>
   useClassroom.getState().phase !== "idle" ||
   callOpen(useCallStore.getState());
 export const UPDATE_BLOCKED = "Finish your online game, call or session before updating.";
-export const UNSAVED = "A game is not saved yet, and an update closes 8th Rank.";
-const localUnsaved = (s: ReturnType<typeof useAutosaveStore.getState>) => !!s.error || s.unsavedPrevious > 0;
 
 /** What an update must wait for now, if anything. */
 function inTheWay(): Step | null {
   if (updateBlocked()) return { kind: "failed", reason: UPDATE_BLOCKED, busy: true };
-  const unsaved = localUnsaved(useAutosaveStore.getState()) || useOnlineSaves.getState().unsaved > 0;
-  return unsaved ? { kind: "unsaved" } : null;
+  return unsavedGame() ? { kind: "unsaved" } : null;
 }
-
-/** A save is running, on the board or online: it ends as saved, or as one that failed. */
-const saving = () => useAutosaveStore.getState().saving || useOnlineSaves.getState().saving;
-const savesDone = () =>
-  new Promise<void>((done) => {
-    const look = () => {
-      if (saving()) return;
-      for (const off of stop) off();
-      done();
-    };
-    const stop = [useAutosaveStore, useOnlineSaves].map((store) => store.subscribe(look));
-    look();
-  });
 
 /** The update whose messages count, by its number: none once it is over, closed or cancelled. */
 let run: number | null = null;
 let lastRun = 0;
+onTestReset(() => {
+  run = null;
+  lastRun = 0;
+  usePhoneUpdate.setState({ step: null });
+});
 /** Update, from Settings, Online and Sessions. Google Play copies get their page, others the APK from GitHub. */
 export async function updatePhone() {
   // Never a number used before, also when the window was loaded again (Rust keeps the cancelled ones).
@@ -145,11 +134,11 @@ export function PhoneUpdate() {
 /** Goes on to Update once the game is saved. */
 function Unsaved() {
   // Nothing is saved before the last save has ended.
-  const local = useAutosaveStore((s) => s.saving || localUnsaved(s));
-  const online = useOnlineSaves((s) => s.saving || s.unsaved > 0);
+  const saving = useSaving();
+  const unsaved = useUnsavedGame();
   return (
     <Stack>
-      {local || online ? (
+      {saving || unsaved ? (
         <>
           <Alert color="yellow">{UNSAVED}</Alert>
           <RetrySave />

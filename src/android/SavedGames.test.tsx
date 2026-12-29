@@ -99,7 +99,7 @@ it("an online game cannot be deleted before its board is left, also when the fri
   await press("Saved game actions");
   const button = await screen.findByRole("button", { name: "Delete game" });
   expect(button).toBeDisabled();
-  expect(screen.getByText(/^This game's online board is still open\./)).toBeInTheDocument();
+  expect(screen.getByText(/^This online game is still open\./)).toBeInTheDocument();
   disk.full = false;
   await act(leaveBoard);
   await settle();
@@ -107,3 +107,48 @@ it("an online game cannot be deleted before its board is left, also when the fri
   expect(button).toBeEnabled();
   stop();
 });
+
+/** An online game (1. e4 e5) stopped by trouble at the relay: it can go on later. */
+async function stoppedByTheRelay() {
+  const { backend, hooks } = installOnlineMock(new URLSearchParams());
+  setOnlineBackend(backend);
+  const rows = new Map<string, GameInput>();
+  mockCommands({
+    settingsSet: () => null,
+    gamesList: () =>
+      [...rows].map(([onlineGameId, game]) => ({ ...game, id: "a", online: true, onlineGameId })) as never,
+    gamesSaveOnline: ({ input, onlineGameId }) => {
+      rows.set(onlineGameId, input);
+      return "a";
+    },
+  });
+  const stop = startOnlineService();
+  await act(() => oneBoard().createGame({ timeControl: { minutes: 5, increment: 3 }, color: "white" }));
+  await settle();
+  act(() => hooks.friendJoins());
+  await settle();
+  act(() => void oneBoard().tryMove("e2", "e4"));
+  await settle();
+  act(() => void hooks.friendMove("e7e5"));
+  await settle();
+  return { stop, trouble: () => act(() => hooks.end({ kind: "relayError" })) };
+}
+
+it.each(["left", "hidden"])(
+  "an online game to go on with later cannot be deleted before it is over (%s)",
+  async (how) => {
+    const { stop, trouble } = await stoppedByTheRelay();
+    if (how === "hidden") await act(leaveBoard); // Mid-game: only hides it.
+    trouble();
+    await settle();
+    if (how === "left") await act(leaveBoard);
+    const { kept, hidden } = useOnlineStore.getState();
+    expect({ kept: kept.length, hidden }).toEqual(
+      how === "left" ? { kept: 1, hidden: false } : { kept: 0, hidden: true },
+    );
+    list();
+    await press("Saved game actions");
+    expect(await screen.findByRole("button", { name: "Delete game" })).toBeDisabled();
+    stop();
+  },
+);

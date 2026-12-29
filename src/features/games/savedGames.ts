@@ -189,7 +189,8 @@ export function startAutosave(deps: AutosaveDeps): () => void {
     },
     async hold(id) {
       held.add(id);
-      if (writing?.id === id) await writing.ended;
+      // A first save has no row's id yet: it can be this game's.
+      if (writing && (writing.id ?? id) === id) await writing.ended;
       return (deleted) => {
         held.delete(id);
         if (!active) return;
@@ -246,6 +247,8 @@ export function startAutosave(deps: AutosaveDeps): () => void {
       saving = false;
       writing = null;
       if (active) useAutosaveStore.setState({ saving: false, unsavedPrevious: previousCount() });
+      // One whose deletion failed while another game was being saved: it was passed over.
+      if ([...pending.values()].some(({ state }) => !held.has(state.savedId ?? ""))) void flush();
     }
   }
 

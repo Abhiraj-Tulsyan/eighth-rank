@@ -29,7 +29,8 @@ import { onlineGameInProgress, useOnlineStore } from "@/features/online/onlineSt
 import { useSessionInProgress } from "@/features/sessions/classroom";
 import { useNameAskStore } from "@/features/settings/NameAsk";
 import { openLink } from "@/lib/links";
-import { INSTALL_SAFETY, Installed, Installing, ReleaseNotes } from "./UpdateSection";
+import { INSTALL_SAFETY, Installed, Installing, ReleaseNotes, UnsavedGame } from "./UpdateSection";
+import { useUnsavedGame } from "./unsaved";
 import type { AvailableUpdate } from "./updater";
 import { type RequiredState, useUpdateStore } from "./updateStore";
 
@@ -89,6 +90,7 @@ export function useRequiredBlock(): Ready | null {
 function SelfUpdate({ update }: { update: AvailableUpdate }) {
   const status = useUpdateStore((s) => s.status);
   const install = useUpdateStore((s) => s.install);
+  const unsaved = useUnsavedGame();
   // While it installs: only its progress (nothing to press).
   if (status.kind === "installing") return <Installing status={status} />;
   if (status.kind === "installed" || status.kind === "restartFailed") {
@@ -139,14 +141,20 @@ function SelfUpdate({ update }: { update: AvailableUpdate }) {
           ? "Either way, the download is checked against 8th Rank's signature before anything is installed."
           : INSTALL_SAFETY}
       </Text>
+      {unsaved && <UnsavedGame />}
       <Group justify="flex-end" gap="sm">
         <QuitButton />
         {failure?.backupFailed && (
-          <Button variant="light" color="orange" onClick={() => void install(true)}>
+          <Button variant="light" color="orange" onClick={() => void install(true)} disabled={unsaved}>
             Install without a backup
           </Button>
         )}
-        <Button leftSection={<IconDownload size={16} />} onClick={() => void install()} data-autofocus>
+        <Button
+          leftSection={<IconDownload size={16} />}
+          onClick={() => void install()}
+          disabled={unsaved}
+          data-autofocus
+        >
           {failure ? "Try again" : "Update now"}
         </Button>
       </Group>
@@ -157,6 +165,7 @@ function SelfUpdate({ update }: { update: AvailableUpdate }) {
 /** A copy that cannot install it itself (a .deb or .rpm package): the download page, or Quit. */
 function ManualUpdate({ update }: { update: AvailableUpdate }) {
   const [error, setError] = useState<string | null>(null);
+  const unsaved = useUnsavedGame();
   const kind = update.install.kind;
   const what = kind === "deb" ? "new .deb package" : kind === "rpm" ? "new .rpm package" : "new version";
   return (
@@ -168,6 +177,7 @@ function ManualUpdate({ update }: { update: AvailableUpdate }) {
         The {what} must be installed before 8th Rank can be used again. Download it from the page of version{" "}
         {update.version}, install it, then open 8th Rank again.
       </Text>
+      {unsaved && <UnsavedGame />}
       {error && (
         <Text size="xs" c="dimmed" role="status" style={{ overflowWrap: "anywhere" }}>
           {error}

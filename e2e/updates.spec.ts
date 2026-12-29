@@ -54,6 +54,12 @@ async function openSettings(page: Page, tab = "Updates") {
   await expect(page.getByRole("tab", { name: tab })).toHaveAttribute("aria-selected", "true");
 }
 
+/** A game against the computer that Stockfish wins with its first move. */
+const loseAtOnce = (page: Page) =>
+  page.evaluate(() =>
+    window.__eighthRankE2e?.startComputerGameFrom("k7/8/8/8/8/8/r5PP/7K b - - 0 1", "white"),
+  );
+
 test.describe("about 8th Rank", () => {
   test("the version, and links that open the Releases and Support pages in the browser", async ({ page }) => {
     await openApp(page);
@@ -129,6 +135,22 @@ test.describe("about 8th Rank", () => {
     expect(await e2e(page).openedUrls()).toEqual([
       "https://github.com/Abhiraj-Tulsyan/eighth-rank/releases/tag/v0.1.0",
     ]);
+  });
+
+  test("a game that is not saved keeps it waiting, until Retry save", async ({ page }) => {
+    await openApp(page, "/?update=available&save=fail-first-result");
+    await later(page);
+    await loseAtOnce(page);
+    await page.getByRole("alertdialog").getByRole("button", { name: "Close" }).click();
+    await openSettings(page);
+    const waits = page.getByTestId("update-waits-for-save");
+    await expect(waits).toContainText("A game is not saved yet, and an update closes 8th Rank.");
+    const install = page.getByRole("button", { name: "Download and install" });
+    await expect(install).toBeDisabled();
+    await waits.getByRole("button", { name: "Retry save" }).click();
+    await expect(waits).toHaveCount(0);
+    await install.click();
+    await expect(page.getByText("Version 0.3.1 is installed")).toBeVisible();
   });
 
   test("nothing is installed when the backup fails, until the person chooses to", async ({ page }) => {
@@ -411,6 +433,20 @@ test.describe("a required update", () => {
     await expect(page.getByRole("navigation")).toHaveCount(0);
   });
 
+  test("a game that is not saved keeps it waiting, until Retry save", async ({ page }) => {
+    await openApp(page, "/?update=required&updateCheck=held&save=fail-first-result");
+    await loseAtOnce(page);
+    await e2e(page).releaseUpdateCheck();
+    const dialog = required(page);
+    const waits = dialog.getByTestId("update-waits-for-save");
+    await expect(waits).toContainText("A game is not saved yet, and an update closes 8th Rank.");
+    await expect(dialog.getByRole("button", { name: "Update now" })).toBeDisabled();
+    await waits.getByRole("button", { name: "Retry save" }).click();
+    await expect(waits).toHaveCount(0);
+    await dialog.getByRole("button", { name: "Update now" }).click();
+    await expect(dialog.getByText("Version 0.3.1 is installed")).toBeVisible();
+  });
+
   test("a failed backup installs nothing, until the person chooses Install without a backup", async ({
     page,
   }) => {
@@ -430,6 +466,15 @@ test.describe("a required update", () => {
     await page.goto("/?update=required");
     await required(page).getByRole("button", { name: "Quit" }).click();
     expect(await e2e(page).quits()).toBe(1);
+  });
+
+  test("a .deb install: a game that is not saved can still be saved", async ({ page }) => {
+    await openApp(page, "/?update=required-manual&updateCheck=held&save=fail-first-result");
+    await loseAtOnce(page);
+    await e2e(page).releaseUpdateCheck();
+    const waits = required(page).getByTestId("update-waits-for-save");
+    await waits.getByRole("button", { name: "Retry save" }).click();
+    await expect(waits).toHaveCount(0);
   });
 
   test("a .deb install: the download page and Quit", async ({ page }) => {

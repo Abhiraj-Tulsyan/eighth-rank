@@ -6,6 +6,8 @@
 import type { Channel } from "@tauri-apps/api/core";
 import { mockIPC } from "@tauri-apps/api/mocks";
 import { describe, expect, it, vi } from "vitest";
+import { useAutosaveStore } from "@/features/games/savedGames";
+import { useOnlineSaves } from "@/features/online/onlineService";
 import { useSettingsStore } from "@/features/settings/settingsStore";
 import { mockCommands } from "@/lib/bindings";
 import { type BlockMoment, blockMoment } from "./RequiredUpdate";
@@ -392,6 +394,57 @@ describe("installing", () => {
     await store().install();
     await store().restart();
     expect(counts.restarts).toBe(1);
+  });
+
+  describe("a game that is not saved", () => {
+    /** On the board, an earlier game of the board, or an online game. */
+    const UNSAVED = {
+      board: () => useAutosaveStore.setState({ error: "The game could not be saved: disk full" }),
+      previous: () => useAutosaveStore.setState({ unsavedPrevious: 1 }),
+      online: () => useOnlineSaves.setState({ unsaved: 1 }),
+    };
+    const saved = () => {
+      useAutosaveStore.setState({ error: null, unsavedPrevious: 0 });
+      useOnlineSaves.setState({ unsaved: 0 });
+    };
+    const kinds = ["board", "previous", "online"] as const;
+
+    it.each(kinds)("keeps an update from installing until it is saved (%s)", async (kind) => {
+      const counts = fake({ check: async () => ({ kind: "available", ...OFFERED }) });
+      await store().check();
+      UNSAVED[kind]();
+      await store().install();
+      expect(counts.installs).toBe(0);
+      expect(store().status).toEqual({ kind: "available", update: { kind: "available", ...OFFERED } });
+      saved();
+      await store().install();
+      expect(counts.installs).toBe(1);
+    });
+
+    it.each(kinds)("keeps the app from restarting until it is saved (%s)", async (kind) => {
+      const counts = fake({ check: async () => ({ kind: "available", ...OFFERED }) });
+      await store().check();
+      await store().install();
+      UNSAVED[kind]();
+      await store().restart();
+      expect(counts.restarts).toBe(0);
+      expect(store().status.kind).toBe("installed");
+      saved();
+      await store().restart();
+      expect(counts.restarts).toBe(1);
+    });
+
+    it.each(["saved", "failed"] as const)("a save that is running ends first (%s)", async (end) => {
+      const counts = fake({ check: async () => ({ kind: "available", ...OFFERED }) });
+      await store().check();
+      useAutosaveStore.setState({ saving: true });
+      const installing = store().install();
+      await new Promise((later) => setTimeout(later));
+      expect(counts.installs).toBe(0);
+      useAutosaveStore.setState({ saving: false, unsavedPrevious: end === "failed" ? 1 : 0 });
+      await installing;
+      expect(counts.installs).toBe(end === "failed" ? 0 : 1);
+    });
   });
 
   it("no second check while a check or an install runs", async () => {
