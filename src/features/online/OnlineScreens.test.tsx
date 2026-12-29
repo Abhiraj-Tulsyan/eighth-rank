@@ -15,7 +15,7 @@ import { useClassroom } from "@/features/sessions/classroom";
 import { DEFAULT_SETTINGS, useSettingsStore } from "@/features/settings/settingsStore";
 import { setAudioBackend } from "@/features/sound/player";
 import { setUpdaterBackend } from "@/features/updates/updater";
-import { useUpdateStore } from "@/features/updates/updateStore";
+import { type RequiredState, useUpdateStore } from "@/features/updates/updateStore";
 import { setClipboardWriter } from "@/lib/clipboard";
 import { unanswered, useFamily } from "@/lib/family";
 import { setLinkOpener } from "@/lib/links";
@@ -97,6 +97,18 @@ beforeEach(async () => {
 afterEach(() => {
   resetTransportFactory();
 });
+
+const NEWER = {
+  currentVersion: "0.1.0",
+  version: "0.7.1",
+  notes: "### Required\n\n- Fixes a way to cheat in online games.",
+  date: null,
+  releaseUrl: "https://github.com/Abhiraj-Tulsyan/eighth-rank/releases/tag/v0.7.1",
+  install: { kind: "appImage" as const, canInstall: true, reason: null },
+  critical: false,
+  required: false,
+};
+const REQUIRED = { ...NEWER, critical: true, required: true };
 
 const settle = (ms = 20) => act(() => new Promise((done) => setTimeout(done, ms)));
 /** The store as one game sees it (the main board): only the calls are mapped (src/test/onlineOneBoard.ts). */
@@ -211,6 +223,44 @@ describe("the version gate", () => {
     });
     fireEvent.click(within(dialog).getByRole("button", { name: "Retry" }));
     expect(await within(dialog).findByText("The check did not work: online: broken")).toBeInTheDocument();
+  });
+});
+
+describe("the gate's answer, for a required update found before", () => {
+  const found = (required: RequiredState) =>
+    act(() => useUpdateStore.setState({ status: { kind: "idle" }, required }));
+
+  it.each([
+    ["another version", { kind: "updateNeeded", update: { ...NEWER, version: "0.7.2" } }],
+    ["nothing newer", { kind: "ok", version: "0.1.0" }],
+  ] as const)("%s: it blocks nobody any more, also when the window is only closed", async (_, answer) => {
+    await openApp();
+    await startGame();
+    found({ kind: "ready", update: REQUIRED, confirmed: "downloaded", blocked: false });
+    setOnlineBackend({ ...backend, gate: async () => answer });
+    fireEvent.click(screen.getByTestId("online-new-board"));
+    const dialog = await screen.findByRole("dialog", { name: /^Play a friend online/ });
+    await settle();
+    fireEvent.keyDown(dialog, { key: "Escape" });
+    await waitFor(() => expect(store().dialogOpen).toBe(false));
+    await friendDoes(() => hooks.friendResigns());
+    expect(await screen.findByTestId("game-over")).toBeInTheDocument();
+    expect(screen.queryByRole("dialog", { name: "Update required" })).toBeNull();
+    if (answer.kind === "updateNeeded")
+      expect(screen.getByTestId("update-notice")).toHaveTextContent("Version 0.7.2 is available");
+  });
+
+  it("an answer from before it was found says nothing about it", async () => {
+    const { router } = await openApp();
+    const dialog = await openDialog();
+    await within(dialog).findByText("Create a game");
+    fireEvent.keyDown(dialog, { key: "Escape" });
+    await waitFor(() => expect(store().dialogOpen).toBe(false));
+    found({ kind: "confirming", update: REQUIRED });
+    await act(() => router.navigate({ to: "/games" }));
+    await act(() => router.navigate({ to: "/" }));
+    await screen.findByRole("button", { name: /^Play a friend online/ });
+    expect(useUpdateStore.getState().required.kind).toBe("confirming");
   });
 });
 
@@ -657,16 +707,7 @@ describe("the online game", () => {
     await openApp();
     await startGame();
     await move("e2", "e4");
-    const update = {
-      currentVersion: "0.1.0",
-      version: "0.7.1",
-      notes: "### Required\n\n- Fixes a way to cheat in online games.",
-      date: null,
-      releaseUrl: "https://github.com/Abhiraj-Tulsyan/eighth-rank/releases/tag/v0.7.1",
-      install: { kind: "appImage" as const, canInstall: true, reason: null },
-      critical: true,
-      required: true,
-    };
+    const update = REQUIRED;
     // The check (here: online play's) found it and it was confirmed genuine meanwhile.
     act(() =>
       useUpdateStore.setState({

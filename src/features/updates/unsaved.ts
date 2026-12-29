@@ -4,6 +4,7 @@
  * closing would cut short (`goingOn`).
  */
 import { timeLeft } from "@/features/game/clock";
+import { outcomeOf } from "@/features/game/game";
 import { useGameStore } from "@/features/game/gameStore";
 import { useAutosaveStore } from "@/features/games/savedGames";
 import { callOpen, useCallStore } from "@/features/online/callStore";
@@ -20,7 +21,7 @@ function clockRuns(): number {
 /**
  * Until when an update must wait, in words: an online game, a session or a call goes on
  * (online-play.md §10), or the clock of a game on this computer runs. Any other game is saved, and
- * goes on after the update.
+ * goes on after the update (but see `playedSince`).
  */
 export function goingOn(): string | null {
   if (clockRuns() > 0) return "until your game is over";
@@ -35,6 +36,16 @@ export function useGoingOn(): string | null {
   // It stops when its time is up, whatever page is open (savedGames.ts).
   useGameStore((s) => s.clock);
   return goingOn();
+}
+
+/**
+ * An unfinished game without a clock was played since `acts` (gameStore's count then). Only so does
+ * it hold an update that closes the app: one that is merely there never may, as the last game against
+ * the computer is back on the board at every start.
+ */
+export function playedSince(acts: number): boolean {
+  const s = useGameStore.getState();
+  return s.acts !== acts && s.mode !== "two_player" && outcomeOf(s.game) === null;
 }
 
 export const UNSAVED = "A game is not saved yet, and an update closes 8th Rank.";

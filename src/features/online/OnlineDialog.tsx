@@ -1,6 +1,7 @@
 import { Alert, Button, Group, Loader, Modal, SegmentedControl, Stack, Text } from "@mantine/core";
 import { IconDownload, IconRefresh } from "@tabler/icons-react";
 import { useNavigate } from "@tanstack/react-router";
+import { useEffect } from "react";
 import { ExternalLink } from "@/app/ExternalLink";
 import { useUpdateStore } from "@/features/updates/updateStore";
 import { allowed, lockedMessage, useFamily } from "@/lib/family";
@@ -74,6 +75,17 @@ export function OnlineDialog({ phone = false, onUpdate }: { phone?: boolean; onU
   const tab = useOnlineStore((s) => s.tab);
   const setTab = useOnlineStore((s) => s.setTab);
   const busy = useOnlineStore((s) => s.create.step !== "form" || s.join.step !== "form");
+  // The gate's answer is the newest one about updates when it comes, whatever is pressed then (a phone
+  // has its own). Only then: the page may be opened again much later, with the old answer still there.
+  useEffect(() => {
+    if (phone) return;
+    return useOnlineStore.subscribe(({ gate }, before) => {
+      if (gate === before.gate) return;
+      const { offerFound } = useUpdateStore.getState();
+      if (gate.kind === "open") offerFound(null);
+      if (gate.kind === "refused" && gate.gate.kind === "updateNeeded") offerFound(gate.gate.update);
+    });
+  }, [phone]);
   return (
     <Modal
       opened={opened}

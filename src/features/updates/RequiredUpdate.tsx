@@ -55,7 +55,8 @@ type Ready = Extract<RequiredState, { kind: "ready" }>;
 /**
  * The required update blocking the app now, or null. Once it blocks it stays so, but for an online
  * game that goes on (back on its board after the start, or a rematch the friend accepts): the person
- * plays it to its end first. Not while the update is being installed, which waits for it itself.
+ * plays it to its end first, also while the update is still downloaded or the backup made (it is
+ * then not installed). Not while the new version is being put in place.
  */
 export function useRequiredBlock(): Ready | null {
   const required = useUpdateStore((s) => s.required);
@@ -70,7 +71,9 @@ export function useRequiredBlock(): Ready | null {
   const nameAskOpen = useNameAskStore((s) => s.open);
   const onlineGame = useGoingOn() !== null;
   const playingOnline = useOnlineStore(onlineGameInProgress);
-  const installing = useUpdateStore((s) => s.status.kind === "installing");
+  const installing = useUpdateStore(
+    ({ status }) => status.kind === "installing" && status.step === "installing",
+  );
   const now =
     required.kind === "ready" &&
     ((required.blocked && (installing || !playingOnline)) ||

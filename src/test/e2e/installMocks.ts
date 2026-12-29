@@ -14,7 +14,8 @@
  *                   &depthMs=N one every N ms
  *   ?update=…       what checking for updates finds (the app is 0.1.0 here):
  *                   none (default: up to date), available (0.3.1, installs
- *                   itself), manual (0.3.1, a .deb install: download page),
+ *                   itself), windows (0.3.1; Windows closes the app to install it),
+ *                   manual (0.3.1, a .deb install: download page),
  *                   offline (GitHub unreachable), error (the check fails),
  *                   backup-fails (the install stops: no backup; "Install without
  *                   a backup" then installs), bad-signature
@@ -1019,7 +1020,7 @@ const OFFERED: AvailableUpdate = {
           reason:
             "8th Rank was installed from its .deb package, which only your system's package manager can update (it asks for your administrator password). Download the new .deb from the release page and open it.",
         }
-      : { kind: "appImage", canInstall: true, reason: null },
+      : { kind: updateMode === "windows" ? "windowsSetup" : "appImage", canInstall: true, reason: null },
 };
 
 setUpdaterBackend({
@@ -1029,6 +1030,7 @@ setUpdaterBackend({
     await pause(50);
     switch (updateMode) {
       case "available":
+      case "windows":
       case "critical":
       case "manual":
       case "backup-fails":
