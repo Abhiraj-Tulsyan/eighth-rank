@@ -245,6 +245,9 @@ struct Inner {
     /// Talk, Accept and Voice on go one at a time, each until its game has
     /// taken it: two at once can never both find the voice free.
     voice: tokio::sync::Mutex<()>,
+    /// This player's name as last changed in the settings: every game's task
+    /// watches it, so a busy one takes it as soon as it can.
+    my_name: tokio::sync::watch::Sender<Option<String>>,
     /// The app-wide lock, held from the first use of online play until the
     /// app closes: taken once, one attempt at a time (an OS lock taken twice
     /// in one process refuses the second); refused, it is tried again.
@@ -326,6 +329,7 @@ impl Inner {
             voice: e.voice.clone(),
             disk: self.config.disk.clone(),
             spacer: self.config.spacer.clone(),
+            my_name: self.my_name.subscribe(),
         }
     }
 
@@ -686,6 +690,7 @@ impl Online {
                 loaded: tokio::sync::OnceCell::new(),
                 voice: tokio::sync::Mutex::new(()),
                 app_lock: tokio::sync::OnceCell::new(),
+                my_name: tokio::sync::watch::channel(None).0,
                 #[cfg(test)]
                 tasks: Mutex::default(),
             }),
@@ -1331,29 +1336,8 @@ impl Online {
 
     /// This player's name changed in the settings: each running game's friend
     /// gets the new one, if its app takes names (None: no name).
-    pub async fn my_name(&self, name: Option<String>) {
-        let senders: Vec<mpsc::Sender<Command>> = self
-            .inner
-            .lock()
-            .map
-            .values()
-            .filter_map(|e| match &e.run {
-                Run::Running { tx } => Some(tx.clone()),
-                _ => None,
-            })
-            .collect();
-        let mut answers = Vec::new();
-        for tx in senders {
-            let (reply, answer) = oneshot::channel();
-            if tx.try_send(Command::MyName(name.clone(), reply)).is_ok() {
-                answers.push(answer);
-            }
-        }
-        // One wait for all of them, as for a device.
-        let deadline = tokio::time::Instant::now() + DEVICE_WAIT;
-        for answer in answers {
-            let _ = tokio::time::timeout_at(deadline, answer).await;
-        }
+    pub fn my_name(&self, name: Option<String>) {
+        self.inner.my_name.send_replace(name);
     }
 
     /// Tests: whether the map's lock is free right now (it is never held

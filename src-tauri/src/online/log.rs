@@ -567,12 +567,18 @@ impl GameLog {
                 ));
             }
         }
+        let mut last_chat = 0;
         for (e, eff) in self.peer.iter().zip(&peer_eff) {
             if let Message::Game(m) = &e.message {
                 // While one of our stamps it depends on is unknown, show its
-                // own stamp (the log is not settled then).
-                let stamp = Some(eff.unwrap_or(e.stamp));
-                all.push((false, e.seq, stamp, true, m.clone(), self.me.other()));
+                // own stamp (the log is not settled then); chat lines still in
+                // the order they were sent in (#131).
+                let mut stamp = eff.unwrap_or(e.stamp);
+                if m.is_chat() {
+                    stamp = stamp.max(last_chat + 1);
+                    last_chat = stamp;
+                }
+                all.push((false, e.seq, Some(stamp), true, m.clone(), self.me.other()));
             }
         }
         all.sort_by_key(|(_, seq, stamp, _, _, role)| {
@@ -1493,6 +1499,20 @@ mod tests {
             Arrival::Delivered(vec![2, 3])
         );
         assert_eq!(restored.peer[2].message, chat("after the gap"));
+    }
+
+    /// #131: the friend's chat lines are shown in the order they were sent in, also while one of our
+    /// stamps is unknown. Our first line went out twice and has the stamp of its second copy; the
+    /// friend's first line had seen it, and its second one a move of ours with no receipt yet.
+    #[test]
+    fn the_friends_chat_lines_keep_their_order_while_a_stamp_is_unknown() {
+        let mut log = GameLog::new(1, Role::Joiner);
+        log.push_own(own(1, chat("hi"), 0, Some(900)));
+        log.push_own(own(2, mv(1), 0, None));
+        log.arrive(peer(1, chat("hello"), 1, 400));
+        log.arrive(peer(2, chat("good luck"), 2, 500));
+        let friends: Vec<u64> = log.ordered().iter().filter(|e| !e.0).map(|e| e.1).collect();
+        assert_eq!(friends, vec![1, 2]);
     }
 
     #[test]

@@ -2654,6 +2654,8 @@ impl Session {
                 lost: true,
                 since,
             });
+            // Its silence now counts as absence: a flag that waited for it is decided at once.
+            self.emit_log(self.game);
         }
     }
 
@@ -2903,6 +2905,40 @@ impl Session {
         }
     }
 
+    /// When a frame's latest copy went out, if that was moments ago on this connection: it may
+    /// still be on its way.
+    fn on_its_way(&self, e: &OwnEntry, now: u64) -> Option<u64> {
+        let in_flight = !e.undelivered && e.sent_conn == Some(self.conn);
+        e.last_sent
+            .filter(|t| in_flight && now < t + RESEND_MIN_GAP)
+    }
+
+    /// What has to go before `next`, a chat message: an earlier game's chat signal the friend's
+    /// app may still miss, and what that game's log holds before it. Each game's messages are
+    /// taken in order, but two games have no order between them: a line could come before the
+    /// Accept that opens its chat, and lose its words (#131).
+    fn before_chat(&self, now: u64, next: &Out) -> Option<Out> {
+        let (Out::Fresh { game, seq } | Out::Again { game, seq, .. }) = next else {
+            return None;
+        };
+        let signal = |m: &Message| matches!(m, Message::ChatSignal(_));
+        let next = &self.logs.get(game)?.own(*seq)?.message;
+        if !signal(next) && !matches!(next, Message::Game(m) if m.is_chat()) {
+            return None;
+        }
+        self.logs.range(..game).find_map(|(game, log)| {
+            let upto = log.unacked().filter(|e| signal(&e.message)).last()?.seq;
+            log.unacked()
+                .take_while(|e| e.seq <= upto)
+                .find(|e| e.frame.is_some() && self.on_its_way(e, now).is_none())
+                .map(|e| Out::Again {
+                    game: *game,
+                    seq: e.seq,
+                    why: ResendWhy::NoAck,
+                })
+        })
+    }
+
     fn flush(&mut self, now: u64) {
         if self.save_blocked_until.is_some_and(|t| t > now) {
             return;
@@ -2925,11 +2961,7 @@ impl Session {
             // quiet sync, a clock running). A copy that reached nobody goes
             // now: the relay found the friend away or refused it, or its
             // connection closed before the relay had it.
-            let in_flight = !e.undelivered && e.sent_conn == Some(self.conn);
-            if let Some(t) = e
-                .last_sent
-                .filter(|t| in_flight && now < t + RESEND_MIN_GAP)
-            {
+            if let Some(t) = self.on_its_way(e, now) {
                 let again = t + RESEND_MIN_GAP;
                 if let Some(e) = self.logs.get_mut(&game).and_then(|l| l.own_mut(seq)) {
                     e.resend_at = Some(e.resend_at.map_or(again, |r| r.min(again)));
@@ -2946,6 +2978,10 @@ impl Session {
         // First everything that goes out now is decided (and noted)...
         let mut wire: Vec<Action> = Vec::new();
         while let Some(next) = self.outbox.front().cloned() {
+            if let Some(first) = self.before_chat(now, &next) {
+                self.outbox.push_front(first);
+                continue;
+            }
             if !self.pacer.take(now) {
                 break;
             }

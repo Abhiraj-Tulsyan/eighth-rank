@@ -1220,7 +1220,7 @@ pub struct Faults {
     /// Chance per relay restart that its clock comes back behind.
     pub skew_back: u64,
     /// By less than this. (Both apps end every game the same however far it is; for what else
-    /// holds, see `sample_faults_for`.)
+    /// holds, see `Faults::put_in_order`.)
     pub skew_max: u64,
     /// Chance per app step that it crashes (and comes back from its file).
     pub crash: u64,
@@ -1258,6 +1258,26 @@ impl Faults {
         duplicate: 10,
         late: 10,
     };
+
+    /// These faults without `late`, and with a relay clock that comes back less far behind after a
+    /// restart than an app needs to come back (after its resume reaches the relay, a round trip
+    /// more). The window's finality relies on the relay sending each socket its messages in stamp
+    /// order (docs/online-testing.md §4.4), which the real relay keeps and its tests pin; `late`
+    /// breaks that order on purpose, so a window could show a result final too early (#69). With
+    /// the clock further behind, a result final before the restart can change (#146), which is
+    /// accepted.
+    pub fn put_in_order(self) -> Faults {
+        Faults {
+            late: 0,
+            skew_max: 2 * self.latency.0,
+            ..self
+        }
+    }
+
+    /// Whether they are as [`Faults::put_in_order`] leaves them.
+    fn in_order(&self) -> bool {
+        self.late == 0 && (self.skew_back == 0 || self.skew_max <= 2 * self.latency.0)
+    }
 }
 
 /// What a player does.
@@ -1355,6 +1375,9 @@ pub struct App {
     chat_told_open: bool,
     /// The games the window has been shown a log of.
     shown_games: std::collections::BTreeSet<u32>,
+    /// For each game, the highest horizon the window was given, and how many of the friend's
+    /// frames were held then (in any life of the app).
+    horizons: BTreeMap<u32, (u64, u64)>,
     /// Impolite rooms: every Started, Log and Ended event the window got, compactly
     /// (`Net::record_event`), the app's life it was recorded in, and the
     /// entries of each game's last Log event in that life.
@@ -1556,6 +1579,7 @@ impl Net {
                 chat_view: None,
                 chat_told_open: false,
                 shown_games: std::collections::BTreeSet::new(),
+                horizons: BTreeMap::new(),
                 corrupt_next_board: false,
                 mismatches: BTreeMap::new(),
                 trace: Vec::new(),
@@ -2008,6 +2032,7 @@ impl Net {
                 p.view.insert(game, entries.clone());
                 let at = now + 50;
                 self.at(at, Event::Player(app));
+                self.check_horizon(app, game, horizon);
                 self.check_boards(app, game, &entries, friend_board.as_ref());
                 if self.apps[app].session.is_none() {
                     return; // crashed while saying so
@@ -2134,6 +2159,31 @@ impl Net {
             ));
             self.apps[app].mismatches.insert(game, on);
             self.send(app, OnlineMessage::BoardMismatch { ply, on });
+        }
+    }
+
+    /// A horizon given to a window is a promise: every friend's frame stamped at or before it is
+    /// held (`Session::horizon`). So a frame that comes later is stamped later (#78): otherwise a
+    /// result already final could still change.
+    fn check_horizon(&mut self, app: usize, game: u32, horizon: Option<u64>) {
+        let a = &mut self.apps[app];
+        let Some(log) = a.session.as_ref().and_then(|s| s.log(game)) else {
+            return;
+        };
+        let (given, held) = a.horizons.entry(game).or_default();
+        let broken = log
+            .peer
+            .iter()
+            .find(|e| e.seq > *held && e.stamp <= *given)
+            .map(|e| (e.seq, e.stamp, *given));
+        *given = horizon.unwrap_or(0).max(*given);
+        *held = log.recv_upto().max(*held);
+        if let Some((seq, stamp, given)) = broken
+            && self.faults.in_order()
+        {
+            self.fail(&format!(
+                "app {app}: the friend's {game}/{seq}, stamped {stamp}, came after the horizon {given} was given"
+            ));
         }
     }
 
@@ -3660,9 +3710,6 @@ fn check(net: &Net) {
             if plies.iter().enumerate().any(|(i, p)| *p != i as u32) {
                 net.fail(&format!("app {app} game {g}: plies {plies:?}"));
             }
-            // The horizon never promises more than is held: everything the
-            // friend sent is in the log.
-            let _ = s.horizon(g);
         }
         // The boards always agreed: both windows play the same moves (protocol 2).
         if !a.mismatches.is_empty() {

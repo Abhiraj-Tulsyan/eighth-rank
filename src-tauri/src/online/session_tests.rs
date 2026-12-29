@@ -46,7 +46,8 @@ fn faults_for(seed: u64) -> Faults {
             sleep: 25,
             ..Faults::CALM
         },
-        _ => Faults::ROUGH,
+        6 => Faults::ROUGH,
+        _ => Faults::ROUGH.put_in_order(),
     }
 }
 
@@ -248,24 +249,11 @@ impolite_rooms! {
 /// (`simTraces.test.ts`): these seeds' traces, gzipped JSON.
 const SAMPLE_FROM: u64 = 50_000;
 
-/// The sample's faults: `faults_for` without `late`. The window's finality
-/// relies on the relay sending each socket its messages in stamp order
-/// (docs/online-testing.md §4.4), which the real relay keeps and its tests
-/// pin; `late` breaks that order on purpose, so a window could show a result
-/// final too early (#69). Rooms with `late` stay in the Rust simulation
-/// (`impolite_rooms_*`, `simulated_rooms_*`), which checks that both apps
-/// still end every game with the same game.
-///
-/// The relay's clock also comes back less far behind after a restart than an app needs to come back
-/// (after its resume reaches the relay, a round trip more): further behind, a result final before
-/// the restart can change (#146), which is accepted.
+/// The sample's faults: `faults_for` in the relay's order ([`Faults::put_in_order`]). Rooms out of
+/// it stay in the Rust simulation (`impolite_rooms_*`, `simulated_rooms_*`), which checks that both
+/// apps still end every game with the same game.
 fn sample_faults_for(seed: u64) -> Faults {
-    let faults = faults_for(seed);
-    Faults {
-        late: 0,
-        skew_max: 2 * faults.latency.0,
-        ..faults
-    }
+    faults_for(seed).put_in_order()
 }
 const SAMPLE_COUNT: u64 = 60;
 /// Rooms with chat where a win on time was final before the friend's move, made in time, was here:
@@ -699,6 +687,34 @@ fn a_friend_gone_for_good_loses_on_time_when_the_relay_saw_the_line_close() {
 #[test]
 fn a_friend_gone_for_good_loses_on_time_while_the_relay_still_says_here() {
     a_friend_gone_for_good_loses_on_time(10_000_000);
+}
+
+/// The same line dying around the deadline: at the claim the friend's app still counts as heard.
+/// The win shows once its silence has lasted 45 s, not with whatever sync goes out next.
+#[test]
+fn a_friend_whose_line_dies_just_before_the_deadline_has_lost_after_45_silent_seconds() {
+    for seed in 1_000..1_020 {
+        for died_before in [500, 3_000, 30_000] {
+            let mut net = Net::started(seed, (40, 40));
+            for ply in 0..3 {
+                net.send_now(ply as usize % 2, mv(ply)).unwrap();
+                net.run_for(2_000);
+            }
+            let due = net.judged(0, 1).unwrap().deadline().unwrap();
+            run_to(&mut net, due - died_before);
+            net.cut_now(1, 10_000_000, 100);
+            net.sleep_now(1, 10_000_000);
+            run_to(&mut net, due + 100);
+            net.send_now(0, OnlineMessage::FlagClaim).unwrap();
+            net.run_for(45_000);
+            let white = net.judged(0, 1).unwrap();
+            assert_eq!(
+                (white.end, white.final_),
+                (Some(Ending::Flag(Color::Black)), true),
+                "seed {seed}, the line died {died_before} ms before the deadline"
+            );
+        }
+    }
 }
 
 /// Both saw the result on time and closed the app. Opened again while the friend is away, the app
@@ -2603,6 +2619,44 @@ fn an_end_lost_on_the_way_is_resent_and_lines_meanwhile_are_dropped_on_arrival()
     );
     assert_eq!(net.apps[0].session.as_ref().unwrap().chat_dropped(), 1);
     assert_eq!(without_chat(&net, 0), without_chat(&net, 1));
+}
+
+/// #131: two games' logs have no order between them. What the friend's app still misses of the last
+/// game's chat goes before the rematch's: else a line comes before the Accept that opens its chat
+/// and loses its words, or an old invitation after the new chat's Accept closes it on one side.
+#[test]
+fn a_rematchs_chat_never_overtakes_the_last_games() {
+    for seed in 0..8 {
+        // B took A's rematch offer: what it said just before is lost between the relay and A.
+        let rematch = |said_by_b: ChatAction, invited: bool| {
+            let mut net = Net::started(seed, (30, 30));
+            net.send_now(1, OnlineMessage::Resign).unwrap();
+            net.run_for(1_000);
+            net.send_now(0, OnlineMessage::RematchOffer).unwrap();
+            if invited {
+                net.chat_press(0, ChatAction::Invite).unwrap();
+            }
+            net.run_for(1_000);
+            net.relay.drop_logged = 2;
+            net.chat_press(1, said_by_b).unwrap();
+            net.send_now(1, OnlineMessage::RematchAccept).unwrap();
+            net.run_for(3_000);
+            assert_eq!(net.apps[1].session.as_ref().unwrap().current_game(), 2);
+            net
+        };
+
+        let mut net = rematch(ChatAction::Accept, true);
+        net.send_now(1, chat("good luck")).unwrap();
+        net.run_for(60_000);
+        assert_eq!(chat_seen(&net, 0), vec!["good luck"], "seed {seed}");
+        assert_eq!(net.open_chat(0), net.open_chat(1), "seed {seed}");
+
+        let mut net = rematch(ChatAction::Invite, false);
+        net.chat_press(0, ChatAction::Invite).unwrap();
+        net.run_for(60_000);
+        assert!(net.open_chat(0).is_some(), "seed {seed}: both invited");
+        assert_eq!(net.open_chat(0), net.open_chat(1), "seed {seed}");
+    }
 }
 
 #[test]
