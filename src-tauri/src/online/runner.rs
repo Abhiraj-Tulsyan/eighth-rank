@@ -25,7 +25,7 @@ use std::time::Duration;
 
 use serde::Serialize;
 use sha2::{Digest, Sha256};
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::Instant;
 
 use super::call::{Call, CallAction, CallInput, CallLink, CallOutput};
@@ -58,7 +58,7 @@ pub struct Env {
     /// system's default), read when a call starts.
     pub devices: Arc<dyn Fn() -> (Option<String>, Option<String>) + Send + Sync>,
     /// This player's name from the settings (None: none), read when a game's
-    /// task starts; a change comes as `Command::MyName`.
+    /// task starts; a change comes through `GameCtx::my_name`.
     pub name: Arc<dyn Fn() -> Option<String> + Send + Sync>,
 }
 
@@ -152,8 +152,6 @@ pub(crate) enum Command {
     Call(CallAction, oneshot::Sender<Result<(), String>>),
     Chat(ChatAction, oneshot::Sender<Result<(), String>>),
     Device(DeviceKind, Option<String>, oneshot::Sender<()>),
-    /// This player's name changed in the settings (None: no name).
-    MyName(Option<String>, oneshot::Sender<()>),
     /// The game's name changed: written into its file (if it has one).
     Rename(Option<String>, oneshot::Sender<()>),
     /// A window attaches: the game as it is now goes to `sink`, then every
@@ -271,6 +269,8 @@ pub(crate) struct GameCtx {
     pub voice: Arc<std::sync::atomic::AtomicU8>,
     pub disk: Arc<dyn Disk>,
     pub spacer: Arc<Spacer>,
+    /// This player's name, each time it changes in the settings (None: no name).
+    pub my_name: watch::Receiver<Option<String>>,
 }
 
 /// How a game's task ended (a panic is the `JoinHandle`'s error instead).
@@ -1062,10 +1062,6 @@ impl Task {
                 let _ = reply.send(());
                 Vec::new()
             }
-            Command::MyName(name, reply) => {
-                let _ = reply.send(());
-                self.session.set_my_name(now, name.as_deref())
-            }
             Command::Attach(sink, reply) => {
                 self.attach(sink);
                 let _ = reply.send(());
@@ -1164,6 +1160,10 @@ async fn run(
             Ok(()) = network_back.changed() => {
                 let now = task.clock.now();
                 task.session.network_back(now)
+            }
+            Ok(()) = task.ctx.my_name.changed() => {
+                let name = task.ctx.my_name.borrow_and_update().clone();
+                task.session.set_my_name(task.clock.now(), name.as_deref())
             }
             _ = tokio::time::sleep(call_sleep.unwrap_or(Duration::ZERO)), if call_sleep.is_some() => {
                 task.call_inputs.push_back(CallInput::Tick);

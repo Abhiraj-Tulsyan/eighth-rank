@@ -188,7 +188,7 @@ pub async fn online_my_name(
     state: State<'_, AppState>,
     name: Option<String>,
 ) -> Result<(), CommandError> {
-    state.online.my_name(name).await;
+    state.online.my_name(name);
     Ok(())
 }
 

@@ -374,8 +374,9 @@ does nothing; the next call opens the saved devices.
 Your name changed in Settings (the window saved it already, as the setting
 `player.name`; `null`: no name): each running game sends it to its friend if
 the friend's app takes names (online-play.md §7, `name`; 0.8.4), and the
-friend's window gets `friendName`. A game that starts later reads the setting
-itself when its task starts. Never fails.
+friend's window gets `friendName`. A busy game sends it as soon as it can (#47).
+A game that starts later reads the setting itself when its task starts. Never
+fails.
 
 ### `online_leave(id: GameId) → void`
 

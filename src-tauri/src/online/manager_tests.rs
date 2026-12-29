@@ -3236,7 +3236,7 @@ async fn every_game_sends_the_name_in_the_settings_and_a_new_name_reaches_every_
         for (on_a, _) in &pairs {
             assert_eq!(friend_name_of(&a, on_a), None);
         }
-        a.online.my_name(Some("Asha Rao".into())).await;
+        a.online.my_name(Some("Asha Rao".into()));
         let rao = Some(Some("Asha Rao".to_owned()));
         for (_, on_b) in &pairs {
             until("B told A's new name", 10_000, || {
@@ -3244,13 +3244,33 @@ async fn every_game_sends_the_name_in_the_settings_and_a_new_name_reaches_every_
             })
             .await;
         }
-        a.online.my_name(None).await;
+        a.online.my_name(None);
         for (_, on_b) in &pairs {
             until("B told A has no name", 10_000, || {
                 friend_name_of(&b, on_b) == Some(None)
             })
             .await;
         }
+    })
+    .await;
+}
+
+/// #47: a name changed in the instant a game's command queue is full reaches
+/// that friend too. Before, the full queue made the game miss it for good.
+#[tokio::test(start_paused = true)]
+async fn a_new_name_reaches_a_game_whose_queue_is_full() {
+    within("the test", 600_000, async {
+        let relay = MemoryRelay::new();
+        let (a, b) = apps(&relay);
+        let (ia, ib) = start_game(&a, &b).await;
+        // In one go, before the task takes any: the queue is full.
+        let fills =
+            futures_util::future::join_all((0..COMMAND_QUEUE).map(|_| a.online.test_log(&ia)));
+        tokio::join!(fills, async { a.online.my_name(Some("Asha".into())) });
+        until("B told A's new name", 10_000, || {
+            friend_name_of(&b, &ib) == Some(Some("Asha".to_owned()))
+        })
+        .await;
     })
     .await;
 }
