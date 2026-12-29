@@ -688,6 +688,32 @@ fn a_friend_gone_for_good_loses_on_time_while_the_relay_still_says_here() {
     a_friend_gone_for_good_loses_on_time(10_000_000);
 }
 
+/// Both saw the result on time and closed the app. Opened again while the friend is away, the app
+/// still shows it: nothing but the friend could tell it again, and until then the game would stand
+/// there as going on (and hold up an update).
+#[test]
+fn a_result_on_time_stays_after_a_restart_while_the_friend_is_away() {
+    let flag = (Some(Ending::Flag(Color::Black)), true);
+    for who in [0, 1] {
+        let mut net = Net::started(12, (40, 40));
+        for ply in 0..3 {
+            net.send_now(ply as usize % 2, mv(ply)).unwrap();
+            net.run_for(2_000);
+        }
+        let due = net.judged(0, 1).unwrap().deadline().unwrap();
+        run_to(&mut net, due + 100);
+        net.send_now(0, OnlineMessage::FlagClaim).unwrap();
+        net.run_for(20_000);
+        let shown = |net: &Net| net.judged(who, 1).map(|j| (j.end, j.final_)).unwrap();
+        assert_eq!(shown(&net), flag, "app {who} shows the result");
+        net.cut_now(1 - who, 10, 100);
+        net.sleep_now(1 - who, 1_000_000_000);
+        net.crash_now(who);
+        net.run_for(10_000);
+        assert_eq!(shown(&net), flag, "app {who} still shows it, opened again");
+    }
+}
+
 /// The friend comes back around its deadline with a move it made on the dead line. The relay's
 /// stamp decides (docs/online-play.md §6): there before the deadline, the game goes on; after it,
 /// the win White's window has shown already stands, and the friend's own app shows it too.
