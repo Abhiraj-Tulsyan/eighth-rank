@@ -1353,6 +1353,8 @@ pub struct App {
     /// entries of each game's last Log event in that life.
     pub trace: Vec<serde_json::Value>,
     trace_generation: u64,
+    /// The app was killed with a save still to do: its file lacks what was just shown.
+    killed_unsaved: bool,
     trace_prev: BTreeMap<u32, TracedEntries>,
 }
 
@@ -1551,6 +1553,7 @@ impl Net {
                 mismatches: BTreeMap::new(),
                 trace: Vec::new(),
                 trace_generation: 0,
+                killed_unsaved: false,
                 trace_prev: BTreeMap::new(),
             })
             .collect();
@@ -1677,8 +1680,10 @@ impl Net {
         self.apps[app].chat_told_open = self.apps[app]
             .chat_view
             .is_some_and(|v| v.phase == super::chat::ChatPhase::Open);
+        let last_save = actions.iter().rposition(|a| matches!(a, Action::Save(_)));
         for (i, action) in actions.into_iter().enumerate() {
             if Some(i) == crash_at {
+                self.apps[app].killed_unsaved |= last_save.is_some_and(|s| i <= s);
                 self.crash(app);
                 return;
             }
@@ -3559,7 +3564,7 @@ fn agreed(net: &Net) -> Result<(), String> {
                 .as_ref()
                 .ok_or("an app has no session")?;
             let log = s.log(g).ok_or("no log")?;
-            if !log.settled() {
+            if !log.settled() || !log.own.iter().all(|e| e.certain()) {
                 return Err(format!("game {g} not settled on app {app}"));
             }
             if log.unacked_count() > 0 {

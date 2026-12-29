@@ -718,6 +718,68 @@ fn a_result_on_time_stays_after_a_restart_while_the_friend_is_away() {
     }
 }
 
+/// The same with no claim: an ordinary sync of the friend's moved the horizon past its deadline
+/// before White's app claimed anything (#143).
+#[test]
+fn a_result_on_time_without_a_claim_stays_after_a_restart() {
+    let won = (Some(Ending::Flag(Color::Black)), true);
+    let mut net = Net::started(195, (40, 40));
+    for ply in 0..3 {
+        net.send_now(ply as usize % 2, mv(ply)).unwrap();
+        net.run_for(2_000);
+    }
+    let due = net.judged(0, 1).unwrap().deadline().unwrap();
+    run_to(&mut net, due + 200);
+    let shown = |net: &Net| net.judged(0, 1).map(|j| (j.end, j.final_)).unwrap();
+    assert_eq!(shown(&net), won, "shown with no claim sent");
+    net.cut_now(1, 10, 100);
+    net.sleep_now(1, 1_000_000_000);
+    net.crash_now(0);
+    net.run_for(30_000);
+    assert_eq!(shown(&net), won, "still shown, opened again");
+}
+
+/// Your own time ran out while the friend is away: nobody claims it, and the loss stays shown
+/// after the app is opened again (#143).
+#[test]
+fn a_loss_on_time_with_the_friend_away_stays_after_a_restart() {
+    let lost = (Some(Ending::Flag(Color::Black)), true);
+    let mut net = Net::started(12, (40, 40));
+    for ply in 0..3 {
+        net.send_now(ply as usize % 2, mv(ply)).unwrap();
+        net.run_for(2_000);
+    }
+    net.run_for(10_000);
+    let due = net.judged(1, 1).unwrap().deadline().unwrap();
+    net.cut_now(0, 10, 100);
+    net.sleep_now(0, 1_000_000_000);
+    run_to(&mut net, due + 35_000);
+    let shown = |net: &Net| net.judged(1, 1).map(|j| (j.end, j.final_)).unwrap();
+    assert_eq!(shown(&net), lost);
+    net.crash_now(1);
+    net.run_for(30_000);
+    assert_eq!(shown(&net), lost, "still shown, opened again");
+}
+
+/// A rematch offered after a win on time, and the app closed before the relay's receipt: the offer
+/// goes out again and its time is open until the friend is back, but the win stays final (#147).
+#[test]
+fn a_rematch_offer_sent_twice_leaves_the_result_final() {
+    let (mut net, due) = black_goes_away_on_its_turn(10, None);
+    run_to(&mut net, due + 20);
+    net.send_now(0, OnlineMessage::FlagClaim).unwrap();
+    net.run_for(1000);
+    let shown = |net: &Net| net.judged(0, 1).map(|j| (j.end, j.final_)).unwrap();
+    let won = (Some(Ending::Flag(Color::Black)), true);
+    assert_eq!(shown(&net), won);
+    let sent = net.send_now(0, OnlineMessage::RematchOffer).unwrap();
+    net.crash_now(0);
+    net.run_for(90_000);
+    let log = net.apps[0].session.as_ref().unwrap().log(1).unwrap();
+    assert!(!log.own(sent.seq).unwrap().certain(), "its time is open");
+    assert_eq!(shown(&net), won);
+}
+
 /// The friend comes back around its deadline with a move it made on the dead line. The relay's
 /// stamp decides (docs/online-play.md §6): there before the deadline, the game goes on; after it,
 /// the win White's window has shown already stands, and the friend's own app shows it too.

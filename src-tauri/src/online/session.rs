@@ -318,9 +318,6 @@ pub struct Session {
     /// which stays true (held frames never go), so the horizon never moves
     /// back when a connection drops.
     horizon_given: BTreeMap<u32, u64>,
-    /// Games in which a flag may have fallen (we claimed one, or the friend's app asked for fresh
-    /// stamps as a claim does): from then on the horizon given is saved each time it moves.
-    flag_claimed: BTreeSet<u32>,
     attempt: u32,
     reconnect_at: Option<u64>,
     /// When the current connection was seated (this computer's time): the
@@ -461,7 +458,6 @@ impl Session {
             relay_time: None,
             seated_at: None,
             horizon_given: BTreeMap::new(),
-            flag_claimed: BTreeSet::new(),
             attempt: 0,
             reconnect_at: None,
             seated_since: None,
@@ -858,7 +854,6 @@ impl Session {
             // Not logged (online-testing.md, 3): a sync that asks for fresh
             // stamps, so the horizon moves past the deadline.
             self.ask_back.insert(game);
-            self.flag_claimed.insert(game);
             self.queue(Out::Sync { game });
             self.note(
                 now,
@@ -2393,7 +2388,6 @@ impl Session {
             self.prompt(now);
         }
         if plain.flags & FLAG_ASK != 0 {
-            self.flag_claimed.insert(game);
             self.prompt(now);
         }
         if plain.flags & FLAG_GAP != 0 {
@@ -3138,10 +3132,10 @@ impl Session {
         }
         if let Some(h) = self.horizon(game)
             && self.horizon_given.insert(game, h) != Some(h)
-            && self.flag_claimed.contains(&game)
         {
-            // A flag that has fallen has fallen for good, also for an app opened again while its
-            // friend is away. (Only then: else every sync of every game would write the file.)
+            // Saved each time it moves: any of them can decide a flag in the window, with a claim
+            // or without, and a flag that has fallen has fallen for good, also for an app opened
+            // again while its friend is away.
             self.dirty = true;
         }
         if let Some(view) = self.view(game) {

@@ -7,7 +7,8 @@
 // through the window's real rules (onlineStore.ts `readLog`, `stampedState`, `isFinal`, which run
 // log.ts), as the window replays them, and:
 //
-// 1. a result, once final, never changes (in one life of the window, nor after the app restarts);
+// 1. a result, once final, never changes (in one life of the window, nor after the app restarts), and
+//    a window that starts again shows it as final at once, also while the friend is away (#143);
 // 2. both apps end every game with the same game: the same moves, the same end, the same clocks;
 // 3. a settled log's clocks, once the horizon has passed its last frame, never change afterwards
 //    (only unconfirmed stamps move them);
@@ -29,7 +30,7 @@ import { confirmedEnd, gameSetup, isFinal, readLog, stampedState } from "./onlin
 /** A message as the trace keeps it (sim_impolite.rs `compact`). */
 type Compact = [string, ...(number | string)[]];
 type Op = [number, number, number | null, Compact] | [number, number];
-type TraceEvent = ["g"] | ["s", number] | ["e", string] | ["l", number, number, number | null, Op[]];
+type TraceEvent = ["g", number] | ["s", number] | ["e", string] | ["l", number, number, number | null, Op[]];
 interface Room {
   seed: number;
   games: number;
@@ -137,6 +138,10 @@ function replayApp(room: Room, app: number, f: Findings) {
   /** Per game: the first final game seen (any life), the final one in this life, and the last held log. */
   const firstFinal = new Map<number, Game>();
   let finalInLife = new Map<number, Game>();
+  /** The games shown as final, in any life. */
+  const shownFinal = new Set<number>();
+  /** The games this life of the window has shown. */
+  let shownInLife = new Set<number>();
   const lastHeld = new Map<number, Snapshot>();
   /** The end each game's window remembers as final, in this life of the app. */
   const remembered = new Map<number, string | null>();
@@ -146,9 +151,13 @@ function replayApp(room: Room, app: number, f: Findings) {
     if (ev[0] === "g") {
       // The app restarted: its window starts again (nothing remembered).
       life += 1;
+      // Killed in the instant between showing something and writing its file: the friend's app sends
+      // again what the file does not hold, so nothing is asked of this window until then.
+      if (ev[1] === 1) shownFinal.clear();
       current = 0;
       entries = new Map();
       finalInLife = new Map();
+      shownInLife = new Set();
       remembered.clear();
       continue;
     }
@@ -197,6 +206,13 @@ function replayApp(room: Room, app: number, f: Findings) {
       settledHistories.set(game, list);
     }
     const before = finalInLife.get(game);
+    if (!shownInLife.has(game) && shownFinal.has(game) && !snap.final) {
+      say(
+        `game ${game}: its final result is not final after a restart (life ${life}): ` +
+          `${JSON.stringify(firstFinal.get(game))} → ${JSON.stringify(now)} (settled ${snap.settled}, horizon ${horizon})`,
+      );
+    }
+    shownInLife.add(game);
     if (before && !snap.final) {
       say(
         `game ${game}: a final result became unconfirmed again (life ${life}): ${JSON.stringify(before)} → ` +
@@ -221,6 +237,7 @@ function replayApp(room: Room, app: number, f: Findings) {
         if ((shownEnds.get(game) ?? []).some((e) => e !== end)) f.changedBeforeFinal += 1;
       }
       finalInLife.set(game, now);
+      shownFinal.add(game);
     }
   }
   return { lastHeld, settledHistories };

@@ -744,7 +744,8 @@ impl Net {
         let a = &mut self.apps[app];
         if a.trace_generation != generation {
             if a.trace_generation != 0 {
-                a.trace.push(json!(["g"]));
+                a.trace.push(json!(["g", u8::from(a.killed_unsaved)]));
+                a.killed_unsaved = false;
             }
             a.trace_generation = generation;
             a.trace_prev.clear();

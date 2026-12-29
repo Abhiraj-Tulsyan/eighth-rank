@@ -43,6 +43,31 @@ use super::message::{BODY_LEN, Message, OnlineMessage};
 /// hostile app could otherwise fill the memory).
 pub const MAX_BUFFERED_AHEAD: u64 = 256;
 
+/// Whether a message can change the game: its moves, its end or its clocks
+/// (`log.ts` reads the others, sent during a game or after it, only for the
+/// rematch and the chat; the time they came can show a flag that had fallen,
+/// never move one).
+fn changes_game(message: &Message) -> bool {
+    match message {
+        Message::Game(m) => match m {
+            OnlineMessage::Move { .. }
+            | OnlineMessage::DrawOffer { .. }
+            | OnlineMessage::DrawDecline { .. }
+            | OnlineMessage::DrawAccept { .. }
+            | OnlineMessage::Resign
+            | OnlineMessage::Abort
+            | OnlineMessage::BoardMismatch { .. } => true,
+            OnlineMessage::FlagClaim
+            | OnlineMessage::RematchOffer
+            | OnlineMessage::RematchAccept
+            | OnlineMessage::RematchDecline
+            | OnlineMessage::Leave
+            | OnlineMessage::Chat { .. } => false,
+        },
+        _ => false,
+    }
+}
+
 /// One of our own entries.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OwnEntry {
@@ -558,14 +583,23 @@ impl GameLog {
             .collect()
     }
 
-    /// Every stamp final, nothing waiting after a gap, and nothing the
-    /// friend's sync says it sent that we do not hold yet (a frame still on
-    /// its way could fall before a deadline or an end: docs/online-play.md §9).
+    /// Every stamp that can change the game final, nothing waiting after a
+    /// gap, and nothing the friend's sync says it sent that we do not hold yet
+    /// (a frame still on its way could fall before a deadline or an end:
+    /// docs/online-play.md §9). What we sent after the last message that can
+    /// change the game does not count: a rematch offer the relay has not
+    /// answered yet leaves the result before it as it is (#147).
     pub fn settled(&self) -> bool {
+        // Ours up to our last such message, or up to the last one that a
+        // message of the friend's which can change the game had seen: the
+        // order of those depends on them (`effective`).
+        let ours = self.own.iter().rev().find(|e| changes_game(&e.message));
+        let theirs = self.peer.iter().rev().find(|e| changes_game(&e.message));
+        let upto = ours.map_or(0, |e| e.seq).max(theirs.map_or(0, |e| e.ack)) as usize;
         self.buffered.is_empty()
             && !self.missing_from_peer()
-            && self.own.iter().all(OwnEntry::certain)
-            && self.effective().0.iter().all(Option::is_some)
+            && self.own[..upto].iter().all(OwnEntry::certain)
+            && self.effective().0[..upto].iter().all(Option::is_some)
     }
 
     /// From the friend's frames alone: the relay time up to which every frame
@@ -888,6 +922,7 @@ pub mod hex_opt {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::online::message::MismatchOn;
 
     fn mv(ply: u32) -> Message {
         Message::Game(OnlineMessage::Move {
@@ -1068,6 +1103,72 @@ mod tests {
         log.own[0].receipt_stamp = Some(250);
         log.own[0].receipt = Some([1; 24]);
         assert!(log.settled());
+    }
+
+    /// What was sent after the last message that can change the game does not unsettle it (#147):
+    /// every kind of message after a resignation, and each that can change a game does.
+    #[test]
+    fn only_messages_that_can_change_the_game_unsettle_the_log() {
+        let game = |m: OnlineMessage| Message::Game(m);
+        let after_the_end = [
+            game(OnlineMessage::FlagClaim),
+            game(OnlineMessage::RematchOffer),
+            game(OnlineMessage::RematchAccept),
+            game(OnlineMessage::RematchDecline),
+            game(OnlineMessage::Leave),
+            game(OnlineMessage::Chat { text: "gg".into() }),
+            Message::Ready,
+        ];
+        let in_the_game = [
+            mv(1),
+            game(OnlineMessage::DrawOffer { ply: 1 }),
+            game(OnlineMessage::DrawAccept { offer_seq: 1 }),
+            game(OnlineMessage::DrawDecline { offer_seq: 1 }),
+            game(OnlineMessage::Resign),
+            game(OnlineMessage::Abort),
+            game(OnlineMessage::BoardMismatch {
+                ply: 1,
+                on: MismatchOn::Move,
+            }),
+        ];
+        let ended_with = |message: &Message, stamp: Option<u64>| {
+            let mut log = GameLog::new(1, Role::Creator);
+            log.push_own(own(1, mv(0), 0, Some(50)));
+            log.arrive(peer(1, game(OnlineMessage::Resign), 1, 100));
+            let mut last = own(2, message.clone(), 1, stamp);
+            last.uncertain = true;
+            log.push_own(last);
+            log
+        };
+        for stamp in [None, Some(200)] {
+            for m in &after_the_end {
+                assert!(ended_with(m, stamp).settled(), "{m:?} {stamp:?}");
+            }
+            for m in &in_the_game {
+                assert!(!ended_with(m, stamp).settled(), "{m:?} {stamp:?}");
+            }
+        }
+    }
+
+    /// A chat line without a certain time counts while something that can change the game came
+    /// after it: their order depends on it.
+    #[test]
+    fn a_message_before_the_games_last_one_still_unsettles_the_log() {
+        let chat = Message::Game(OnlineMessage::Chat { text: "hi".into() });
+        // Ours after it.
+        let mut log = GameLog::new(1, Role::Creator);
+        log.push_own(own(1, chat.clone(), 0, None));
+        assert!(log.settled());
+        log.push_own(own(2, mv(0), 0, Some(50)));
+        assert!(!log.settled());
+        // The friend's, sent once it had seen it.
+        let mut log = GameLog::new(1, Role::Creator);
+        log.push_own(own(1, mv(0), 0, Some(50)));
+        log.push_own(own(2, chat, 0, None));
+        log.arrive(peer(1, mv(1), 1, 100));
+        assert!(log.settled(), "the friend had not seen it");
+        log.arrive(peer(2, Message::Game(OnlineMessage::Resign), 2, 200));
+        assert!(!log.settled(), "the resignation comes after it");
     }
 
     #[test]
