@@ -167,8 +167,9 @@ it("a finished game whose board Play shows says to leave it there: Play has no O
   stop();
 });
 
-it("a page of the list is never added twice, also when Continue cannot save the game first", async () => {
-  const all = Array.from({ length: 70 }, (_, i) => ({
+/** `n` games against the computer, as Games lists them. */
+const computerGames = (n: number) =>
+  Array.from({ length: n }, (_, i) => ({
     id: `game-${i}`,
     status: "in_progress",
     mode: "vs_engine",
@@ -183,6 +184,27 @@ it("a page of the list is never added twice, also when Continue cannot save the 
     onlineGameId: null,
     name: null,
   }));
+
+it("a game saved while a long list is open goes to the top: every game is listed once", async () => {
+  const all = computerGames(70);
+  mockCommands({ gamesList: ({ limit, offset }) => all.slice(offset, offset + limit) as never });
+  renderWithMantine(<SavedGames onOpen={() => {}} onSettings={() => {}} />);
+  const listed = () => screen.getAllByRole("button", { name: /^Player/ }).map((b) => b.textContent);
+  const inOrder = (n: number) => all.slice(0, n).map((g) => expect.stringContaining(`${g.white} vs`));
+  await press("More games");
+  await waitFor(() => expect(listed()).toEqual(inOrder(60)));
+  // One further down is saved: its last change had failed, and Retry save was pressed.
+  act(() => useAutosaveStore.setState({ saving: true }));
+  all.unshift(...all.splice(65, 1));
+  act(() => useAutosaveStore.setState({ saving: false }));
+  await waitFor(() => expect(listed()).toEqual(inOrder(60)));
+  expect(listed()[0]).toContain("Player 65 vs");
+  await press("More games");
+  await waitFor(() => expect(listed()).toEqual(inOrder(70)));
+});
+
+it("a page of the list is never added twice, also when Continue cannot save the game first", async () => {
+  const all = computerGames(70);
   mockCommands({
     gamesList: ({ limit, offset }) => all.slice(offset, offset + limit) as never,
     gamesGet: () => {

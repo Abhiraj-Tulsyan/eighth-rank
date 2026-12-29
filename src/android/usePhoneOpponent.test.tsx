@@ -174,6 +174,32 @@ describe("Maia on the phone", () => {
     expect(game().engineError).toBeNull();
   });
 
+  it.each(["stopped by itself", "could not start"])(
+    "after a Stockfish that %s: it is not started once more",
+    async (how) => {
+      answered("d2d4");
+      const engine = new FakeEngineTransport({ thinkMs: 5 });
+      let starts = 0;
+      setTransportFactory(() => {
+        starts++;
+        if (how === "could not start") throw new Error("no such program");
+        return engine;
+      });
+      renderHook(() => usePhoneOpponent(true));
+      act(() => game().startGame({ color: "white", level: 1 }));
+      if (how === "stopped by itself") {
+        await waitFor(() => expect(useEngineStore.getState().connection).not.toBeNull());
+        act(() => engine.exit(137));
+        await waitFor(() => expect(useEngineStore.getState().connection).toBeNull());
+      } else await waitFor(() => expect(game().engineError).toBe("Reopen Play to restart Stockfish."));
+      const before = starts;
+      act(() => game().startGame({ color: "black", level: 1, maia: 1200 }));
+      await waitFor(() => expect(game().game.moves.map((m) => m.uci)).toEqual(["d2d4"]), { timeout: 5_000 });
+      expect(starts).toBe(before);
+      expect(game().engineError).toBeNull();
+    },
+  );
+
   it("hidden, a move being found is dropped; shown again, it is found once", async () => {
     const { calls } = answered("d2d4");
     const started = engines();

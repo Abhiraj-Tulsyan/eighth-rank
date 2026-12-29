@@ -10,6 +10,7 @@ import { SavedGames } from "@/android/SavedGames";
 import type { EngineConnection } from "@/engine/engineService";
 import { timeLeft } from "@/features/game/clock";
 import { useGameStore } from "@/features/game/gameStore";
+import { setOnlineBackend } from "@/features/online/backend";
 import { startComputerOpponent } from "@/features/play/computerOpponent";
 import type {
   GameRecord_Serialize as GameRecord,
@@ -18,10 +19,12 @@ import type {
 } from "@/lib/bindings";
 import { mockCommands } from "@/lib/bindings";
 import { mockAppCommands } from "@/test/appCommands";
+import { installOnlineMock } from "@/test/e2e/onlineMock";
+import { oneBoard } from "@/test/onlineOneBoard";
 import { renderApp, renderWithMantine } from "@/test/render";
 import { isolate } from "@/test/setup";
 import { askForBoard, deleteGame, openSavedGame, stopOpening } from "./deleteGame";
-import { fromRecord, startAutosave } from "./savedGames";
+import { fromRecord, startAutosave, useAutosaveStore } from "./savedGames";
 
 const A = "01a272c0-5394-7035-9207-7dcb8bd8ad59";
 const B = "01a272c0-5394-7035-9207-7dcb8bd8ad60";
@@ -217,6 +220,83 @@ describe("a clock that runs out while another page is open", () => {
   });
 });
 
+describe("Games, open while a game is saved", () => {
+  /** Rust's list, whose rows a save changes. */
+  function listed(rows: GameSummary[], more: Partial<MockCommandHandlers> = {}) {
+    const save = (id: string, input: { status: string; result: string }) => {
+      const at = rows.findIndex((r) => r.id === id);
+      const [row = untimed] = at < 0 ? [] : rows.splice(at, 1);
+      rows.unshift({ ...row, ...input, id } as GameSummary);
+      return id;
+    };
+    app({
+      gamesList: ({ limit, offset }) => rows.slice(offset, offset + limit),
+      gamesSave: ({ input }) => save(input.id ?? "new", input),
+      ...more,
+    });
+    return save;
+  }
+
+  it("shows the result of the game whose clock runs out, and does not offer to continue it", async () => {
+    listed([timed]);
+    await screen.findByText("In progress");
+    act(() => {
+      game().startFriendGame({ timeControl: { minutes: 0.01, increment: 0 }, turnBoard: false });
+      game().setSavedId(A);
+      game().tryMove("e2", "e4");
+    });
+    expect(await screen.findByRole("cell", { name: "1-0" })).toBeInTheDocument();
+    expect(screen.queryByText("In progress")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Continue" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Open" })).toBeInTheDocument();
+  });
+
+  it("shows the result of an online game whose friend resigns", async () => {
+    const { backend, hooks } = installOnlineMock(new URLSearchParams());
+    setOnlineBackend(backend);
+    const save = listed([], { gamesSaveOnline: ({ input }) => save(B, input) });
+    await screen.findByText(/^No games yet/);
+    await act(() => oneBoard().createGame({ timeControl: { minutes: 5, increment: 3 }, color: "white" }));
+    act(() => hooks.friendJoins());
+    await waitFor(() => expect(oneBoard().session).not.toBeNull());
+    act(() => void oneBoard().tryMove("e2", "e4"));
+    act(() => hooks.friendMove("e7e5"));
+    expect(await screen.findByText("In progress")).toBeInTheDocument();
+    act(() => hooks.friendResigns());
+    expect(await screen.findByRole("cell", { name: "1-0" })).toBeInTheDocument();
+    expect(screen.queryByText("In progress")).toBeNull();
+  });
+
+  it("puts a game saved again at the top of a long list, and keeps what was shown and said", async () => {
+    const many = Array.from({ length: 120 }, (_, i) => ({
+      ...untimed,
+      id: `game-${i}`,
+      white: `Player ${i}`,
+    }));
+    const rows = [...many];
+    const save = listed(rows, {
+      gamesGet: () => {
+        throw new Error("the disk is gone");
+      },
+    });
+    await press("Show older games");
+    await waitFor(() => expect(screen.getAllByRole("row")).toHaveLength(101));
+    await userEvent.click(screen.getAllByRole("button", { name: "Continue" })[0] as HTMLElement);
+    await screen.findByText(/^That game could not be opened/);
+    act(() => useAutosaveStore.setState({ saving: true }));
+    save("game-110", { status: "in_progress", result: "*" });
+    act(() => useAutosaveStore.setState({ saving: false }));
+    const whites = () =>
+      screen
+        .getAllByRole("row")
+        .slice(1)
+        .map((r) => r.querySelectorAll("td")[1]?.textContent);
+    await waitFor(() => expect(whites()).toEqual(rows.slice(0, 100).map((r) => r.white)));
+    expect(whites()[0]).toBe("Player 110");
+    expect(screen.getByText(/^That game could not be opened/)).toBeInTheDocument();
+  });
+});
+
 describe("the phone's Games", () => {
   it.each([
     ["a game to continue", false],
@@ -241,6 +321,48 @@ describe("the phone's Games", () => {
     expect(opened).toEqual([]);
     expect(game()).toMatchObject({ savedId: null, clock: null });
   });
+
+  it.each(["Continue", "Analyse"])(
+    "%s, then the other on another game before the first is read: only that one opens",
+    async (first) => {
+      const online = { ...untimed, white: "Asha", online: true, onlineGameId: "f".repeat(32) };
+      const reads: Record<string, ReturnType<typeof held<GameRecord>>> = { [A]: held(), [B]: held() };
+      mockCommands({
+        gamesList: ({ opponent }) => [opponent === "online" ? online : timed],
+        gamesGet: ({ id }) => (reads[id] as ReturnType<typeof held<GameRecord>>).wait(),
+      });
+      const opened: unknown[] = [];
+      renderWithMantine(
+        <SavedGames
+          onOpen={(analysis) => opened.push(analysis ? "Analysis" : "Play")}
+          onSettings={() => {}}
+          start={first === "Continue" ? "friend" : "online"}
+        />,
+      );
+      const choose = {
+        Continue: async () => {
+          await press("Local Friend");
+          await userEvent.click(await screen.findByRole("button", { name: /White vs Black/ }));
+          await waitFor(() => expect(reads[A]?.asked()).toBe(true));
+        },
+        Analyse: async () => {
+          await press("Online");
+          await userEvent.click(await screen.findByRole("button", { name: /Asha vs Black/ }));
+          await waitFor(() => expect(reads[B]?.asked()).toBe(true));
+        },
+      };
+      await choose[first as keyof typeof choose]();
+      await choose[first === "Continue" ? "Analyse" : "Continue"]();
+      const [early, last] = first === "Continue" ? [A, B] : [B, A];
+      await reads[early]?.answer(early === A ? timed : online);
+      await act(later);
+      expect(opened).toEqual([]);
+      expect(game().savedId).toBeNull();
+      await reads[last]?.answer(last === A ? timed : online);
+      await waitFor(() => expect(opened).toEqual([last === A ? "Play" : "Analysis"]));
+      expect(game().savedId).toBe(last === A ? A : null);
+    },
+  );
 });
 
 describe("in every order", () => {
@@ -258,6 +380,7 @@ describe("in every order", () => {
     "new game",
     "leave the list",
     "delete A",
+    "delete start",
   ] as const;
   type Event = (typeof EVENTS)[number];
   const MOST = 5;
@@ -294,7 +417,8 @@ describe("in every order", () => {
           e === "new game" ||
           e.startsWith("open") ||
           (e === "leave the list" && read !== START) ||
-          (e === "delete A" && read === A);
+          (e === "delete A" && read === A) ||
+          (e === "delete start" && read === START);
         const moves = db.get(read);
         // Deleted before it was asked for: there is nothing to read.
         if (!since.some(drops) && moves) board = { id: read, moves };
@@ -302,9 +426,10 @@ describe("in every order", () => {
         board = { ...board, moves: [...board.moves, board.moves.length ? "a6" : "a3"] };
         if (board.id) db.set(board.id, board.moves);
       } else if (event === "new game") board = { id: null, moves: [] };
-      else if (event === "delete A") {
-        db.delete(A);
-        if (board.id === A) board = { id: null, moves: [] };
+      else if (event === "delete A" || event === "delete start") {
+        const id = event === "delete A" ? A : START;
+        db.delete(id);
+        if (board.id === id) board = { id: null, moves: [] };
       }
     });
     return { board, db: Object.fromEntries(db) };
@@ -340,6 +465,7 @@ describe("in every order", () => {
       "new game": () => game().newBoard(),
       "leave the list": stopOpening,
       "delete A": () => void deleteGame({ id: A }),
+      "delete start": () => void deleteGame({ id: START }),
     };
     for (const event of order) {
       run[event]();

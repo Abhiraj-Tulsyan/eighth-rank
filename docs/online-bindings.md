@@ -440,13 +440,18 @@ the room expired), whose end waits for the window. At most ten, waiting codes
 and these included. The window follows a game that is running or over at
 start, hidden, and shows "Return to your online game" for it.
 
+A game that was left has `saved: null` while Rust still tells the friend: up to 15 s
+with the line away, going on at the next start when the app was closed meanwhile. So
+the window does not follow it again, which would save it to Games, where it may have
+been deleted since.
+
 ```ts
 type OnlineGameInfo = {
   id: GameId;
   name: string;               // only this computer knows it; the code's first group unless renamed
   running: boolean;           // its task runs (connected or reconnecting by itself)
   over: boolean;              // it ended unseen: online_resume sends how, then it is forgotten
-  saved: SavedOnline | null;  // what its file holds (null: a code still waiting for its friend)
+  saved: SavedOnline | null;  // what its file holds (null: a code still waiting, or a game that was left)
   life: number;               // its task's life
 };
 type SavedOnline = {

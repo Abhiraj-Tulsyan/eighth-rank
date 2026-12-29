@@ -3180,6 +3180,44 @@ async fn a_leave_whose_first_attempt_fails_tries_again_and_tells_the_friend() {
     .await;
 }
 
+/// #150: Leave is pressed while the line is away, and the app closes before
+/// the friend is told. The next start tells the friend and shows the game to
+/// no window, which would save it to Games again (it may have been deleted
+/// there since). A page loaded again meanwhile is not shown it either.
+#[tokio::test(start_paused = true)]
+async fn a_game_left_before_a_restart_is_shown_to_no_window_while_its_friend_is_told() {
+    within("the test", 600_000, async {
+        let relay = MemoryRelay::new();
+        let (a, b) = apps(&relay);
+        let (ia, ib) = start_game(&a, &b).await;
+        let room = rooms_of_a(&relay).last().unwrap().clone();
+        // The window shows the games of the list that have something saved.
+        let shown = async |app: &App| {
+            let listed = app.online.games(&app.env()).await;
+            listed.iter().filter(|g| g.saved.is_some()).count()
+        };
+        assert_eq!(shown(&a).await, 1);
+        relay.fault(&room, |f| f.refuse_all = Some(1006));
+        relay.cut_room(0, &room);
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        a.online.leave(a.env(), &ia).await.unwrap();
+        a.online.page_reloaded();
+        assert_eq!(shown(&a).await, 0, "after a reload");
+        assert_eq!(ended_of(&b.events_of(&ib)), None, "not told yet");
+        let a = a.restarted(seeded_config(5)).await;
+        assert!(saved::game_path(a.dir.path(), &ia).exists());
+        relay.fault(&room, |f| f.refuse_all = None);
+        let told = || ended_of(&b.events_of(&ib)) == Some(OnlineEnd::FriendLeft);
+        for _ in 0..3_000 {
+            assert_eq!(shown(&a).await, 0, "after a restart");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(told(), "the friend is told");
+        assert!(!saved::game_path(a.dir.path(), &ia).exists());
+    })
+    .await;
+}
+
 /// The look for saved games and the app-wide lock are each taken once, and
 /// a refusal (another copy of the app held online play) is tried again at
 /// the next use: once the first copy has closed, the second finds the game.

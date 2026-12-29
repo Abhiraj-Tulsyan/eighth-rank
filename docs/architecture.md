@@ -260,7 +260,8 @@ second. On a normal exit the app also kills every engine explicitly.
   until the other side answers or moves (FIDE 9.1.2), and has no take-backs. `ClockBar` draws a
   side's clock above or under the board (the `Board`'s `above` and `below` bars) and redraws only
   the running clock, exactly when what it shows changes; at zero it ends the game. While another
-  page is open the autosave does that (`savedGames.ts`), so the result is saved too.
+  page is open the autosave does that (`savedGames.ts`), so the result is saved too, and Games,
+  when that is the open page, reads its list again after every save.
 - **No engine runs for it:** the analysis, hints, move feedback, the safety view, the review and
   blindfold are all for games against the computer only.
 
