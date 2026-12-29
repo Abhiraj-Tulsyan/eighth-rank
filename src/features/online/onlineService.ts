@@ -97,8 +97,6 @@ export function onlineGameInput(session: Session, friendName: string | null = nu
 type Pending = { input: GameInput; name: string; json: string; failed?: true };
 type BoardSaves = {
   saving: boolean;
-  /** Asked for again during a run: one more run after it. */
-  again: boolean;
   /** The save on its way, and whether its game was deleted since. */
   writing: { onlineGameId: string; deleted: boolean } | null;
   pending: Map<string, Pending>;
@@ -175,13 +173,7 @@ export function startOnlineService(deps: OnlineServiceDeps = {}): () => void {
       void flush(id);
       return;
     }
-    const state = saves.get(id) ?? {
-      saving: false,
-      again: false,
-      writing: null,
-      pending: new Map(),
-      saved: new Map(),
-    };
+    const state = saves.get(id) ?? { saving: false, writing: null, pending: new Map(), saved: new Map() };
     saves.set(id, state);
     // Its board's name is saved with it: a rename saves it again.
     const json = JSON.stringify({ input, name: board.name });
@@ -194,9 +186,7 @@ export function startOnlineService(deps: OnlineServiceDeps = {}): () => void {
   }
   async function flush(id: GameId): Promise<void> {
     const state = saves.get(id);
-    if (!state) return;
-    state.again = state.saving;
-    if (state.saving) return;
+    if (!state || state.saving) return;
     state.saving = true;
     // Each state once a run: a game that cannot be saved does not hold up the other.
     const tried = new Set<Pending>();
@@ -223,7 +213,6 @@ export function startOnlineService(deps: OnlineServiceDeps = {}): () => void {
     }
     state.writing = null;
     state.saving = false;
-    if (state.again) return flush(id);
     if (!state.pending.size && !store.getState().boards[id]) saves.delete(id);
     countUnsaved();
   }

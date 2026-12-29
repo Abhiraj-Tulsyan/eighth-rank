@@ -91,6 +91,35 @@ for (const [width, height] of PHONES) {
       await expect(page.getByText("White to move")).toBeVisible();
     });
 
+    test("a result that is not saved: Update waits for Retry save", async ({ page }) => {
+      await open(page, [["player.name", '"Asha"']], "./?save=fail-first-result");
+      await androidUpdates(page);
+      // The computer's first move is mate, and the disk is full just then.
+      await page.evaluate(() =>
+        window.__eighthRankE2e?.startComputerGameFrom("k7/8/8/8/8/8/r5PP/7K b - - 0 1", "white"),
+      );
+      await page.getByRole("button", { name: "Rematch" }).click();
+      // Its notice is closed without a retry: the game still waits.
+      const notice = page.getByRole("alert").filter({ hasText: "Previous game not saved" });
+      await notice.getByRole("button").last().click();
+      await expect(notice).toHaveCount(0);
+      await page.getByRole("button", { name: "Online", exact: true }).click();
+      await page
+        .getByRole("dialog", { name: "Play a friend online" })
+        .getByRole("button", { name: "Update" })
+        .click();
+      const update = page.getByRole("dialog", { name: "Update 8th Rank" });
+      await expect(update).toContainText("A game is not saved yet, and an update closes 8th Rank.");
+      await expect(update).toHaveCSS("opacity", "1");
+      expect(await problems(page, '[role="dialog"]')).toEqual([]);
+      await update.getByRole("button", { name: "Retry save" }).click();
+      await expect(update).toContainText("Your game is saved.");
+      expect(await problems(page, '[role="dialog"]')).toEqual([]);
+      expect(await page.evaluate(() => window.updates.length)).toBe(0);
+      await update.getByRole("button", { name: "Update" }).click();
+      await expect.poll(() => page.evaluate(() => window.updates.length)).toBe(1);
+    });
+
     test("Sessions on an old copy: Update starts it there too", async ({ page }) => {
       await open(page, [["player.name", '"Asha"']]);
       await androidUpdates(page);

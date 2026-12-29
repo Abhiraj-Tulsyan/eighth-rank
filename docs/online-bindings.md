@@ -591,11 +591,12 @@ promised yet.
   §6). It is **not logged** (it returns `seq: 0`): it sends an asking sync, so
   the relay's receipt and the friend's answer move `horizon` past `D` within a
   round trip. The next `log` brings it: with the friend's answer, or with the
-  receipt itself when the friend is away or has been silent for 45 s, so a friend
-  who never comes back still loses on time. Both apps decide the flag the same way
-  from the log and their horizon. If your own connection dropped since your last
-  move, the horizon waits below `D` until the friend is back: only then is it known
-  that no move of theirs is still on its way.
+  receipt itself when the friend is away or has been silent for 45 s (the first
+  receipt after that: a line that died just before `D` can take up to 70 s), so a
+  friend who never comes back still loses on time. Both apps decide the flag the same way
+  from the log and their horizon. If your own connection dropped and nothing has
+  come from the friend since, the horizon waits below `D` until the friend is back:
+  only then is it known that no move of theirs is still on its way.
 - Rust computes it from the friend's frames held in full up to a stamped frame,
   the friend's `sync` (it says how many frames were sent), and relay messages on
   the connection that delivered the receipt of your last move (online-testing.md,
