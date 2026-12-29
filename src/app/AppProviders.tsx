@@ -8,7 +8,8 @@ import { memoryColorSchemeManager, theme } from "./theme";
 
 /** Under the message that a game was not saved, here and on its own board. */
 export function RetrySave() {
-  const saving = useAutosaveStore((s) => s.saving);
+  const savingLocal = useAutosaveStore((s) => s.saving);
+  const savingOnline = useOnlineSaves((s) => s.saving);
   const retryLocal = useAutosaveStore((s) => s.retryPrevious);
   const retryOnline = useOnlineSaves((s) => s.retry);
   const retry = () => {
@@ -18,7 +19,7 @@ export function RetrySave() {
   return (
     <Stack gap="xs" fz="sm">
       Retry before closing 8th Rank to keep your moves.
-      <Button size="xs" variant="light" disabled={saving} onClick={retry}>
+      <Button size="xs" variant="light" disabled={savingLocal || savingOnline} onClick={retry}>
         Retry save
       </Button>
     </Stack>

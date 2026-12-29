@@ -17,16 +17,30 @@ import { PhoneUpdate, UNSAVED, UPDATE_BLOCKED, updatePhone } from "./PhoneUpdate
 
 type Install = { percent: (n: number) => void; fail: (code: string) => void; done: () => void };
 
-/** Android and Rust: a newer version is there, and each install waits for the test. */
+/**
+ * Android and Rust: a newer version is there, and each install waits for the test. `stopped`: the
+ * installs that Cancel named (Android stops those and no other, begun or not).
+ */
 function android(others: Record<string, () => unknown> = {}) {
   const calls: string[] = [];
   const installs: Install[] = [];
+  const ids: number[] = [];
+  const cancelled: number[] = [];
+  const stopped = () => ids.flatMap((id, n) => (cancelled.includes(id) ? [n] : []));
   mockIPC((command, args) => {
-    if (command === "android_update_cancel") return void calls.push("cancel");
+    if (command === "android_update_cancel") {
+      cancelled.push((args as { id: number }).id);
+      return void calls.push("cancel");
+    }
     if (command === "android_update_ask") return void calls.push("ask");
     if (command !== "android_update") return others[command]?.();
-    const { install, onProgress } = args as { install: boolean; onProgress: Channel<number> };
+    const { install, id, onProgress } = args as {
+      install: boolean;
+      id: number;
+      onProgress: Channel<number>;
+    };
     calls.push(install ? "install" : "check");
+    if (install) ids.push(id);
     if (!install) return others.check?.() ?? "available";
     return new Promise((resolve, reject) => {
       installs.push({
@@ -36,7 +50,7 @@ function android(others: Record<string, () => unknown> = {}) {
       });
     });
   });
-  return { calls, installs };
+  return { calls, installs, stopped };
 }
 const update = () => screen.findByRole("dialog", { name: "Update 8th Rank" });
 /** The dialog fades in. */
@@ -112,42 +126,57 @@ describe("updating the GitHub copy", () => {
     const checked = new Promise<string>((resolve) => {
       answer = resolve;
     });
-    const { calls, installs } = android({ check: () => checked });
+    const { calls, installs, stopped } = android({ check: () => checked });
     renderWithMantine(<PhoneUpdate />);
     act(() => void updatePhone());
     fireEvent.click(await screen.findByRole("button", { name: "Cancel" }));
     await closed();
     await act(async () => answer("available"));
     expect(calls).toEqual(["check", "cancel"]);
-    // Pressed just after the download was asked for: Android has nothing to cancel yet.
+    // Pressed just after the download was asked for: Android knows which one when it comes to it.
     act(() => void updatePhone());
     await waitFor(() => expect(installs).toHaveLength(1));
     fireEvent.click(await screen.findByRole("button", { name: "Cancel" }));
     act(() => installs[0]?.percent(0));
-    expect(calls).toEqual(["check", "cancel", "check", "install", "cancel", "cancel"]);
+    expect(calls).toEqual(["check", "cancel", "check", "install", "cancel"]);
+    expect(stopped()).toEqual([0]);
     await closed();
   });
 
-  it("a call that comes just before the download begins stops it once Android has it", async () => {
-    const { calls, installs } = android();
+  it("Cancel stops the update it was pressed on, whatever another one does since", async () => {
+    let check = async () => "available";
+    const { installs, stopped } = android({ check: () => check() });
     renderWithMantine(<PhoneUpdate />);
     act(() => void updatePhone());
     await waitFor(() => expect(installs).toHaveLength(1));
-    // Android has nothing to cancel yet: the cancel is told again with the download's first word.
-    act(() => useClassroom.setState({ phase: "live" }));
-    await sees(UPDATE_BLOCKED);
-    act(() => installs[0]?.percent(0));
-    expect(calls).toEqual(["check", "install", "cancel", "cancel"]);
-    await sees(UPDATE_BLOCKED);
-    // Another update began since: what comes late of the first one does not stop it.
-    act(() => useClassroom.setState({ phase: "idle" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Cancel" }));
+    await closed();
+    expect(stopped()).toEqual([0]);
+    // The next one fails before it asks for a download…
+    check = () => Promise.reject("offline");
     act(() => void updatePhone());
+    await sees("offline");
+    expect(stopped()).toEqual([0]);
+    // …and one that downloads is not stopped by what still comes of the first.
+    check = async () => "available";
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
     await waitFor(() => expect(installs).toHaveLength(2));
-    const asked = calls.length;
     act(() => installs[0]?.percent(0));
     act(() => installs[1]?.percent(4));
     await sees(/^Downloading, 4%/);
-    expect(calls).toHaveLength(asked);
+    expect(stopped()).toEqual([0]);
+  });
+
+  it("a call that comes just before the download begins stops it", async () => {
+    const { installs, stopped } = android();
+    renderWithMantine(<PhoneUpdate />);
+    act(() => void updatePhone());
+    await waitFor(() => expect(installs).toHaveLength(1));
+    act(() => useClassroom.setState({ phase: "live" }));
+    await sees(UPDATE_BLOCKED);
+    expect(stopped()).toEqual([0]);
+    act(() => installs[0]?.percent(0));
+    await sees(UPDATE_BLOCKED);
   });
 
   it("a friend who joins a waiting code during the download keeps the game: the update stops", async () => {
@@ -289,6 +318,65 @@ describe("a game that is not saved", () => {
     expect(retry).toHaveBeenCalledTimes(1);
     fireEvent.click(await within(dialog).findByRole("button", { name: "Update" }));
     await waitFor(() => expect(installs).toHaveLength(1));
+  });
+
+  const running: [string, (saving: boolean) => void][] = [
+    ["on the board", (saving) => useAutosaveStore.setState({ saving })],
+    ["online", (saving) => useOnlineSaves.setState({ saving })],
+  ];
+  it.each(running)("a save %s that is running ends before anything is downloaded", async (_, set) => {
+    const { calls, installs } = android();
+    set(true);
+    renderWithMantine(<PhoneUpdate />);
+    act(() => void updatePhone());
+    await sees("Looking for the newest version…");
+    await act(async () => {});
+    expect(calls).toEqual([]);
+    act(() => set(false));
+    await waitFor(() => expect(installs).toHaveLength(1));
+  });
+
+  it.each(running)(
+    "a save %s that still runs once the failed one is saved: not saved yet",
+    async (_, set) => {
+      android();
+      useOnlineSaves.setState({ unsaved: 1 });
+      renderWithMantine(<PhoneUpdate />);
+      act(() => void updatePhone());
+      await sees(UNSAVED);
+      act(() => {
+        set(true);
+        useOnlineSaves.setState({ unsaved: 0 });
+      });
+      expect(screen.queryByRole("button", { name: "Update" })).toBeNull();
+      expect(screen.getByRole("button", { name: "Retry save" })).toBeDisabled();
+      act(() => set(false));
+      await sees("Your game is saved.");
+    },
+  );
+
+  it("a running save that fails stops the update before it begins, and Cancel while it runs too", async () => {
+    const { calls } = android();
+    renderWithMantine(<PhoneUpdate />);
+    act(() => useAutosaveStore.setState({ saving: true }));
+    act(() => void updatePhone());
+    await sees("Looking for the newest version…");
+    // As startAutosave tells it: the error, then the end of the save.
+    act(() => useAutosaveStore.setState({ error: "The game could not be saved: disk full" }));
+    await sees(UNSAVED);
+    act(() => useAutosaveStore.setState({ saving: false }));
+    await act(async () => {});
+    expect(calls).not.toContain("check");
+    act(() => useAutosaveStore.setState({ error: null, saving: true }));
+    expect(screen.queryByText("Your game is saved.")).toBeNull(); // Not before the save has ended.
+    act(() => useAutosaveStore.setState({ saving: false }));
+    await sees("Your game is saved.");
+    act(() => useAutosaveStore.setState({ saving: true }));
+    act(() => void updatePhone());
+    fireEvent.click(await screen.findByRole("button", { name: "Cancel" }));
+    act(() => useAutosaveStore.setState({ saving: false }));
+    await act(async () => {});
+    expect(calls).not.toContain("check");
   });
 
   it.each(notSaved)("%s: a save that fails during the download stops it", async (_, fails) => {

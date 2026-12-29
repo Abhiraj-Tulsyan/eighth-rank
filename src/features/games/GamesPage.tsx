@@ -24,11 +24,11 @@ import { ChesscomSyncBar } from "@/features/imports/ChesscomSyncBar";
 import { chesscomDetails, outcomeFor } from "@/features/imports/chesscomGames";
 import { timeControlLabel, useChesscomStore } from "@/features/imports/chesscomStore";
 import { OutcomeMark } from "@/features/imports/OutcomeMark";
-import { onlineGameDeleted } from "@/features/online/onlineService";
 import { useOnlineStore } from "@/features/online/onlineStore";
 import { commands, type GameOpponent, type GameSummary } from "@/lib/bindings";
 import { copyText } from "@/lib/clipboard";
-import { fromRecord, gameDeleted } from "./savedGames";
+import { deleteGame } from "./deleteGame";
+import { fromRecord } from "./savedGames";
 
 export const PAGE_SIZE = 50;
 
@@ -214,9 +214,7 @@ function GamesList({
     setToDelete(null);
     if (!target) return;
     try {
-      await commands.gamesDelete(target.id);
-      gameDeleted(target.id);
-      onlineGameDeleted(target.onlineGameId);
+      await deleteGame(target);
       setGames((prev) => prev.filter((g) => g.id !== target.id));
     } catch (err) {
       setError(`The game could not be deleted: ${message(err)}`);

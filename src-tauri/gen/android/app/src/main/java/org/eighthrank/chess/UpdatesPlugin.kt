@@ -26,8 +26,15 @@ import java.net.URL
 
 @InvokeArg
 class NewVersion {
+    /** The window's number for this update: Cancel names it. */
+    var id = 0L
     lateinit var url: String
     lateinit var onProgress: Channel
+}
+
+@InvokeArg
+class Cancelled {
+    var id = 0L
 }
 
 /**
@@ -38,6 +45,8 @@ class NewVersion {
 @TauriPlugin
 class UpdatesPlugin(private val host: Activity) : Plugin(host) {
     private var running: Download? = null
+    /** Every update cancelled so far: Cancel can come before its download begins. */
+    private val cancelled = mutableSetOf<Long>()
     private var visible = true
     /** Android's own question, until it is answered, and whether it still has to be shown. */
     private var question: Intent? = null
@@ -63,14 +72,18 @@ class UpdatesPlugin(private val host: Activity) : Plugin(host) {
         // Google Play updates its own copies and allows no other way (app/build.gradle.kts).
         if (!BuildConfig.SELF_UPDATE) return refuse(invoke, "not in this copy", "failed")
         val version = invoke.parseArgs(NewVersion::class.java)
+        if (version.id in cancelled) return refuse(invoke, "before the download began", "cancelled")
         running?.cancelled = true
-        running = Download(version.url, version.onProgress, invoke).also { it.start() }
+        running = Download(version, invoke).also { it.start() }
         host.runOnUiThread { host.window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
     }
 
     @Command
     fun cancel(invoke: Invoke) {
-        running?.cancelled = true
+        val id = invoke.parseArgs(Cancelled::class.java).id
+        cancelled += id
+        // Another update that began since goes on.
+        running?.let { if (it.version.id == id) it.cancelled = true }
         invoke.resolve()
     }
 
@@ -104,10 +117,10 @@ class UpdatesPlugin(private val host: Activity) : Plugin(host) {
 
     /** Writes the APK straight into Android's installer: nothing of it stays in the app's files. */
     private inner class Download(
-        private val url: String,
-        private val progress: Channel,
+        val version: NewVersion,
         private val invoke: Invoke,
     ) : Thread("update") {
+        private val progress = version.onProgress
         @Volatile var cancelled = false
 
         override fun run() {
@@ -117,8 +130,8 @@ class UpdatesPlugin(private val host: Activity) : Plugin(host) {
             var id = -1
             var failure = "network"
             try {
-                progress.sendObject(0) // Connecting can take a while. Cancel works from here on.
-                val connection = URL(url).openConnection() as HttpURLConnection
+                progress.sendObject(0) // Connecting can take a while.
+                val connection = URL(version.url).openConnection() as HttpURLConnection
                 connection.connectTimeout = TIMEOUT_MS
                 connection.readTimeout = TIMEOUT_MS
                 connection.setRequestProperty("Accept-Encoding", "identity")

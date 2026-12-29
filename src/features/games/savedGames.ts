@@ -119,26 +119,34 @@ export const useAutosaveStore = create<{
   /** Saves again every game whose last save failed, the one on the board too. */
   retryPrevious(): void;
   discardCurrent(): void;
-  discard(id: string): void;
+  hold: HoldSaves;
 }>()(() => ({
   error: null,
   saving: false,
   unsavedPrevious: 0,
   retryPrevious() {},
   discardCurrent() {},
-  discard() {},
+  hold: async () => () => {},
 }));
 
-/** The game with this id was deleted: neither its board nor Retry save may bring it back. */
-export function gameDeleted(id: string) {
-  useAutosaveStore.getState().discard(id);
-  const board = useGameStore.getState();
-  if (board.savedId === id) board.newBoard();
-}
+/**
+ * Holds the saves of one game while it is being deleted: resolves once none of it is running. The
+ * answer releases them, told whether the game was deleted (what waits is then dropped, or saved).
+ */
+export type HoldSaves = (id: string) => Promise<(deleted: boolean) => void>;
+
+/** The game with this row's id, for `deleteGame`: once deleted, it leaves the board too. */
+export const holdLocalSaves: HoldSaves = async (id) => {
+  const release = await useAutosaveStore.getState().hold(id);
+  return (deleted) => {
+    release(deleted);
+    const board = useGameStore.getState();
+    if (deleted && board.savedId === id) board.newBoard();
+  };
+};
 
 export interface AutosaveDeps {
   save?: (input: GameInput) => Promise<string>;
-  remove?: (id: string) => Promise<unknown>;
   engineName: () => string;
 }
 
@@ -151,16 +159,17 @@ export interface AutosaveDeps {
  */
 export function startAutosave(deps: AutosaveDeps): () => void {
   const save = deps.save ?? ((input: GameInput) => commands.gamesSave(input));
-  const remove = deps.remove ?? ((id: string) => commands.gamesDelete(id));
   // Coalesce changes within a game, never across games. A rematch may
   // start while the first insert of the previous game is still in flight.
-  type Job = { state: PlaySession; engine: string; deleted?: true };
+  type Job = { state: PlaySession; engine: string };
   const pending = new Map<number, Job>();
   // Never put failures back into a running flush: Map iteration would retry forever.
   const failed = new Map<number, Job>();
   let saving = false;
-  /** The save on its way. */
-  let writing: Job | null = null;
+  /** The save on its way: its game's row, and when it has ended. */
+  let writing: { id: string | null; ended: Promise<unknown> } | null = null;
+  /** Games being deleted (`hold`). */
+  const held = new Set<string>();
   let active = true;
   /** The last game that changed in a way to save. */
   let begun: number | null = null;
@@ -178,11 +187,17 @@ export function startAutosave(deps: AutosaveDeps): () => void {
     discardCurrent() {
       failed.delete(useGameStore.getState().gameSerial);
     },
-    discard(id) {
-      for (const jobs of [pending, failed])
-        for (const [serial, job] of jobs) if (job.state.savedId === id) jobs.delete(serial);
-      if (writing?.state.savedId === id) writing.deleted = true;
-      useAutosaveStore.setState({ unsavedPrevious: previousCount() });
+    async hold(id) {
+      held.add(id);
+      if (writing?.id === id) await writing.ended;
+      return (deleted) => {
+        held.delete(id);
+        if (!active) return;
+        if (!deleted) return void flush();
+        for (const jobs of [pending, failed])
+          for (const [serial, job] of jobs) if (job.state.savedId === id) jobs.delete(serial);
+        useAutosaveStore.setState({ unsavedPrevious: previousCount() });
+      };
     },
   });
 
@@ -192,6 +207,7 @@ export function startAutosave(deps: AutosaveDeps): () => void {
     useAutosaveStore.setState({ saving: true });
     try {
       for (const [serial, job] of pending) {
+        if (job.state.savedId !== null && held.has(job.state.savedId)) continue;
         pending.delete(serial);
         failed.delete(serial);
         // Undoing the first move needs an update only if the insert succeeded.
@@ -200,14 +216,10 @@ export function startAutosave(deps: AutosaveDeps): () => void {
             useAutosaveStore.setState({ error: null });
           continue;
         }
-        writing = job;
         try {
-          const id = await save(toGameInput(job.state, job.engine));
-          // Deleted meanwhile: this save may have written it again after the deletion.
-          if (job.deleted) {
-            await remove(id);
-            continue;
-          }
+          const saved = save(toGameInput(job.state, job.engine));
+          writing = { id: job.state.savedId, ended: saved.catch(() => {}) };
+          const id = await saved;
           // Only a successful save can supersede an earlier failed copy.
           // The reopened position may itself fail and be discarded.
           for (const [other, previous] of failed) {
@@ -222,7 +234,7 @@ export function startAutosave(deps: AutosaveDeps): () => void {
             useAutosaveStore.setState({ error: null });
           }
         } catch (err) {
-          if (!active || job.deleted || pending.has(serial)) continue;
+          if (!active || pending.has(serial)) continue;
           failed.set(serial, job);
           const message =
             typeof err === "object" && err && "message" in err ? String(err.message) : String(err);

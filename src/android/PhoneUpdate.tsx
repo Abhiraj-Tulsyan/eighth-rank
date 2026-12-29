@@ -11,7 +11,7 @@ import { onlineGameInProgress, useOnlineStore } from "@/features/online/onlineSt
 import { useClassroom } from "@/features/sessions/classroom";
 import { RELEASES_URL } from "@/lib/links";
 import { onTestReset } from "@/lib/resettable";
-import { androidUpdate, requestUpdate } from "./phoneServices";
+import { androidUpdate, cancelUpdate, requestUpdate } from "./phoneServices";
 
 type Step =
   | { kind: "checking" }
@@ -52,14 +52,27 @@ function inTheWay(): Step | null {
   return unsaved ? { kind: "unsaved" } : null;
 }
 
-/** The update whose messages count: none once it is over, closed or cancelled. */
-let run = 0;
-/** The update that began last. */
-let latest = 0;
+/** A save is running, on the board or online: it ends as saved, or as one that failed. */
+const saving = () => useAutosaveStore.getState().saving || useOnlineSaves.getState().saving;
+const savesDone = () =>
+  new Promise<void>((done) => {
+    const look = () => {
+      if (saving()) return;
+      for (const off of stop) off();
+      done();
+    };
+    const stop = [useAutosaveStore, useOnlineSaves].map((store) => store.subscribe(look));
+    look();
+  });
+
+/** The update whose messages count, by its number: none once it is over, closed or cancelled. */
+let run: number | null = null;
+let lastRun = 0;
 /** Update, from Settings, Online and Sessions. Google Play copies get their page, others the APK from GitHub. */
 export async function updatePhone() {
-  const mine = ++run;
-  latest = mine;
+  // Never a number used before, also when the window was loaded again (Rust keeps the cancelled ones).
+  const mine = Math.max(Date.now(), lastRun + 1);
+  run = lastRun = mine;
   const show = (step: Step | null) => {
     if (mine === run) usePhoneUpdate.setState({ step });
   };
@@ -79,13 +92,14 @@ export async function updatePhone() {
     (store) => store.subscribe(watch),
   );
   try {
-    const query = androidUpdate((percent) => {
-      // Cancelled in the instant before the download began, when Android had nothing to stop yet:
-      // told again, unless another update has begun since (Android stops the older one itself).
-      if (percent === 0 && mine !== run && mine === latest) stopDownload();
-      show(percent < 100 ? { kind: "downloading", percent } : { kind: "installing", asks: percent > 100 });
-    });
-    await requestUpdate(true, () => mine !== run, query);
+    // An update closes the app: a save that is running ends first, and one that fails stops it (`watch`).
+    await savesDone();
+    const query = androidUpdate(
+      (percent) =>
+        show(percent < 100 ? { kind: "downloading", percent } : { kind: "installing", asks: percent > 100 }),
+      mine,
+    );
+    if (mine === run) await requestUpdate(true, () => mine !== run, query);
     show(null);
   } catch (error) {
     // Rust's codes (android.rs), or its own sentence when it could not check.
@@ -97,17 +111,17 @@ export async function updatePhone() {
     );
   } finally {
     for (const off of unwatch) off();
-    if (mine === run) run++;
+    if (mine === run) run = null;
   }
 }
-const stopDownload = () => void invoke("android_update_cancel").catch(() => {});
 function close() {
-  run++;
+  run = null;
   usePhoneUpdate.setState({ step: null });
 }
 function cancel() {
+  const id = run;
   close();
-  stopDownload();
+  if (id !== null) cancelUpdate(id);
 }
 
 export function PhoneUpdate() {
@@ -130,8 +144,9 @@ export function PhoneUpdate() {
 
 /** Goes on to Update once the game is saved. */
 function Unsaved() {
-  const local = useAutosaveStore(localUnsaved);
-  const online = useOnlineSaves((s) => s.unsaved > 0);
+  // Nothing is saved before the last save has ended.
+  const local = useAutosaveStore((s) => s.saving || localUnsaved(s));
+  const online = useOnlineSaves((s) => s.saving || s.unsaved > 0);
   return (
     <Stack>
       {local || online ? (

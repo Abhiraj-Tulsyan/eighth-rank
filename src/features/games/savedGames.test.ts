@@ -1,15 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { currentFen, type Game, newGame, outcomeOf, playUci } from "@/features/game/game";
 import { useGameStore } from "@/features/game/gameStore";
-import type { GameInput, GameRecord_Serialize } from "@/lib/bindings";
-import {
-  fromRecord,
-  gameDeleted,
-  playerNames,
-  startAutosave,
-  toGameInput,
-  useAutosaveStore,
-} from "./savedGames";
+import { type GameInput, type GameRecord_Serialize, mockCommands } from "@/lib/bindings";
+import { deleteGame } from "./deleteGame";
+import { fromRecord, playerNames, startAutosave, toGameInput, useAutosaveStore } from "./savedGames";
 
 const store = () => useGameStore.getState();
 const play = (ucis: string[], g: Game = newGame()) => ucis.reduce((x, u) => playUci(x, u) as Game, g);
@@ -580,66 +574,109 @@ describe("autosave", () => {
     /** The computer's game has its row "g"; a save of the next move runs until the test answers it. */
     async function savingAgain() {
       let answer = { done: () => {}, fail: () => {} };
+      const rows = new Map<string, GameInput>();
+      const write = (input: GameInput) => {
+        const id = input.id ?? (rows.has("g") ? "new" : "g");
+        rows.set(id, input);
+        return id;
+      };
       const save = vi
-        .fn(async (input: GameInput) => input.id ?? "new")
-        .mockResolvedValueOnce("g")
+        .fn(async (input: GameInput) => write(input))
+        .mockImplementationOnce(async (input) => write(input))
         .mockImplementationOnce(
-          () =>
+          (input) =>
             new Promise<string>((resolve, reject) => {
-              answer = { done: () => resolve("g"), fail: () => reject(new Error("disk full")) };
+              answer = { done: () => resolve(write(input)), fail: () => reject(new Error("disk full")) };
             }),
         );
-      const remove = vi.fn(async (_id: string) => true);
-      stop = startAutosave({ save, remove, engineName: () => "x" });
+      const remove = vi.fn(({ id }: { id: string }) => rows.delete(id));
+      mockCommands({ gamesDelete: remove });
+      stop = startAutosave({ save, engineName: () => "x" });
       computerGame();
       store().tryMove("e2", "e4");
       await vi.waitFor(() => expect(store().savedId).toBe("g"));
       computerReplies("e7e5");
       await vi.waitFor(() => expect(save).toHaveBeenCalledTimes(2));
-      return { save, remove, answer };
+      return { save, remove, rows, answer };
     }
     const settled = () => vi.waitFor(() => expect(useAutosaveStore.getState().saving).toBe(false));
-
-    it("is not saved again by the move that waits behind it", async () => {
-      const { save, answer } = await savingAgain();
-      store().tryMove("g1", "f3");
-      gameDeleted("g");
-      answer.done();
-      await settled();
-      expect(save).toHaveBeenCalledTimes(2);
-    });
-
-    it("is deleted again when that save came after the deletion", async () => {
-      const { remove, answer } = await savingAgain();
-      gameDeleted("g");
-      answer.done();
-      await settled();
-      expect(remove.mock.calls).toEqual([["g"]]);
-    });
-
-    it("is not offered by Retry save when that save fails", async () => {
-      const { save, answer } = await savingAgain();
-      gameDeleted("g");
-      answer.fail();
-      await settled();
-      expect(useAutosaveStore.getState()).toMatchObject({ error: null, unsavedPrevious: 0 });
+    const row = { id: "g", onlineGameId: null };
+    /** Whatever is still tried: another Retry, and time for it. */
+    async function nothingComesBack(rows: Map<string, GameInput>) {
       useAutosaveStore.getState().retryPrevious();
+      await settled();
+      expect(rows.has("g")).toBe(false);
+      expect(useAutosaveStore.getState()).toMatchObject({ error: null, unsavedPrevious: 0 });
+    }
+
+    it.each(["done", "fail"] as const)(
+      "is deleted once that save has ended (%s), and stays deleted",
+      async (end) => {
+        const { save, remove, rows, answer } = await savingAgain();
+        const deleted = deleteGame(row);
+        store().tryMove("g1", "f3"); // It would be saved next.
+        await new Promise((later) => setTimeout(later));
+        expect(remove).not.toHaveBeenCalled();
+        answer[end]();
+        await deleted;
+        expect(remove).toHaveBeenCalledOnce();
+        expect(save).toHaveBeenCalledTimes(2);
+        expect(store().savedId).toBeNull(); // It has left the board too.
+        await nothingComesBack(rows);
+      },
+    );
+
+    it("does not come back with a move made while the deletion itself runs", async () => {
+      const { save, remove, rows, answer } = await savingAgain();
+      let finish = () => {};
+      remove.mockImplementationOnce(
+        ((_: { id: string }) =>
+          new Promise<boolean>((resolve) => {
+            finish = () => resolve(rows.delete("g"));
+          })) as never,
+      );
+      answer.done();
+      await settled();
+      const deleted = deleteGame(row);
+      await vi.waitFor(() => expect(remove).toHaveBeenCalledOnce());
+      store().tryMove("g1", "f3");
+      await new Promise((later) => setTimeout(later));
       expect(save).toHaveBeenCalledTimes(2);
+      finish();
+      await deleted;
+      await nothingComesBack(rows);
+      expect(save).toHaveBeenCalledTimes(2);
+    });
+
+    it("a deletion that fails says so, and the game goes on being saved", async () => {
+      const { remove, rows, answer } = await savingAgain();
+      remove.mockImplementationOnce(() => {
+        throw new Error("database is locked");
+      });
+      const deleted = deleteGame(row);
+      store().tryMove("g1", "f3");
+      answer.done();
+      await expect(deleted).rejects.toThrow("database is locked");
+      await settled();
+      expect(rows.get("g")?.plyCount).toBe(3);
+      expect(store().savedId).toBe("g");
+      // Tried again, it is gone for good.
+      await deleteGame(row);
+      await nothingComesBack(rows);
     });
 
     it("another game's save is left alone, and the same game brought back by a backup is saved", async () => {
-      const { save, remove, answer } = await savingAgain();
-      const row = record(toGameInput(store(), "x"), "g");
-      gameDeleted("other");
+      const { rows, answer } = await savingAgain();
+      const kept = record(toGameInput(store(), "x"), "g");
+      await deleteGame({ id: "other", onlineGameId: null });
       answer.done();
       await settled();
-      expect(remove).not.toHaveBeenCalled();
-      gameDeleted("g");
-      store().loadGame(fromRecord(row));
+      expect(rows.get("g")?.plyCount).toBe(2);
+      await deleteGame(row);
+      store().loadGame(fromRecord(kept));
       store().tryMove("g1", "f3");
       await settled();
-      expect(save.mock.calls.at(-1)?.[0]).toMatchObject({ id: "g", plyCount: 3 });
-      expect(remove).not.toHaveBeenCalled();
+      expect(rows.get("g")).toMatchObject({ id: "g", plyCount: 3 });
     });
   });
 
