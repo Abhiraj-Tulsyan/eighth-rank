@@ -1841,9 +1841,13 @@ await exercise(
 // version is this same app again, which Android takes as an update.
 await exercise("Update from inside the app keeps the games", async ({ p, click, restart }) => {
   const dir = mkdtempSync(join(tmpdir(), "eighth-rank-update-"));
-  const apk = join(dir, "app.apk");
-  const installed = shell("pm", "path", pkg).replace("package:", "");
-  execFileSync("adb", ["-s", serial, "pull", installed, apk], { timeout: 60000 });
+  // The file it was installed from, when the caller has it (android-emulators.sh): GitHub's
+  // emulators lose the adb connection now and then while 250 MB are copied from the phone.
+  const apk = process.env.ANDROID_APK || join(dir, "app.apk");
+  if (!process.env.ANDROID_APK) {
+    const installed = shell("pm", "path", pkg).replace("package:", "");
+    execFileSync("adb", ["-s", serial, "pull", installed, apk], { timeout: 60000 });
+  }
   const { size } = statSync(apk);
   let answer = "missing";
   let downloads = 0;
