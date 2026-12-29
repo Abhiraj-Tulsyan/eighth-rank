@@ -865,7 +865,7 @@ be the same on both, and they should send the two PGNs if not.
 | A-d | Production closes evicted sockets with 1001 or 1006 | both are handled the same; live test |
 | A-e | `wrangler dev` answers protocol pings while hibernated, as production does | I: ping after 11 s idle, then check the constructor count is unchanged |
 | A-f | GitHub's ubuntu-24.04 runners still restrict user namespaces | does not matter: netem stays by hand |
-| A-g | Clocks of Cloudflare machines differ by milliseconds (H6) | the floor and the half second a restarted room's stamps begin ahead make it irrelevant |
+| A-g | Clocks of Cloudflare machines differ by milliseconds (H6) | the floor, and the tenth of a second a restarted room's stamps begin ahead, cover it |
 | A-h | Simulation speed (games per second in debug) | measure before setting the CI counts |
 | A-i | What error 1027 looks like for a WebSocket upgrade | any non-101 answer is treated the same |
 | A-j | Directory fsync and rename durability on Windows | the failpoint tests cover what can be tested; Windows has no folder fsync |
@@ -1179,7 +1179,7 @@ Found in the independent review of #69 (the relay's message order, pinned by
 | - | A resend that keeps its old stamp, sent after a frame restamped on reconnect, can let the horizon pass a friend frame not yet held | Mostly closed by "a move that reached nobody goes again at once"; a narrow variant is unproven |
 | - | One of our own frames sent twice (its receipt was lost) has a second, later stamp until the friend's report comes; the friend's answer was placed after it, and the horizon with it, past a friend's move not yet here | Fixed: the horizon is the friend's own stamp (`GameLog::peer_horizon`). Half of the simulated rooms chat now, which is how it shows; three such rooms are in the replay sample |
 | - | After a restart of the app, a finished game can wait for its confirmation again until the friend's next message is here (a rematch answer still on its way) | Accepted: the result shown is the same, and it is confirmed as that message comes |
-| #77 | After a relay restart on a host whose clock is behind, `resumed` carries a time below stamps already given | Fixed: no `now` is below a stamp given, and a restarted room's stamps begin half a second ahead of its clock (#146) |
+| #77 | After a relay restart on a host whose clock is behind, `resumed` carries a time below stamps already given | Fixed: no `now` in `resumed` is below a stamp given, and a restarted room's stamps begin a tenth of a second ahead of its clock (#146) |
 | #78 | The Rust simulation's horizon check is a no-op; only the window replay checks that a final result stays final | Known issue (test gap) |
 
 ## Sources

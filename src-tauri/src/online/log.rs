@@ -854,7 +854,9 @@ impl GameLog {
             if s.seq <= log.recv_upto() + 1 {
                 return Err(Damaged("a waiting entry"));
             }
-            log.buffered.insert(s.seq, s.to_entry()?);
+            let mut entry = s.to_entry()?;
+            entry.ack = entry.ack.min(log.sent_hi());
+            log.buffered.insert(s.seq, entry);
         }
         if saved.peer_ack > log.sent_hi() {
             return Err(Damaged("an acknowledgement"));
@@ -1505,6 +1507,17 @@ mod tests {
         assert_ne!(a.cut_hash(a.cut(1, 0)), empty.cut_hash(empty.cut(0, 0)));
         // And a chat is not a move: the ply count stays.
         assert_eq!(a.cut_hash(a.cut(1, 0)).unwrap().1, 0);
+    }
+
+    #[test]
+    fn a_saved_waiting_entry_never_acknowledges_more_than_we_sent() {
+        let mut log = GameLog::new(1, Role::Creator);
+        log.push_own(own(1, chat("hello"), 0, Some(1)));
+        log.arrive(peer(2, chat("after a gap"), 1, 300));
+        let mut saved = log.save_unshown();
+        saved.buffered[0].ack = 99;
+        let back = GameLog::restore(&saved, Role::Creator).unwrap();
+        assert_eq!(back.buffered[&2].ack, 1);
     }
 
     #[test]

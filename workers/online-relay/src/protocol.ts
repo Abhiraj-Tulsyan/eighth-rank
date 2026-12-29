@@ -80,10 +80,11 @@ export const JOIN_STALE_MS = MINUTE;
 export const SEAT_WAIT_MS = 5 * MINUTE;
 /**
  * How far ahead of this machine's clock the stamps of a restarted room begin. The clocks of two
- * Cloudflare machines differ by milliseconds; and this much of a move's time is never charged
- * (the apps' allowance for the network), so it costs whoever moves first nothing.
+ * Cloudflare machines differ by milliseconds, so this is plenty. Not more than needed: a move made
+ * while the room restarts can be charged this much too much, and an app's idea of the relay's
+ * clock can be off by it for a while.
  */
-export const RESTART_LEAD_MS = 500;
+export const RESTART_LEAD_MS = 100;
 /** A /resume socket must send its ticket within this time. */
 export const RESUME_WITHIN_MS = 10_000;
 /** Per connection: bursts of up to 20 messages, 5 a second after that. */

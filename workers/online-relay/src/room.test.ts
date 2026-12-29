@@ -173,6 +173,18 @@ describe("hibernation: the room is rebuilt from its attachments", () => {
     expect(stamps[0]).toBeGreaterThan(g.started);
   });
 
+  test("a restarted room's stamps begin only a little ahead of the clock (#146)", async () => {
+    // A move made while the room restarts can be charged this much too much.
+    const relay = setUp();
+    const g = await startGame(relay, newRoom());
+    await relay.advance(3_000);
+    await relay.restart();
+    const joiner = await resume(relay, g.room, g.tickets.joiner);
+    const ahead = ((await joiner.json("resumed")).now as number) - Date.now();
+    expect(ahead).toBeGreaterThan(50);
+    expect(ahead).toBeLessThanOrEqual(100);
+  });
+
   test("counts survive hibernation; a restart loses only what was not reported yet", async () => {
     const relay = setUp();
     const g = await startGame(relay, newRoom());

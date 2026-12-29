@@ -461,7 +461,7 @@ export const scenarios: Scenario[] = [
     },
   },
   {
-    name: "after a restart with the clock half a second behind, one who does not know the last stamp still gets a later one",
+    name: "after a restart with the clock a tenth of a second behind, one who does not know the last stamp still gets a later one",
     async run(relay) {
       const g = await startGame(relay, newRoom());
       const known = await move(g.creator, g.joiner, "creator", 1, 1);
@@ -471,7 +471,7 @@ export const scenarios: Scenario[] = [
       const last = await move(g.creator, null, "creator", 1, 2); // the joiner never hears of it
       await relay.restart();
       await g.creator.closed();
-      await relay.advance(-500);
+      await relay.advance(-100);
 
       // The joiner is there first, with the highest stamp it knows.
       const joiner = await resume(relay, g.room, g.tickets.joiner, {
@@ -488,7 +488,7 @@ export const scenarios: Scenario[] = [
       await creator.json("resumed");
       await joiner.json("peer");
       const next = await move(creator, joiner, "creator", 1, 3);
-      expect(next.stamp - (resumed.now as number)).toBeLessThan(1_900); // 2 s less the half second
+      expect(next.stamp - (resumed.now as number)).toBeLessThan(1_980); // 2 s less the tenth of a second
     },
   },
   {

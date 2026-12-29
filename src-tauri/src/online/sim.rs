@@ -785,7 +785,7 @@ impl RelayModel {
         const CODE_LIFE: u64 = 1_800_000;
         const SEAT_LIFE: u64 = 43_200_000;
         const NOT_YET: u64 = 300_000;
-        const RESTART_LEAD: u64 = 500;
+        const RESTART_LEAD: u64 = 100;
         let t = self.time(now);
         let room = self.conns[&conn].room.clone();
         let Some((kind, role, issued)) = v["ticket"].as_str().and_then(|x| read_ticket(&room, x))
@@ -3107,7 +3107,7 @@ impl Net {
         self.trace("relay restarts".into());
         let conns = self.relay.restart();
         if self.dice.chance(self.faults.skew_back) {
-            self.relay.skew -= self.dice.between(1, 500) as i64;
+            self.relay.skew -= self.dice.between(1, 100) as i64;
         }
         for conn in conns {
             for app in 0..self.apps.len() {

@@ -7,7 +7,9 @@
 //! holds on any link, slow or lopsided: a round trip can only be wide, never
 //! wrong. It is wrong only if the receipt is not for that send (a resend that
 //! keeps its first stamp, or two syncs in flight), and the session gives this
-//! estimator only round trips whose receipt answers exactly that send.
+//! estimator only round trips whose receipt answers exactly that send. (Just
+//! after the relay restarts, its stamps can be up to a tenth of a second ahead
+//! of its clock, and an estimate made from them as much too high.)
 //!
 //! - **The offset** is the middle of the narrowest round trip seen (as NTP's
 //!   clock filter does). Its error is at most half that round trip, and only

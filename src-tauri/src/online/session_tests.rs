@@ -3346,22 +3346,27 @@ fn a_restored_game_names_the_friend_before_its_log() {
 }
 
 /// Black, away, is out of time, and White's win on time is final. The relay restarts on a machine
-/// whose clock is `behind`, and Black is there first with a move it made too late. The relay's
-/// stamps go on above those from before, so the move comes too late in both apps (#146).
-fn a_win_on_time_stays_when_the_relays_clock_goes_back(behind: i64, white_reopened: bool) {
-    let mut net = Net::started(1, (10, 10));
+/// whose clock is `behind`, and Black is there first with a move it made too late, `back` after its
+/// line broke. The relay's stamps go on above those from before, so the move comes too late in both
+/// apps (#146).
+fn a_win_on_time_stays_when_the_relays_clock_goes_back(
+    behind: i64,
+    back: u64,
+    white_reopened: bool,
+) {
+    let mut net = Net::started(1, (2, 2));
     for ply in 0..3 {
         net.send_now(ply as usize % 2, mv(ply)).unwrap();
         net.run_for(2_000);
     }
     let due = net.judged(0, 1).unwrap().deadline().unwrap();
     run_to(&mut net, due - 2_000);
-    net.cut_now(1, 10, 2_100);
+    net.cut_now(1, 10, back);
     run_to(&mut net, due - 500);
     let late = net.send_now(1, mv(3)).unwrap().seq;
     run_to(&mut net, due + 5);
     net.send_now(0, OnlineMessage::FlagClaim).unwrap();
-    net.run_for(40);
+    net.run_for(5);
     let won = (3, Some(Ending::Flag(Color::Black)), true);
     let shown = |net: &Net, i: usize| {
         net.judged(i, 1)
@@ -3380,7 +3385,10 @@ fn a_win_on_time_stays_when_the_relays_clock_goes_back(behind: i64, white_reopen
     net.run_for(4_000);
     let black = net.apps[1].session.as_ref().unwrap();
     let stamp = black.log(1).unwrap().own(late).unwrap().receipt_stamp;
-    assert!(stamp.is_some_and(|t| t > due), "{stamp:?} after {due}");
+    assert!(
+        stamp.is_some_and(|t| t > due),
+        "{stamp:?} after {due} ({behind} behind, back after {back})"
+    );
     for _ in 0..600 {
         net.run_for(100);
         // Nothing is shown while the app is closed.
@@ -3394,50 +3402,56 @@ fn a_win_on_time_stays_when_the_relays_clock_goes_back(behind: i64, white_reopen
 
 #[test]
 fn a_win_on_time_stays_when_the_relays_clock_goes_back_and_the_friend_is_there_first() {
-    for behind in [1, 100, 500] {
-        a_win_on_time_stays_when_the_relays_clock_goes_back(behind, false);
-        a_win_on_time_stays_when_the_relays_clock_goes_back(behind, true);
+    // From the first moment after the restart on: 100 behind and with no lead, the move would be
+    // stamped before the deadline.
+    for back in (1_510..1_630).step_by(20) {
+        for behind in [1, 100] {
+            a_win_on_time_stays_when_the_relays_clock_goes_back(behind, back, false);
+            a_win_on_time_stays_when_the_relays_clock_goes_back(behind, back, true);
+        }
     }
 }
 
-/// White resigns while Black is away, and that is final. Black, away, had resigned too, and gets
-/// to the relay first after it restarted with its clock behind: White is still the one who
-/// resigned first, in both apps (#146).
+/// White resigns while Black is away, and that is final. Black, away, had resigned too, a little
+/// before White did, and gets to the relay first after it restarted with its clock 100 ms behind:
+/// White is still the one whose resignation came first, in both apps (#146).
 #[test]
 fn a_resignation_stays_when_the_relays_clock_goes_back_and_the_friend_is_there_first() {
-    let mut net = Net::started(1, (10, 10));
-    for ply in 0..4 {
-        net.send_now(ply as usize % 2, mv(ply)).unwrap();
-        net.run_for(2_000);
-    }
-    net.cut_now(1, 10, 2_100);
-    net.run_for(500);
-    net.send_now(0, OnlineMessage::Resign).unwrap();
-    net.run_for(500);
-    net.send_now(1, OnlineMessage::Resign).unwrap();
-    let shown = |net: &Net, i: usize| net.judged(i, 1).map(|j| (j.end, j.final_)).unwrap();
-    let mut waited = 0;
-    while !shown(&net, 0).1 {
-        net.run_for(20);
-        waited += 20;
-        assert!(
-            waited < 1_500,
-            "White's resignation is final while Black is away"
-        );
-    }
-    let lost = (Some(Ending::Resigned(Role::Creator)), true);
-    assert_eq!(shown(&net, 0), lost);
+    // `back`: how long after its line broke Black notices, so that it is there from the first
+    // moment after the restart on.
+    for back in (1_060..1_180).step_by(20) {
+        let mut net = Net::started(1, (2, 2));
+        for ply in 0..3 {
+            net.send_now(ply as usize % 2, mv(ply)).unwrap();
+            net.run_for(2_000);
+        }
+        net.cut_now(1, 10, back);
+        net.run_for(900);
+        let second = net.send_now(1, OnlineMessage::Resign).unwrap().seq;
+        net.run_for(600);
+        let first = net.send_now(0, OnlineMessage::Resign).unwrap().seq;
+        net.run_for(5);
+        let shown = |net: &Net, i: usize| net.judged(i, 1).map(|j| (j.end, j.final_)).unwrap();
+        let lost = (Some(Ending::Resigned(Role::Creator)), true);
+        assert_eq!(shown(&net, 0), lost, "final while Black is away");
 
-    net.sleep_now(0, 8_000);
-    net.restart_relay_now();
-    net.relay.skew -= 500;
-    for _ in 0..600 {
-        net.run_for(100);
-        // The window remembers this end as final for as long as it is the same one.
-        assert_eq!(shown(&net, 0).0, lost.0, "White's result at {}", net.now);
+        net.sleep_now(0, 8_000);
+        net.restart_relay_now();
+        net.relay.skew -= 100;
+        for _ in 0..600 {
+            net.run_for(100);
+            // The window remembers this end as final for as long as it is the same one.
+            let end = shown(&net, 0).0;
+            assert_eq!(end, lost.0, "White's result at {} ({back})", net.now);
+        }
+        let stamp = |app: usize, seq| {
+            let log = net.apps[app].session.as_ref().unwrap().log(1).unwrap();
+            log.own(seq).unwrap().receipt_stamp.unwrap()
+        };
+        assert!(stamp(1, second) > stamp(0, first), "back after {back}");
+        assert_eq!(shown(&net, 0), lost);
+        assert_eq!(shown(&net, 1), lost, "Black's app agrees");
     }
-    assert_eq!(shown(&net, 0), lost);
-    assert_eq!(shown(&net, 1), lost, "Black's app agrees");
 }
 
 /// White's chat line reached Black but its receipt did not reach White, so White sends it again,
