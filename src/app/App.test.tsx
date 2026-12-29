@@ -1778,6 +1778,21 @@ describe("voice setup (Settings → Voice)", () => {
     expect(mic.state.downloads).toBe(0);
   });
 
+  it("the offer closes also when the answer cannot be saved (a full disk)", async () => {
+    fakeMicrophone([], false);
+    backend({
+      settingsSet: () => {
+        throw { kind: "database", message: "disk full" };
+      },
+    });
+    renderApp("/");
+    const offer = within(await screen.findByTestId("voice-offer"));
+    await userEvent.click(offer.getByRole("button", { name: "Not now" }));
+    await waitFor(() => expect(screen.queryByTestId("voice-offer")).toBeNull());
+    await new Promise((later) => setTimeout(later, 50)); // It would be back by now.
+    expect(screen.queryByTestId("voice-offer")).toBeNull();
+  });
+
   it("at first start your name is asked first, then the voice download; Save keeps it, cleaned, and tells Rust", async () => {
     fakeMicrophone([], false);
     const calls = backend({ settingsGetAll: () => [NAME_NOT_ASKED], onlineMyName: () => null });

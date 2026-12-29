@@ -351,8 +351,8 @@ interface SettingsStore {
   update<K extends keyof Settings>(name: K, value: Settings[K]): Promise<boolean>;
 }
 
-/** Each setting with saves on their way: the last of them, and the value the database holds. */
-const saves = new Map<keyof Settings, { last?: Promise<boolean>; stored: unknown }>();
+/** Each setting with saves on their way: the last of them, the value the database holds, and why one failed. */
+const saves = new Map<keyof Settings, { last?: Promise<boolean>; stored: unknown; error?: string }>();
 onTestReset(() => saves.clear());
 
 export const useSettingsStore = create<SettingsStore>()((set, get) => ({
@@ -378,9 +378,8 @@ export const useSettingsStore = create<SettingsStore>()((set, get) => ({
         own.stored = value;
         return true;
       } catch (err) {
-        const message =
-          typeof err === "object" && err && "message" in err ? String(err.message) : String(err);
-        set({ saveError: message });
+        own.error = typeof err === "object" && err && "message" in err ? String(err.message) : String(err);
+        set({ saveError: own.error });
         return false;
       }
     };
@@ -391,6 +390,8 @@ export const useSettingsStore = create<SettingsStore>()((set, get) => ({
       saves.delete(name);
       // Its newest change is not saved: back to what the database holds, for this setting only.
       if (!saved) set((s) => ({ settings: { ...s.settings, [name]: own.stored } }));
+      // It is saved: that an older one was not does not matter any more.
+      else if (get().saveError === own.error) set({ saveError: null });
     }
     return saved;
   },

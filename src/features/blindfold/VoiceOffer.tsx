@@ -1,7 +1,7 @@
 import { Alert, Button, Group, List, Modal, Progress, Stack, Text } from "@mantine/core";
 import { IconCheck } from "@tabler/icons-react";
 import { useNavigate } from "@tanstack/react-router";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { create } from "zustand";
 import { useSettingsStore } from "@/features/settings/settingsStore";
 import { useVoiceStore, voicePackInstalled, voicePackMissingMb } from "./listening";
@@ -34,9 +34,11 @@ export function VoiceOffer() {
   useEffect(() => {
     void refresh();
   }, [refresh]);
-  // Asked once, only when something is missing.
+  // Asked once, only when something is missing. When the answer cannot be saved: at the next start.
+  const asked = useRef(false);
   useEffect(() => {
-    if (loaded && nameAsked && !offered && status && !voicePackInstalled(status)) {
+    if (loaded && nameAsked && !offered && !asked.current && status && !voicePackInstalled(status)) {
+      asked.current = true;
       setMissingMb(voicePackMissingMb(status));
       setOpen(true);
     }

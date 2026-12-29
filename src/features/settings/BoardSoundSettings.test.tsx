@@ -48,16 +48,31 @@ describe("the volume slider", () => {
     expect(saved).toEqual(["36", "37"]);
   });
 
-  it("while it is dragged, shows its place and saves nothing until it is let go", async () => {
+  const track = () => {
     const track = document.querySelector(".mantine-Slider-trackContainer") as HTMLElement;
     track.getBoundingClientRect = () => ({ left: 0, top: 0, width: 100, height: 10 }) as DOMRect;
-    const frame = () => act(() => new Promise((done) => requestAnimationFrame(() => setTimeout(done))));
-    fireEvent.mouseDown(track, { clientX: 50, clientY: 5 });
+    return track;
+  };
+  const frame = () => act(() => new Promise((done) => requestAnimationFrame(() => setTimeout(done))));
+
+  it.each([80, 0])("let go while it still moves, it shows and saves that place (%i)", async (place) => {
+    fireEvent.mouseDown(track(), { clientX: 50, clientY: 5 });
+    await frame();
+    fireEvent.mouseMove(document, { clientX: place, clientY: 5 });
+    fireEvent.mouseUp(document);
+    await frame();
+    await frame();
+    shows(place);
+    expect(saved.at(-1)).toBe(String(place));
+  });
+
+  it("while it is dragged, shows its place and saves nothing until it is let go", async () => {
+    fireEvent.mouseDown(track(), { clientX: 50, clientY: 5 });
     await frame();
     shows(50);
-    fireEvent.mouseMove(document, { clientX: 80, clientY: 5 });
+    fireEvent.mouseMove(document, { clientX: 0, clientY: 5 });
     await frame();
-    shows(80);
+    shows(0);
     expect(useSettingsStore.getState().settings.soundVolume).toBe(35);
     expect(saved).toEqual([]);
     full = true;

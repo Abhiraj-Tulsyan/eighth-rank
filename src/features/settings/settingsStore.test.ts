@@ -370,6 +370,24 @@ describe("settings store", () => {
     }
     expect(useSettingsStore.getState().settings.newGameLevel).toBe(held);
     expect(db.stored).toBe(String(held));
+    // Only the newest choice counts: once it is saved, nothing is wrong.
+    expect(useSettingsStore.getState().saveError).toBe(answers.at(-1) ? null : "database is locked");
+  });
+
+  it("a change that cannot be saved leaves a newer change of another setting alone", async () => {
+    const db = slowDatabase(DEFAULT_SETTINGS.newGameLevel);
+    const { update } = useSettingsStore.getState();
+    const level = update("newGameLevel", 7);
+    const failLevel = db.answer;
+    const color = update("newGameColor", "black");
+    db.answer(true);
+    await color;
+    failLevel(false);
+    expect(await level).toBe(false);
+    expect(useSettingsStore.getState()).toMatchObject({
+      settings: { newGameLevel: DEFAULT_SETTINGS.newGameLevel, newGameColor: "black" },
+      saveError: "database is locked",
+    });
   });
 
   it("a change made after a failed one goes back to what the database holds too", async () => {

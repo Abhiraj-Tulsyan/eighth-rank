@@ -58,7 +58,8 @@ export const useCallDevicesStore = create<CallDevicesStore>()((set, get) => ({
     }
   },
   async choose(kind, id) {
-    await useSettingsStore.getState().update(SETTING_OF[kind], id);
+    // Not saved, it goes back to the one before: the call stays on that one too.
+    if (!(await useSettingsStore.getState().update(SETTING_OF[kind], id))) return;
     if (get().notice?.kind === kind) set({ notice: null });
     try {
       await online().callDevice(kind, id);
