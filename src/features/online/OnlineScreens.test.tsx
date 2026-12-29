@@ -10,6 +10,7 @@ import { resetTransportFactory, setTransportFactory, useEngineStore } from "@/en
 import { FakeEngineTransport } from "@/engine/testing/fakeEngine";
 import { useBoardView } from "@/features/game/boardView";
 import { useGameStore } from "@/features/game/gameStore";
+import { openSavedGame } from "@/features/games/deleteGame";
 import { useClassroom } from "@/features/sessions/classroom";
 import { DEFAULT_SETTINGS, useSettingsStore } from "@/features/settings/settingsStore";
 import { setAudioBackend } from "@/features/sound/player";
@@ -75,6 +76,7 @@ beforeEach(async () => {
   setUpdaterBackend({
     check: async () => ({ kind: "upToDate", current: "0.1.0" }),
     download: async () => undefined,
+    backUp: async () => undefined,
     install: async () => {
       installs += 1;
       return { version: "0.3.1", previousVersion: "0.1.0", backupPath: null, previousReleaseUrl: "" };
@@ -1721,6 +1723,54 @@ describe("Games", () => {
     // The same names, but not an online game (Rust says): nothing marked, Open offered.
     expect(within(local).queryByTestId("games-online")).toBeNull();
     expect(within(local).getByRole("button", { name: "Open" })).toBeInTheDocument();
+  });
+
+  /** A game of this computer opened with Continue, and Play. */
+  async function continueLocal({ router }: Awaited<ReturnType<typeof openApp>>) {
+    act(() => {
+      useGameStore.getState().startFriendGame({ timeControl: null, turnBoard: false });
+      useGameStore.getState().tryMove("d2", "d4");
+      useGameStore.getState().setSavedId("local");
+    });
+    await act(async () => void router.navigate({ to: "/games" }));
+    await screen.findByRole("heading", { name: "Games" });
+    expect(await openSavedGame("local")).toBe(true);
+    await act(async () => void router.navigate({ to: "/" }));
+    expect(await screen.findByTestId("online-return")).toBeInTheDocument();
+    expect(screen.queryByTestId("online-game")).toBeNull();
+    expect(screen.getByText("d4")).toBeInTheDocument();
+    expect(router.state.location.pathname).toBe("/");
+  }
+
+  it.each([
+    ["goes on", false, "Your online game is still going, and your clock keeps running."],
+    ["is over", true, "Your online board is still open."],
+  ])("Continue on a game of this computer shows it at once; the online game %s", async (_, over, says) => {
+    const app = await openApp();
+    await startGame();
+    if (over) await friendDoes(() => hooks.friendResigns());
+    await continueLocal(app);
+    expect(screen.getByTestId("online-return")).toHaveTextContent(says);
+  });
+
+  it("a friend who enters the last waiting code while a game of this computer is shown is announced", async () => {
+    const app = await openApp();
+    await startGame();
+    const [first] = hooks.ids();
+    fireEvent.click(screen.getByTestId("online-new-board"));
+    const dialog = await screen.findByRole("dialog", { name: /^Play a friend online/ });
+    fireEvent.click(await within(dialog).findByRole("button", { name: "Create game" }));
+    fireEvent.click(await within(dialog).findByRole("button", { name: "Copy" }));
+    await settle();
+    hooks.select(1);
+    await friendDoes(() => hooks.friendResigns());
+    await act(async () => useOnlineStore.getState().leave(first as string));
+    await continueLocal(app);
+    expect(screen.getByTestId("online-return")).toHaveTextContent("Your online board is still open.");
+    hooks.select(2);
+    await friendDoes(() => hooks.friendJoins());
+    expect(await screen.findByText(/^Your friend joined /)).toBeInTheDocument();
+    expect(screen.getByTestId("online-return")).toHaveTextContent("Your online game is still going");
   });
 });
 

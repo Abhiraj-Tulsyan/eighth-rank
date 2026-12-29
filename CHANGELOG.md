@@ -38,9 +38,14 @@ All notable changes are listed here. The format follows
   Playing on is a new game. Before, the result was lost.
 - A game you delete in Games no longer comes back when a move of it was just being saved, or with
   the next change of its board. Continue opens a game with its last change, never an older copy.
+- Continue on a game that is on the board already no longer gives a player clock time back, and a
+  saved game that opens late no longer takes the place of a game you began meanwhile. Time that runs
+  out while another page is open ends the game then, and the result is saved.
+- On a computer, Continue shows your saved game also while online games are open. Before, its clock
+  ran unseen behind them.
 - When a game could not be saved, you can try again from its own board, and an update waits until
   it is saved. Before, the update closed 8th Rank and the game was lost. An update also waits for
-  an online game, a session or a call that begins while it downloads.
+  an online game, a session, a call or a game with a clock that begins while it downloads.
 - On Android, Copy works on phones with an older Android System WebView too, and a phone without
   enough free space for an update says so.
 - My puzzles: a page left open overnight counts the puzzles due today, and a move the engine could

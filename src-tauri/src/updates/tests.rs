@@ -326,148 +326,6 @@ fn the_pre_update_backup_just_made_is_kept_when_the_clock_went_back() {
 }
 
 // ---------------------------------------------------------------------------
-// Download, then backup, then install: in that order, and nothing after a failure
-// ---------------------------------------------------------------------------
-
-type Steps = Arc<std::sync::Mutex<Vec<String>>>;
-
-fn record(steps: &Steps, step: &str) {
-    steps.lock().unwrap().push(step.to_owned());
-}
-
-fn run_steps(
-    download: AppResult<Vec<u8>>,
-    backup: AppResult<PathBuf>,
-    install: AppResult<()>,
-) -> (AppResult<Option<PathBuf>>, Vec<String>) {
-    run_steps_choosing(download, backup, false, install)
-}
-
-/// [`run_steps`], with the person's choice to install if the backup fails.
-fn run_steps_choosing(
-    download: AppResult<Vec<u8>>,
-    backup: AppResult<PathBuf>,
-    install_if_backup_fails: bool,
-    install: AppResult<()>,
-) -> (AppResult<Option<PathBuf>>, Vec<String>) {
-    let steps: Steps = Arc::default();
-    let progress_steps = steps.clone();
-    let progress = move |p: InstallProgress| record(&progress_steps, &format!("progress {p:?}"));
-    let result = tauri::async_runtime::block_on(download_backup_install(
-        async {
-            record(&steps, "download");
-            download
-        },
-        || {
-            record(&steps, "backup");
-            backup
-        },
-        install_if_backup_fails,
-        |bytes| {
-            record(&steps, &format!("install {} bytes", bytes.len()));
-            async { install }
-        },
-        &progress,
-    ));
-    let steps = steps.lock().unwrap().clone();
-    (result, steps)
-}
-
-#[test]
-fn a_verified_download_is_backed_up_before_it_is_installed() {
-    let (result, steps) = run_steps(Ok(vec![1, 2, 3]), Ok(PathBuf::from("b.db")), Ok(()));
-    assert_eq!(result.unwrap(), Some(PathBuf::from("b.db")));
-    assert_eq!(
-        steps,
-        [
-            "download",
-            "progress BackingUp",
-            "backup",
-            "progress Installing",
-            "install 3 bytes"
-        ]
-    );
-}
-
-#[test]
-fn a_failed_download_takes_no_backup_and_installs_nothing() {
-    let (result, steps) = run_steps(
-        Err(AppError::Update("signature verification failed".into())),
-        Ok(PathBuf::from("b.db")),
-        Ok(()),
-    );
-    assert!(matches!(result, Err(AppError::Update(_))));
-    assert_eq!(steps, ["download"]);
-}
-
-#[test]
-fn nothing_is_installed_when_the_backup_fails() {
-    let (result, steps) = run_steps(
-        Ok(vec![1]),
-        Err(AppError::Backup("disk full".into())),
-        Ok(()),
-    );
-    let err = result.unwrap_err();
-    assert!(matches!(err, AppError::Backup(_)), "{err}");
-    let message = err.to_string();
-    assert!(message.contains("was not installed"), "{message}");
-    assert!(message.contains("disk full"), "{message}");
-    assert_eq!(steps, ["download", "progress BackingUp", "backup"]);
-}
-
-#[test]
-fn chosen_after_a_failed_backup_the_update_installs_without_one() {
-    let (result, steps) = run_steps_choosing(
-        Ok(vec![1, 2]),
-        Err(AppError::Backup("disk full".into())),
-        true,
-        Ok(()),
-    );
-    assert_eq!(result.unwrap(), None, "no backup to report");
-    // The backup is still tried first.
-    assert_eq!(
-        steps,
-        [
-            "download",
-            "progress BackingUp",
-            "backup",
-            "progress Installing",
-            "install 2 bytes"
-        ]
-    );
-}
-
-#[test]
-fn chosen_after_a_failed_backup_a_backup_that_now_works_is_still_made() {
-    let (result, steps) = run_steps_choosing(Ok(vec![1]), Ok(PathBuf::from("b.db")), true, Ok(()));
-    assert_eq!(result.unwrap(), Some(PathBuf::from("b.db")));
-    assert_eq!(steps.last().unwrap(), "install 1 bytes");
-}
-
-#[test]
-fn choosing_to_install_without_a_backup_does_not_skip_the_signature_check() {
-    let (result, steps) = run_steps_choosing(
-        Err(AppError::Update("signature verification failed".into())),
-        Err(AppError::Backup("disk full".into())),
-        true,
-        Ok(()),
-    );
-    assert!(matches!(result, Err(AppError::Update(_))));
-    assert_eq!(steps, ["download"]);
-}
-
-#[test]
-fn a_failed_install_is_reported_after_the_backup() {
-    let (result, steps) = run_steps(
-        Ok(vec![1]),
-        Ok(PathBuf::from("b.db")),
-        Err(AppError::Update("disk full".into())),
-    );
-    assert!(matches!(result, Err(AppError::Update(_))));
-    assert_eq!(steps.last().unwrap(), "install 1 bytes");
-}
-
-// ---------------------------------------------------------------------------
 // Real checks and downloads, against a local server standing in for GitHub
 // ---------------------------------------------------------------------------
 
@@ -599,7 +457,15 @@ fn answer(
     if stalls.lock().unwrap().contains(&path) {
         let _ = stream.write_all(&body[..body.len() / 2]);
         let _ = stream.flush();
-        std::thread::sleep(Duration::from_secs(5));
+        // The other half comes once it is unstalled; the connection ends after 5 s without that.
+        let end = std::time::Instant::now() + Duration::from_secs(5);
+        while stalls.lock().unwrap().contains(&path) {
+            if std::time::Instant::now() > end {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let _ = stream.write_all(&body[body.len() / 2..]);
         return;
     }
     let _ = stream.write_all(&body);
@@ -669,39 +535,68 @@ impl TestApp {
         file_names(&self.state().data_dir.join(crate::db::BACKUPS_DIR_NAME))
     }
 
-    /// Installs with the real download and verification and the real backup;
-    /// the last step only records the bytes it was given.
+    /// The version the window would show: what the last check left.
+    fn offered(&self) -> String {
+        let pending = self.state().updates.pending();
+        pending.map_or("0.2.0".into(), |update| update.version)
+    }
+
+    /// Installs as the window does ([`TestApp::install_choosing`]).
     fn install(
         &self,
     ) -> (
         AppResult<InstalledUpdate>,
         Option<Vec<u8>>,
-        Vec<InstallProgress>,
+        Vec<&'static str>,
     ) {
         self.install_choosing(false)
     }
 
-    /// [`TestApp::install`], with the person's choice to install if the backup fails.
+    /// The window's three steps, with the person's choice to install if the backup fails: the real
+    /// download, verification and backup. Returns what was put in place, and the steps begun.
     fn install_choosing(
         &self,
         install_if_backup_fails: bool,
     ) -> (
         AppResult<InstalledUpdate>,
         Option<Vec<u8>>,
-        Vec<InstallProgress>,
+        Vec<&'static str>,
     ) {
+        let version = self.offered();
+        let mut steps = vec!["download"];
+        if let Err(err) = self.download().0 {
+            return (Err(err), None, steps);
+        }
+        steps.push("back up");
+        let backed_up = back_up(&self.state(), &version);
+        if let Err(err) = backed_up
+            && !install_if_backup_fails
+        {
+            return (Err(err), None, steps);
+        }
+        steps.push("install");
+        let (result, installed) = self.put_in_place(&version, install_if_backup_fails);
+        (result, installed, steps)
+    }
+
+    /// The last step alone: it only records the bytes it was given.
+    fn put_in_place(
+        &self,
+        version: &str,
+        without_backup: bool,
+    ) -> (AppResult<InstalledUpdate>, Option<Vec<u8>>) {
         let installed: Arc<std::sync::Mutex<Option<Vec<u8>>>> = Arc::default();
-        let steps: Arc<std::sync::Mutex<Vec<InstallProgress>>> = Arc::default();
-        let (into, steps_into) = (installed.clone(), steps.clone());
+        let into = installed.clone();
         let state = self.state();
         let replacing_seen = Arc::new(AtomicBool::new(false));
         let seen = replacing_seen.clone();
         let updates = &state.updates;
         let result = tauri::async_runtime::block_on(run_install(
             &state,
-            install_if_backup_fails,
-            move |p| steps_into.lock().unwrap().push(p),
-            |_update, bytes| {
+            version,
+            without_backup,
+            |update, bytes| {
+                assert_eq!(update.version, version);
                 // While the new version is put in place, no engine may start.
                 seen.store(updates.is_replacing(), Ordering::SeqCst);
                 async move {
@@ -710,7 +605,8 @@ impl TestApp {
                 }
             },
         ));
-        if installed.lock().unwrap().is_some() {
+        let bytes = installed.lock().unwrap().take();
+        if bytes.is_some() {
             assert!(
                 replacing_seen.load(Ordering::SeqCst),
                 "engines were not held off"
@@ -720,18 +616,18 @@ impl TestApp {
             !state.updates.is_replacing(),
             "engines may start again afterwards"
         );
-        let bytes = installed.lock().unwrap().take();
-        let steps = steps.lock().unwrap().clone();
-        (result, bytes, steps)
+        (result, bytes)
     }
 
-    /// The window's first half of an install, without the check of how this copy was installed.
-    fn download(&self) -> (AppResult<()>, Vec<InstallProgress>) {
+    /// The first step, without the check of how this copy was installed. Returns each percentage.
+    fn download(&self) -> (AppResult<()>, Vec<Option<u32>>) {
         let steps = std::sync::Mutex::new(Vec::new());
         let state = self.state();
-        let result = tauri::async_runtime::block_on(keep_download(&state.updates, &|step| {
-            steps.lock().unwrap().push(step);
-        }));
+        let result = tauri::async_runtime::block_on(keep_download(
+            &state.updates,
+            &self.offered(),
+            &|DownloadProgress { percent }| steps.lock().unwrap().push(percent),
+        ));
         (result, steps.into_inner().unwrap())
     }
 
@@ -1022,23 +918,12 @@ fn a_verified_update_is_backed_up_and_then_installed() {
     assert_eq!(marker_in(&backup), "\"kept\"");
     assert_eq!(app.backups().len(), 1);
 
-    // The download's progress, then the backup, then the install.
-    assert!(matches!(steps[0], InstallProgress::Downloading { .. }));
-    assert_eq!(
-        &steps[steps.len() - 3..],
-        [
-            InstallProgress::Downloading { percent: Some(100) },
-            InstallProgress::BackingUp,
-            InstallProgress::Installing
-        ]
-    );
-    let percents: Vec<u32> = steps
-        .iter()
-        .filter_map(|s| match s {
-            InstallProgress::Downloading { percent } => *percent,
-            _ => None,
-        })
-        .collect();
+    assert_eq!(steps, ["download", "back up", "install"]);
+    // The download was used up, so this one fetches the file again.
+    let (result, percents) = app.download();
+    result.unwrap();
+    assert!(percents.len() > 2, "{percents:?}");
+    assert_eq!(percents.last(), Some(&Some(100)));
     assert!(
         percents.windows(2).all(|w| w[0] < w[1]),
         "one message per percent, rising: {percents:?}"
@@ -1109,7 +994,7 @@ fn nothing_is_installed_without_a_backup() {
     assert!(matches!(err, AppError::Backup(_)), "{err}");
     assert!(err.to_string().contains("was not installed"), "{err}");
     assert_eq!(installed, None);
-    assert_eq!(steps.last(), Some(&InstallProgress::BackingUp));
+    assert_eq!(steps, ["download", "back up"]);
 }
 
 #[test]
@@ -1129,10 +1014,8 @@ fn chosen_after_a_failed_backup_the_real_update_installs_without_one() {
     assert_eq!(done.backup_path, None);
     assert_eq!(done.version, "0.2.0");
     assert_eq!(installed.as_deref(), Some(b"new version".as_slice()));
-    assert_eq!(
-        &steps[steps.len() - 2..],
-        [InstallProgress::BackingUp, InstallProgress::Installing]
-    );
+    // The backup is still tried first.
+    assert_eq!(steps, ["download", "back up", "install"]);
     // Still a file, not a folder: nothing was written there.
     assert!(backups.is_file());
 }
@@ -1307,14 +1190,26 @@ fn the_update_commands_speak_camel_case_through_ipc() {
     let err = app
         .invoke(
             "update_install",
-            json!({ "installIfBackupFails": false, "onProgress": "__CHANNEL__:1" }),
+            json!({ "version": "0.2.0", "withoutBackup": true }),
         )
         .unwrap_err();
     assert_eq!(err["kind"], "update");
+    let err = app
+        .invoke("update_back_up", json!({ "version": "0.2.0" }))
+        .unwrap_err();
+    assert_eq!(err["kind"], "update", "nothing is downloaded: {err}");
     assert!(app.backups().is_empty());
+    // Another version than the one the last check found.
+    let err = app
+        .invoke("update_back_up", json!({ "version": "0.3.0" }))
+        .unwrap_err();
+    assert_eq!(err["kind"], "superseded");
 
     let err = app
-        .invoke("update_download", json!({ "onProgress": "__CHANNEL__:1" }))
+        .invoke(
+            "update_download",
+            json!({ "version": "0.2.0", "onProgress": "__CHANNEL__:1" }),
+        )
         .unwrap_err();
     assert_eq!(err["kind"], "update");
     assert_eq!(downloads(&server, "/update.bin"), 0);
@@ -1339,7 +1234,7 @@ fn an_update_is_downloaded_and_verified_first_then_installed_from_that_download(
     app.check().unwrap();
     let (result, steps) = app.download();
     result.unwrap();
-    assert_eq!(steps, [InstallProgress::Downloading { percent: Some(100) }]);
+    assert_eq!(steps, [Some(100)]);
     // It can take minutes until the window goes on, and it may ask again meanwhile.
     app.download().0.unwrap();
     assert!(app.backups().is_empty(), "nothing is touched yet");
@@ -1516,14 +1411,7 @@ fn a_required_update_is_downloaded_and_verified_first_then_installed_from_that_d
     assert_eq!(result.unwrap().version, "0.2.0");
     assert_eq!(installed.as_deref(), Some(payload.as_slice()));
     assert_eq!(downloads(&server, "/update.bin"), 1);
-    assert_eq!(
-        steps,
-        [
-            InstallProgress::Downloading { percent: Some(100) },
-            InstallProgress::BackingUp,
-            InstallProgress::Installing
-        ]
-    );
+    assert_eq!(steps, ["download", "back up", "install"]);
     assert_eq!(app.backups().len(), 1);
     // The download was used up: a later install would fetch the file again.
     assert!(!app.state().updates.is_prepared("0.2.0"));
@@ -1659,35 +1547,187 @@ fn a_new_check_keeps_the_verified_download_only_for_the_same_version() {
     }
 }
 
+/// From now on the server offers `version`, another file, signed by `key`.
+fn publish(server: &Server, key: &Key, version: &str) {
+    let signature = key.sign(b"another version", version);
+    let manifest = manifest(version, &server.url("/another.bin"), &signature);
+    server.route("/latest.json", 200, manifest);
+    server.route("/another.bin", 200, b"another version".to_vec());
+}
+
 #[test]
-fn a_check_while_an_update_downloads_does_not_change_what_is_installed() {
-    // Online play's check, during the minutes of a download: it finds a newer version, or none.
+fn a_check_while_an_update_downloads_decides_what_can_be_installed() {
+    // Online play's check, during the minutes of a download: it finds a newer version, or none any more.
     for next in ["0.3.0", "0.1.0"] {
         let key = Key::new();
         let server = offering(b"new version", &key, "0.2.0");
         let app = app_checking(&server.url("/latest.json"), &key);
         app.check().unwrap();
-        app.download().0.unwrap();
-        app.state().updates.begin_install().unwrap();
-        let signature = key.sign(b"another version", next);
-        server.route(
-            "/latest.json",
-            200,
-            manifest(next, &server.url("/another.bin"), &signature),
-        );
-        server.route("/another.bin", 200, b"another version".to_vec());
-        app.check().unwrap();
-        app.state()
-            .updates
-            .installing
-            .store(false, Ordering::SeqCst);
-
-        // The window's second half: the version it showed, from the download it made.
-        let (result, installed, _) = app.install();
-        assert_eq!(result.unwrap().version, "0.2.0", "{next}");
-        assert_eq!(installed.as_deref(), Some(b"new version".as_slice()));
+        publish(&server, &key, next);
+        // From inside the download, as it reports its progress.
+        let checked = Arc::new(AtomicBool::new(false));
+        let (handle, mark) = (app.app.handle().clone(), checked.clone());
+        let progress = move |_| {
+            if mark.swap(true, Ordering::SeqCst) {
+                return;
+            }
+            let app = handle.clone();
+            let check = move || {
+                let state = app.state::<AppState>();
+                tauri::async_runtime::block_on(check(&app, &state.updates)).unwrap()
+            };
+            let found = std::thread::spawn(check).join().unwrap();
+            assert_eq!(matches!(found, UpdateCheck::Available(_)), next == "0.3.0");
+        };
+        let state = app.state();
+        let download = keep_download(&state.updates, "0.2.0", &progress);
+        let err = tauri::async_runtime::block_on(download).unwrap_err();
+        assert!(checked.load(Ordering::SeqCst));
+        assert!(matches!(err, AppError::Superseded(_)), "{next}: {err}");
+        assert!(!state.updates.is_prepared("0.2.0"), "{next}");
         assert_eq!(downloads(&server, "/another.bin"), 0, "{next}");
+
+        // The newer version can be installed at once; one that was taken back cannot.
+        if next == "0.3.0" {
+            let (result, installed, _) = app.install();
+            assert_eq!(result.unwrap().version, "0.3.0");
+            assert_eq!(installed.as_deref(), Some(b"another version".as_slice()));
+        } else {
+            assert!(app.state().updates.pending().is_none());
+        }
     }
+}
+
+/// Between two steps the window waits for a save, or for a game: a check may answer then. What it
+/// found is never put in place under the name of the version the window shows.
+#[test]
+fn a_check_between_two_steps_stops_the_update_the_window_shows() {
+    for next in ["0.3.0", "0.1.0"] {
+        for steps_done in 0..=2 {
+            let key = Key::new();
+            let server = offering(b"new version", &key, "0.2.0");
+            let app = app_checking(&server.url("/latest.json"), &key);
+            app.check().unwrap();
+            if steps_done > 0 {
+                app.download().0.unwrap();
+            }
+            if steps_done > 1 {
+                back_up(&app.state(), "0.2.0").unwrap();
+            }
+            publish(&server, &key, next);
+            app.check().unwrap();
+
+            let state = app.state();
+            let refused = match steps_done {
+                0 => {
+                    tauri::async_runtime::block_on(keep_download(&state.updates, "0.2.0", &|_| {}))
+                }
+                1 => back_up(&state, "0.2.0").map(|_| ()),
+                _ => {
+                    // Not with "Install without a backup" either.
+                    let (result, installed) = app.put_in_place("0.2.0", true);
+                    assert_eq!(installed, None);
+                    result.map(|_| ())
+                }
+            };
+            let err = refused.unwrap_err();
+            assert!(matches!(err, AppError::Superseded(_)), "{err}");
+            assert_eq!(err.to_string().contains(next), next == "0.3.0", "{err}");
+            assert_eq!(downloads(&server, "/another.bin"), 0);
+
+            // What is on offer now can be installed, with a download and a backup of its own.
+            if next == "0.3.0" {
+                let (result, installed) = app.put_in_place("0.3.0", false);
+                assert!(result.is_err());
+                assert_eq!(installed, None, "neither was made for it");
+                let (result, installed, _) = app.install();
+                let done = result.unwrap();
+                assert_eq!(done.version, "0.3.0");
+                assert!(done.backup_path.unwrap().contains("to-0.3.0"));
+                assert_eq!(installed.as_deref(), Some(b"another version".as_slice()));
+            }
+        }
+    }
+}
+
+/// The order that keeps the data safe is Rust's, not only the window's.
+#[test]
+fn nothing_is_installed_before_its_download_and_its_backup() {
+    let key = Key::new();
+    let server = offering(b"new version", &key, "0.2.0");
+    let app = app_checking(&server.url("/latest.json"), &key);
+    app.check().unwrap();
+    let err = back_up(&app.state(), "0.2.0").unwrap_err().to_string();
+    assert!(err.contains("not downloaded"), "{err}");
+    assert!(app.backups().is_empty());
+    let (result, installed) = app.put_in_place("0.2.0", true);
+    let err = result.unwrap_err().to_string();
+    assert!(err.contains("not downloaded"), "{err}");
+    assert_eq!(installed, None);
+
+    app.download().0.unwrap();
+    let (result, installed) = app.put_in_place("0.2.0", false);
+    let err = result.unwrap_err();
+    assert!(matches!(err, AppError::Backup(_)), "{err}");
+    assert_eq!(installed, None);
+    // Refused, nothing is lost: the download is still there.
+    back_up(&app.state(), "0.2.0").unwrap();
+    let (result, installed) = app.put_in_place("0.2.0", false);
+    assert!(result.unwrap().backup_path.is_some());
+    assert_eq!(installed.as_deref(), Some(b"new version".as_slice()));
+    assert_eq!(downloads(&server, "/update.bin"), 1);
+}
+
+#[test]
+fn an_installer_that_fails_leaves_the_backup_and_the_next_try_makes_its_own() {
+    let key = Key::new();
+    let server = offering(b"new version", &key, "0.2.0");
+    let app = app_checking(&server.url("/latest.json"), &key);
+    app.check().unwrap();
+    app.download().0.unwrap();
+    back_up(&app.state(), "0.2.0").unwrap();
+    let state = app.state();
+    let failed =
+        tauri::async_runtime::block_on(run_install(&state, "0.2.0", false, |_, _| async {
+            Err(AppError::Update("disk full".into()))
+        }));
+    assert!(matches!(failed, Err(AppError::Update(reason)) if reason == "disk full"));
+    assert_eq!(app.backups().len(), 1);
+    assert!(!app.state().updates.is_replacing(), "engines may start");
+
+    // Neither the download nor the backup of that try is used again.
+    let (result, _) = app.put_in_place("0.2.0", false);
+    assert!(matches!(result, Err(AppError::Backup(_))), "{result:?}");
+    let (result, installed, _) = app.install();
+    result.unwrap();
+    assert_eq!(installed.as_deref(), Some(b"new version".as_slice()));
+    assert_eq!(app.backups().len(), 2);
+    assert_eq!(downloads(&server, "/update.bin"), 2);
+}
+
+#[test]
+fn a_required_update_replaced_while_it_was_confirmed_is_not_confirmed() {
+    let key = Key::new();
+    let server = offering_required(b"new version", &key, "0.2.0");
+    let app = app_checking(&server.url("/latest.json"), &key);
+    app.check().unwrap();
+    server.stall("/update.bin");
+    let handle = app.app.handle().clone();
+    let public = key.public();
+    let confirming = std::thread::spawn(move || {
+        let state = handle.state::<AppState>();
+        let support = installed_as(InstallKind::AppImage);
+        tauri::async_runtime::block_on(prepare_for(&state.updates, &support, &public))
+    });
+    while downloads(&server, "/update.bin") == 0 {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    publish(&server, &key, "0.3.0");
+    app.check().unwrap();
+    server.unstall("/update.bin");
+    let err = confirming.join().unwrap().unwrap_err();
+    assert!(matches!(err, AppError::Superseded(_)), "{err}");
+    assert!(!app.state().updates.is_prepared("0.2.0"));
 }
 
 #[test]

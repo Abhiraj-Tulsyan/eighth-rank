@@ -259,7 +259,8 @@ second. On a normal exit the app also kills every engine explicitly.
   flag before a move counts (a move made after the time ran out is refused), holds a draw offer
   until the other side answers or moves (FIDE 9.1.2), and has no take-backs. `ClockBar` draws a
   side's clock above or under the board (the `Board`'s `above` and `below` bars) and redraws only
-  the running clock, exactly when what it shows changes; at zero it ends the game.
+  the running clock, exactly when what it shows changes; at zero it ends the game. While another
+  page is open the autosave does that (`savedGames.ts`), so the result is saved too.
 - **No engine runs for it:** the analysis, hints, move feedback, the safety view, the review and
   blindfold are all for games against the computer only.
 
@@ -538,17 +539,20 @@ a required update (any check)
          ◄── {version, confirmed: downloaded | published} (blocks) | error (stays usable)
 "Download and install"
   the window waits for a save that is running; a game that could not be saved keeps the update
-  waiting (Retry save; the phone's too), as do an online game, a session and a call
-  (src/features/updates/unsaved.ts). It looks before the download, after it and at "Restart now"
-  window ──update_download(progress channel)──► Rust:
+  waiting (Retry save), as do an online game, a session, a call and a game whose clock runs
+  (src/features/updates/unsaved.ts; the phone's update too). It looks before the download, right
+  before the install and at "Restart now". Each step names the version whose button was pressed:
+  Rust refuses any other than the one on offer (kind "superseded"), and the window then shows that one
+  window ──update_download(version, progress channel)──► Rust:
            1. download the file for this install type, with progress (given
               up when nothing arrives for 60 s, so it never hangs; connecting
               gets 10 s split across the server's addresses, so one that does
               not answer from this network is left for the next)
            2. check its minisign signature against plugins.updater.pubkey
               (and that it was signed for the version announced); kept for the install
-  window ──update_install(progress channel)──► Rust (1 and 2 again if nothing is kept):
+  window ──update_back_up(version)──► Rust:
            3. verified backup: backups/pre-update-<old>-to-<new>-<time>.db (last 3 kept)
+  window ──update_install(version, without backup)──► Rust (only with that download and backup):
            4. install (no engine may start meanwhile; Windows stops them first,
               so the setup can replace Stockfish): Windows runs the per-user
               NSIS setup (passive) and the app exits, the setup reopens it;
@@ -593,8 +597,9 @@ a required update (any check)
   first confirmed genuine by `update_prepare` while the app stays usable; confirmed, AppLayout
   draws only the required-update window (no app underneath, no Later, Escape does nothing):
   Update now (the usual install, from the download already verified) or Quit; .deb and .rpm get
-  the download page and Quit. It waits while a game is in progress, then blocks for the rest of
-  that start. Not confirmed (offline, a failed download, signature or HEAD request), it falls
+  the download page and Quit. It waits while a game is in progress, then blocks, but for an online
+  game that comes back on its board (after the start, say): that is played to its end first. A later
+  check that finds another version, or none, ends it. Not confirmed (offline, a failed download, signature or HEAD request), it falls
   back to the critical dialog; a build from source is never blocked. `update_quit` closes the app.
 - **Links.** The Releases page, a version's page and the Support page open in the browser through
   tauri-plugin-opener, scoped to exactly those addresses (src/lib/links.ts checks them too).

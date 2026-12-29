@@ -108,7 +108,8 @@ describe("the phone's Learn engine while the app is hidden", () => {
     await waitFor(() => expect(useLearnStore.getState().endgame?.game.moves).toHaveLength(2));
     expect(started).toHaveLength(2);
     expect(searches(started[1])).toHaveLength(1);
-    expect(screen.queryByText("Computer is thinking…")).toBeNull();
+    // The move is in the game first; the page is drawn a moment later.
+    await waitFor(() => expect(screen.queryByText("Computer is thinking…")).toBeNull());
     expect(screen.queryByText(/The computer could not move/)).toBeNull();
   });
 

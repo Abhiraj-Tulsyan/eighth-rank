@@ -44,6 +44,10 @@ pub enum AppError {
     #[error("update error: {0}")]
     Update(String),
 
+    /// The version the window shows is not the one on offer any more; the text is for the person.
+    #[error("{0}")]
+    Superseded(String),
+
     #[error("error report: {0}")]
     ErrorReport(String),
 
@@ -71,6 +75,7 @@ pub enum ErrorKind {
     Engine,
     Speech,
     Update,
+    Superseded,
     ErrorReport,
     Online,
     Import,
@@ -97,6 +102,7 @@ impl From<AppError> for CommandError {
             AppError::Engine(_) | AppError::Maia(_) => ErrorKind::Engine,
             AppError::Speech(_) => ErrorKind::Speech,
             AppError::Update(_) => ErrorKind::Update,
+            AppError::Superseded(_) => ErrorKind::Superseded,
             AppError::ErrorReport(_) => ErrorKind::ErrorReport,
             AppError::Online(_) => ErrorKind::Online,
             AppError::Import(_) => ErrorKind::Import,

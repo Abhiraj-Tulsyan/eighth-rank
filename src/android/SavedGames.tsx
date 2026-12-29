@@ -2,7 +2,7 @@ import { ActionIcon, Alert, Button, Group, Loader, Modal, Stack, Text, TextInput
 import { IconDots, IconSearch } from "@tabler/icons-react";
 import { useEffect, useState } from "react";
 import { loadInAnalysis } from "@/features/analysis/openInAnalysis";
-import { deleteGame, openSavedGame } from "@/features/games/deleteGame";
+import { deleteGame, openSavedGame, stopOpening } from "@/features/games/deleteGame";
 import { fromRecord, useAutosaveStore } from "@/features/games/savedGames";
 import { ChesscomSyncBar } from "@/features/imports/ChesscomSyncBar";
 import { type ChesscomDetails, chesscomDetails, outcomeFor } from "@/features/imports/chesscomGames";
@@ -12,6 +12,7 @@ import { boardsShown, gameOpen, useOnlineStore } from "@/features/online/onlineS
 import { commands, type GameSummary_Serialize as Summary } from "@/lib/bindings";
 import { copyText } from "@/lib/clipboard";
 import { allowed, useFamily } from "@/lib/family";
+import { useStillHere } from "@/lib/useStillHere";
 import classes from "./AndroidApp.module.css";
 
 const PAGE_SIZE = 30;
@@ -65,6 +66,9 @@ export function SavedGames({
   const [busy, setBusy] = useState(true);
   const [error, setError] = useState(false);
   const [offset, setOffset] = useState(0);
+  // Games was left while a game is read: the board, and the page shown, stay as they are.
+  const stillHere = useStillHere();
+  useEffect(() => stopOpening, []);
   // A sync's new games go at the top: after one, the list is read again from its first page
   // (never a page added again after More games).
   const [listedSyncs, setListedSyncs] = useState(syncs);
@@ -114,12 +118,12 @@ export function SavedGames({
       // An online game, or one from Chess.com, is analysed here (never continued).
       if (analyse || row?.online || row?.source) {
         const loaded = fromRecord(await commands.gamesGet(id));
+        if (!stillHere()) return;
         loadInAnalysis(loaded.game, loaded.game.moves.length, loaded.playerColor);
         onOpen(true);
         return;
       }
       if (!(await openSavedGame(id))) return setBusy(false);
-      if (boardsShown(useOnlineStore.getState())) useOnlineStore.setState({ hidden: true });
       onOpen();
     } catch {
       setBusy(false);

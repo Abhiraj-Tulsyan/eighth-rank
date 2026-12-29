@@ -1,8 +1,8 @@
 /**
  * In-app updates, the window's side (docs/architecture.md, "Updates"). Rust
  * does the work: `update_check` asks GitHub's latest.json for a newer version,
- * `update_download` downloads it and checks its signature, `update_install`
- * backs up the database and installs it. A required update is confirmed genuine first by
+ * `update_download` downloads it and checks its signature, `update_back_up` backs up the database,
+ * `update_install` puts it in place. A required update is confirmed genuine first by
  * `update_prepare` (docs/signing.md, "Required updates"); `update_quit`
  * closes the app. Restarting uses tauri-plugin-process.
  */
@@ -11,8 +11,8 @@ import { relaunch } from "@tauri-apps/plugin-process";
 import {
   type AvailableUpdate_Serialize,
   commands,
+  type DownloadProgress_Serialize,
   type InstalledUpdate_Serialize,
-  type InstallProgress_Serialize,
   type PreparedUpdate,
   type UpdateCheck_Serialize,
 } from "@/lib/bindings";
@@ -20,7 +20,7 @@ import { onTestReset } from "@/lib/resettable";
 
 export type UpdateCheck = UpdateCheck_Serialize;
 export type AvailableUpdate = AvailableUpdate_Serialize;
-export type InstallProgress = InstallProgress_Serialize;
+export type DownloadProgress = DownloadProgress_Serialize;
 /** `backupPath` is null when the person chose to install without the backup. */
 export type InstalledUpdate = InstalledUpdate_Serialize;
 /** A required update confirmed genuine: "downloaded" (and verified), or "published" (.deb and .rpm). */
@@ -29,17 +29,19 @@ export type { PreparedUpdate };
 export interface UpdaterBackend {
   /** Asks GitHub for the newest version. Network trouble comes back as `unreachable`, not an error. */
   check(): Promise<UpdateCheck>;
-  /** Downloads what the last check found and checks its signature: kept for `install`. */
-  download(onProgress: (step: InstallProgress) => void): Promise<void>;
   /**
-   * Installs what the last check found: the download (made before, or now), backup, install.
-   * Nothing is installed if the backup fails, unless `installIfBackupFails`
-   * (the person's choice after being told it failed).
+   * The three steps of an update, in this order. Each names the version on screen, and fails with
+   * the kind "superseded" once a check has found another one. This one downloads it and checks its
+   * signature: kept for `install`.
    */
-  install(
-    onProgress: (step: InstallProgress) => void,
-    installIfBackupFails: boolean,
-  ): Promise<InstalledUpdate>;
+  download(version: string, onProgress: (step: DownloadProgress) => void): Promise<void>;
+  /** Backs up the database. Fails with the kind "backup". */
+  backUp(version: string): Promise<unknown>;
+  /**
+   * Puts it in place. Refused without a backup, unless `withoutBackup` (the person's choice after
+   * being told it failed). On Windows the app closes.
+   */
+  install(version: string, withoutBackup: boolean): Promise<InstalledUpdate>;
   /** Closes the app and opens the newly installed version. */
   restart(): Promise<void>;
   /**
@@ -56,16 +58,13 @@ export interface UpdaterBackend {
 
 export const nativeUpdater: UpdaterBackend = {
   check: () => commands.updateCheck(),
-  async download(onProgress) {
-    const channel = new Channel<InstallProgress>();
+  async download(version, onProgress) {
+    const channel = new Channel<DownloadProgress>();
     channel.onmessage = onProgress;
-    await commands.updateDownload(channel);
+    await commands.updateDownload(version, channel);
   },
-  install(onProgress, installIfBackupFails) {
-    const channel = new Channel<InstallProgress>();
-    channel.onmessage = onProgress;
-    return commands.updateInstall(installIfBackupFails, channel);
-  },
+  backUp: (version) => commands.updateBackUp(version),
+  install: (version, withoutBackup) => commands.updateInstall(version, withoutBackup),
   restart: () => relaunch(),
   prepare: () => commands.updatePrepare(),
   quit: async () => {

@@ -42,7 +42,7 @@ use tauri::{AppHandle, Manager, Runtime};
 
 use crate::commands::AppState;
 use crate::engine::{EngineEvent, EventSink};
-use crate::updates::{self, InstallProgress, UpdateCheck};
+use crate::updates::{self, UpdateCheck};
 
 /// How long the bundled Stockfish gets to answer `uci`.
 const ENGINE_WAIT: Duration = Duration::from_secs(30);
@@ -208,14 +208,15 @@ async fn required<R: Runtime>(app: &AppHandle<R>, state: &AppState) -> i32 {
         return 0;
     }
     event(json!({ "event": "engine-started", "engine": start_engine(state).await }));
-    finish_install(app, state).await
+    finish_install(app, state, &found.version).await
 }
 
 async fn install<R: Runtime>(app: &AppHandle<R>, state: &AppState) -> i32 {
-    match updates::check(app, &state.updates).await {
+    let version = match updates::check(app, &state.updates).await {
         Ok(UpdateCheck::Available(found)) => {
             event(json!({ "event": "update-found", "update": found }));
             event(json!({ "event": "engine-started", "engine": start_engine(state).await }));
+            found.version
         }
         Ok(other) => {
             event(json!({ "event": "no-update", "result": other }));
@@ -227,23 +228,21 @@ async fn install<R: Runtime>(app: &AppHandle<R>, state: &AppState) -> i32 {
             set_command("idle");
             return 2;
         }
-    }
-    finish_install(app, state).await
+    };
+    finish_install(app, state, &version).await
 }
 
 /// Installs what the last check found, exactly as the Settings page does, and
 /// restarts into it.
-async fn finish_install<R: Runtime>(app: &AppHandle<R>, state: &AppState) -> i32 {
-    let progress = |step: InstallProgress| {
-        // Every step but the download percentages.
-        if !matches!(step, InstallProgress::Downloading { percent } if percent != Some(100)) {
-            event(json!({ "event": "progress", "step": step }));
-        }
-    };
+async fn finish_install<R: Runtime>(app: &AppHandle<R>, state: &AppState, version: &str) -> i32 {
+    let step = |step: &str| event(json!({ "event": "progress", "step": { "step": step } }));
     let result = async {
-        // The install reports the download too, as one already made: said once.
-        updates::download(app, &state.updates, |_| {}).await?;
-        updates::install(app, state, false, progress, || {
+        step("downloading");
+        updates::download(app, &state.updates, version, |_| {}).await?;
+        step("backingUp");
+        updates::back_up(state, version)?;
+        step("installing");
+        updates::install(app, state, version, false, || {
             // On Windows the installer closes this process: the next start (the
             // new version, opened by the installer) reports.
             set_command("report");

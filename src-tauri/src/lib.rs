@@ -155,6 +155,7 @@ pub fn specta_builder<R: tauri::Runtime>() -> tauri_specta::Builder<R> {
             commands::update_check::<R>,
             commands::update_prepare::<R>,
             commands::update_download::<R>,
+            commands::update_back_up,
             commands::update_install::<R>,
             commands::update_quit::<R>,
             commands::error_report_prepare,

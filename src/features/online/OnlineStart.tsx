@@ -36,6 +36,8 @@ export function OnlineButton() {
 export function ReturnToOnlineGame() {
   const count = useOnlineStore(toReturnTo);
   const found = useOnlineStore((s) => s.kept.length > 0);
+  /** Not once every game is over, or with only a code that waits for a friend. */
+  const going = useOnlineStore((s) => s.kept.length > 0 || onlineGameInProgress(s));
   const unread = useOnlineStore((s) =>
     s.hidden ? s.order.reduce((n, id) => n + (s.boards[id]?.session?.chat.unread ?? 0), 0) : 0,
   );
@@ -56,9 +58,11 @@ export function ReturnToOnlineGame() {
         <Alert color="teal" variant="light" py="xs" data-testid="online-return">
           <Stack gap={6}>
             <Text size="sm">
-              {many
-                ? `Your ${count} online games are still going, and your clocks keep running.`
-                : "Your online game is still going, and your clock keeps running."}
+              {!going
+                ? `Your online ${many ? "boards are" : "board is"} still open.`
+                : many
+                  ? `Your ${count} online games are still going, and your clocks keep running.`
+                  : "Your online game is still going, and your clock keeps running."}
             </Text>
             {unread > 0 && (
               <Text size="sm" fw={600} data-testid="online-return-unread">

@@ -132,9 +132,10 @@ class UpdatesPlugin(private val host: Activity) : Plugin(host) {
             // One that nobody answered stays for days, with its 200 MB.
             for (old in installer.mySessions) runCatching { installer.abandonSession(old.sessionId) }
             var id = -1
+            var connection: HttpURLConnection? = null
             try {
                 progress.sendObject(0) // Connecting can take a while.
-                val connection = URL(version.url).openConnection() as HttpURLConnection
+                connection = URL(version.url).openConnection() as HttpURLConnection
                 connection.connectTimeout = TIMEOUT_MS
                 connection.readTimeout = TIMEOUT_MS
                 connection.setRequestProperty("Accept-Encoding", "identity")
@@ -150,7 +151,7 @@ class UpdatesPlugin(private val host: Activity) : Plugin(host) {
                 id = installer.createSession(wanted)
                 installer.openSession(id).use { session ->
                     session.openWrite("8th-rank.apk", 0, size).use { file ->
-                        download.use { copy(it, file, size) }
+                        copy(download, file, size)
                         session.fsync(file)
                     }
                     if (cancelled) throw IOException("cancelled")
@@ -170,6 +171,8 @@ class UpdatesPlugin(private val host: Activity) : Plugin(host) {
                 // Someone who looks after this phone does not allow installing.
                 if (e is SecurityException) failure = "blocked"
                 refuse(invoke, e.toString(), if (cancelled) "cancelled" else failure)
+            } finally {
+                connection?.disconnect() // Closes the download too, wherever it stopped.
             }
             host.runOnUiThread {
                 if (running === this) host.window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)

@@ -6,6 +6,7 @@
 import type { Channel } from "@tauri-apps/api/core";
 import { mockIPC } from "@tauri-apps/api/mocks";
 import { describe, expect, it, vi } from "vitest";
+import { useGameStore } from "@/features/game/gameStore";
 import { useAutosaveStore } from "@/features/games/savedGames";
 import { setOnlineBackend } from "@/features/online/backend";
 import { useCallStore } from "@/features/online/callStore";
@@ -19,7 +20,7 @@ import { type BlockMoment, blockMoment } from "./RequiredUpdate";
 import { type DialogMoment, dialogMoment } from "./UpdateDialog";
 import {
   type AvailableUpdate,
-  type InstallProgress,
+  type DownloadProgress,
   nativeUpdater,
   setUpdaterBackend,
   type UpdateCheck,
@@ -49,25 +50,30 @@ function fake(parts: Partial<UpdaterBackend>) {
   const counts = {
     checks: 0,
     downloads: 0,
+    backUps: 0,
     installs: 0,
     restarts: 0,
     prepares: 0,
     quits: 0,
-    installIfBackupFails: [] as boolean[],
+    withoutBackup: [] as boolean[],
   };
   setUpdaterBackend({
     async check() {
       counts.checks += 1;
       return (parts.check ?? (async (): Promise<UpdateCheck> => ({ kind: "upToDate", current: "0.3.0" })))();
     },
-    async download(onProgress) {
+    async download(version, onProgress) {
       counts.downloads += 1;
-      await parts.download?.(onProgress);
+      await parts.download?.(version, onProgress);
     },
-    async install(onProgress, installIfBackupFails) {
+    async backUp(version) {
+      counts.backUps += 1;
+      await parts.backUp?.(version);
+    },
+    async install(version, withoutBackup) {
       counts.installs += 1;
-      counts.installIfBackupFails.push(installIfBackupFails);
-      return (parts.install ?? (async () => INSTALLED))(onProgress, installIfBackupFails);
+      counts.withoutBackup.push(withoutBackup);
+      return (parts.install ?? (async () => INSTALLED))(version, withoutBackup);
     },
     async restart() {
       counts.restarts += 1;
@@ -201,8 +207,7 @@ describe("the start-up dialog", () => {
     await store().checkOnStart();
     await store().updateNow();
     expect(store().dialog).toBeNull();
-    expect(counts.installs).toBe(1);
-    expect(counts.installIfBackupFails).toEqual([false]);
+    expect(counts).toMatchObject({ backUps: 1, installs: 1, withoutBackup: [false] });
     expect(store().status).toEqual({ kind: "installed", result: INSTALLED });
     // Not an answer of "Later": nothing remembered.
     expect(calls.calls).toEqual([]);
@@ -296,24 +301,28 @@ describe("installing", () => {
 
   it("follows the steps and ends ready to restart, with the notice gone", async () => {
     const seen: string[] = [];
+    const versions: string[] = [];
     fake({
       check: async () => ({ kind: "available", ...OFFERED }),
-      async install(onProgress) {
-        for (const step of [
-          { step: "downloading", percent: null },
-          { step: "downloading", percent: 50 },
-          { step: "backingUp" },
-          { step: "installing" },
-        ] as InstallProgress[]) {
-          onProgress(step);
-          const s = store().status;
-          if (s.kind === "installing") seen.push(`${s.step} ${s.percent}`);
-        }
+      async download(version, onProgress) {
+        versions.push(version);
+        for (const percent of [null, 50]) onProgress({ percent });
+      },
+      backUp: async (version) => void versions.push(version),
+      async install(version) {
+        versions.push(version);
         return INSTALLED;
       },
     });
     await store().checkOnStart();
+    const stop = useUpdateStore.subscribe(({ status: s }) => {
+      const line = s.kind === "installing" ? `${s.step} ${s.percent}` : s.kind;
+      if (seen.at(-1) !== line && s.kind === "installing") seen.push(line);
+    });
     await store().install();
+    stop();
+    // Every step names the version whose button was pressed.
+    expect(versions).toEqual(["0.3.1", "0.3.1", "0.3.1"]);
     expect(seen).toEqual(["downloading null", "downloading 50", "backingUp 100", "installing 100"]);
     expect(store().status).toEqual({ kind: "installed", result: INSTALLED });
     expect(store().notice).toBeNull();
@@ -334,15 +343,16 @@ describe("installing", () => {
   });
 
   it("a failed backup is told apart from other failures", async () => {
-    fake({
+    const counts = fake({
       check: async () => ({ kind: "available", ...OFFERED }),
-      install: async () => {
+      backUp: async () => {
         throw { kind: "backup", message: "disk full" };
       },
     });
     await store().check();
     await store().install();
     expect(store().status).toMatchObject({ kind: "installFailed", backupFailed: true, message: "disk full" });
+    expect(counts.installs).toBe(0);
 
     fake({
       install: async () => {
@@ -362,22 +372,20 @@ describe("installing", () => {
     await store().check();
     // Not offered yet: a plain install always stops if the backup fails.
     await store().install(true);
-    expect(counts.installIfBackupFails).toEqual([false]);
+    expect(counts.withoutBackup).toEqual([false]);
 
-    fake({
-      check: async () => ({ kind: "available", ...OFFERED }),
-      install: async () => {
-        throw { kind: "backup", message: "disk full" };
-      },
-    });
+    const full = async () => {
+      throw { kind: "backup", message: "disk full" };
+    };
+    fake({ check: async () => ({ kind: "available", ...OFFERED }), backUp: full });
     await store().check();
     await store().install();
     expect(store().status).toMatchObject({ kind: "installFailed", backupFailed: true });
 
     const noBackup = { ...INSTALLED, backupPath: null };
-    const after = fake({ install: async () => noBackup });
-    await store().install(true); // "Install without a backup"
-    expect(after.installIfBackupFails).toEqual([true]);
+    const after = fake({ backUp: full, install: async () => noBackup });
+    await store().install(true); // "Install without a backup": it is tried once more all the same
+    expect(after).toMatchObject({ backUps: 1, withoutBackup: [true] });
     expect(store().status).toEqual({ kind: "installed", result: noBackup });
   });
 
@@ -393,7 +401,7 @@ describe("installing", () => {
     expect(store().status).toMatchObject({ kind: "installFailed", backupFailed: false });
     const counts = fake({});
     await store().install(true);
-    expect(counts.installIfBackupFails).toEqual([false]);
+    expect(counts.withoutBackup).toEqual([false]);
   });
 
   it("restarts only after an install", async () => {
@@ -481,6 +489,14 @@ describe("installing", () => {
           await vi.waitFor(() => expect(onlineGameInProgress(useOnlineStore.getState())).toBe(true));
         },
         end: () => useOnlineStore.setState({ boards: {}, order: [] }),
+      },
+      "a game with a clock running": {
+        begin: async () => {
+          const game = useGameStore.getState();
+          game.startFriendGame({ timeControl: { minutes: 5, increment: 0 }, turnBoard: false });
+          game.tryMove("e2", "e4");
+        },
+        end: () => useGameStore.getState().resign("black"),
       },
       "a session": {
         begin: async () => useClassroom.setState({ phase: "live" }),
@@ -622,7 +638,7 @@ describe("a required update", () => {
     expect(store().notice).toBe("0.7.1");
     expect(store().status).toMatchObject({ kind: "available" });
     // Blocked once (when no game is in progress), it stays so.
-    store().block();
+    store().block(true);
     expect(store().required).toMatchObject({ kind: "ready", blocked: true });
   });
 
@@ -632,7 +648,7 @@ describe("a required update", () => {
     const startup = store().checkOnStart();
     await vi.waitFor(() => expect(store().required.kind).toBe("confirming"));
     expect(store().dialog).toBeNull();
-    store().block(); // not ready: nothing happens
+    store().block(true); // not ready: nothing happens
     expect(store().required.kind).toBe("confirming");
     answer({ version: "0.7.1", confirmed: "downloaded" });
     await startup;
@@ -782,7 +798,7 @@ describe("a required update", () => {
     async function blocked(parts: Partial<UpdaterBackend> = {}) {
       const counts = fake({ check: found, prepare: confirmed(), ...parts });
       await store().checkOnStart();
-      store().block();
+      store().block(true);
       expect(isBlocked(store())).toBe(true);
       return counts;
     }
@@ -860,6 +876,50 @@ describe("a required update", () => {
       await starting;
       expect(store().required).toEqual({ kind: "none" });
       expect(store().dialog).toBeNull();
+    });
+
+    it.each(["0.7.1", "0.7.2"])(
+      "does not begin when the newest one, %s, is not required any more",
+      async (version) => {
+        let confirm = () => {};
+        const newest = { ...REQUIRED, version, critical: false, required: false };
+        const checks: UpdateCheck[] = [await found(), { kind: "available", ...newest }];
+        fake({
+          check: async () => checks.shift() as UpdateCheck,
+          prepare: () =>
+            new Promise((done) => {
+              confirm = () => done({ version: "0.7.1", confirmed: "downloaded" });
+            }),
+        });
+        const first = store().check();
+        await vi.waitFor(() => expect(store().required.kind).toBe("confirming"));
+        store().dialogSeen();
+        useUpdateStore.setState({ status: { kind: "idle" } });
+        await store().check();
+        confirm();
+        await first;
+        expect(store().required).toEqual({ kind: "none" });
+        expect(store().status).toMatchObject({ kind: "available", update: { version, required: false } });
+      },
+    );
+
+    it("an install that fails once a newer version is out shows and installs the newer one", async () => {
+      const newer = { ...OFFERED, version: "0.7.2" };
+      await blocked();
+      const installed: string[] = [];
+      fake({
+        check: async () => ({ kind: "available", ...newer }),
+        install: async (version) => {
+          installed.push(version);
+          if (version === "0.7.1") throw new Error("the installer failed");
+          return { ...INSTALLED, version };
+        },
+      });
+      await store().install();
+      expect(store().status).toEqual({ kind: "available", update: { kind: "available", ...newer } });
+      expect(store().required).toEqual({ kind: "none" });
+      await store().install();
+      expect(installed).toEqual(["0.7.1", "0.7.2"]);
     });
 
     it.each([
@@ -951,36 +1011,32 @@ describe("the real backend", () => {
       if (cmd === "update_check") return { kind: "upToDate", current: "0.3.0" };
       if (cmd === "update_prepare") return { version: "0.3.1", confirmed: "downloaded" };
       if (cmd === "update_download") {
-        const channel = (args as { onProgress: Channel<InstallProgress> }).onProgress;
-        channel.onmessage({ step: "downloading", percent: 10 });
+        const { version, onProgress } = args as { version: string; onProgress: Channel<DownloadProgress> };
+        calls.push(version);
+        onProgress.onmessage({ percent: 10 });
         return null;
       }
-      if (cmd === "update_install") {
-        calls.push(
-          `installIfBackupFails=${(args as { installIfBackupFails: boolean }).installIfBackupFails}`,
-        );
-        const channel = (args as { onProgress: Channel<InstallProgress> }).onProgress;
-        channel.onmessage({ step: "backingUp" });
-        return INSTALLED;
-      }
+      if (cmd === "update_back_up" || cmd === "update_install") calls.push(JSON.stringify(args));
+      if (cmd === "update_install") return INSTALLED;
       return null;
     });
     expect(await nativeUpdater.check()).toEqual({ kind: "upToDate", current: "0.3.0" });
-    const steps: InstallProgress[] = [];
-    await nativeUpdater.download((s) => steps.push(s));
-    expect(await nativeUpdater.install((s) => steps.push(s), false)).toEqual(INSTALLED);
-    expect(steps).toEqual([{ step: "downloading", percent: 10 }, { step: "backingUp" }]);
-    await nativeUpdater.install(() => {}, true);
+    const steps: DownloadProgress[] = [];
+    await nativeUpdater.download("0.3.1", (s) => steps.push(s));
+    expect(steps).toEqual([{ percent: 10 }]);
+    await nativeUpdater.backUp("0.3.1");
+    expect(await nativeUpdater.install("0.3.1", false)).toEqual(INSTALLED);
     await nativeUpdater.restart();
     expect(await nativeUpdater.prepare()).toEqual({ version: "0.3.1", confirmed: "downloaded" });
     await nativeUpdater.quit();
     expect(calls).toEqual([
       "update_check",
       "update_download",
+      "0.3.1",
+      "update_back_up",
+      '{"version":"0.3.1"}',
       "update_install",
-      "installIfBackupFails=false",
-      "update_install",
-      "installIfBackupFails=true",
+      '{"version":"0.3.1","withoutBackup":false}',
       "plugin:process|restart",
       "update_prepare",
       "update_quit",

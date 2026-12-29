@@ -8,8 +8,8 @@
  *
  * It never interrupts: it waits while a game against the computer is being
  * played on the Play page (it comes when the game is over, or when another
- * page is opened), while an online game goes on (on any page: installing
- * waits until the game is over), and while a dialog the app also opens by itself is open
+ * page is opened), while an online game goes on or a game's clock runs (on any
+ * page: installing waits until the game is over), and while a dialog the app also opens by itself is open
  * (the game review, an error report, the first start's voice offer). On
  * Settings → Updates it is not needed:
  * the same update is on screen there.
@@ -37,7 +37,7 @@ export interface DialogMoment {
   gameInProgress: boolean;
   /** Another dialog the app opened by itself is open (the game review, an error report, the voice offer). */
   otherDialog: boolean;
-  /** An online game, a session or a call goes on (online-play.md §10: installing waits until it is over). */
+  /** An online game, a session, a call or a clock goes on (`goingOn`: installing waits until it is over). */
   onlineGame?: boolean;
 }
 

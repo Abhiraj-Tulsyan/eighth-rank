@@ -40,6 +40,7 @@ import { useSettingsStore } from "@/features/settings/settingsStore";
 import { playSound } from "@/features/sound/player";
 import { useMoveSounds } from "@/features/sound/useMoveSounds";
 import { commands, type PersonalPuzzle_Serialize as PersonalPuzzle } from "@/lib/bindings";
+import { useStillHere } from "@/lib/useStillHere";
 import { type Analyser, createAnalyser } from "./analyser";
 import { daysBetween, dueText, localDay, longDate } from "./days";
 import { explanationText } from "./explain";
@@ -273,10 +274,12 @@ export function MyPuzzlesSection({ tabs, phone = false }: { tabs: ReactNode; pho
     }
   };
 
+  const stillHere = useStillHere();
   async function seeGame(p: PersonalPuzzle, you: "white" | "black") {
     if (!p.gameId) return;
     try {
       const { game } = fromRecord(await commands.gamesGet(p.gameId));
+      if (!stillHere()) return;
       openInAnalysis(game, Math.min(p.ply + 1, game.moves.length), you);
     } catch (err) {
       setError(`The game could not be opened: ${message(err)}`);

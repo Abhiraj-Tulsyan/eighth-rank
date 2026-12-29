@@ -4,12 +4,20 @@ import { invoke } from "@tauri-apps/api/core";
 import { create } from "zustand";
 import { RetrySave } from "@/app/AppProviders";
 import { ExternalLink } from "@/app/ExternalLink";
+import { useGameStore } from "@/features/game/gameStore";
 import { useAutosaveStore } from "@/features/games/savedGames";
-import { callOpen, useCallStore } from "@/features/online/callStore";
+import { useCallStore } from "@/features/online/callStore";
 import { useOnlineSaves } from "@/features/online/onlineService";
 import { onlineGameInProgress, useOnlineStore } from "@/features/online/onlineStore";
 import { useClassroom } from "@/features/sessions/classroom";
-import { savesDone, UNSAVED, unsavedGame, useSaving, useUnsavedGame } from "@/features/updates/unsaved";
+import {
+  goingOn,
+  savesDone,
+  UNSAVED,
+  unsavedGame,
+  useSaving,
+  useUnsavedGame,
+} from "@/features/updates/unsaved";
 import { RELEASES_URL } from "@/lib/links";
 import { onTestReset } from "@/lib/resettable";
 import { androidUpdate, cancelUpdate, requestUpdate } from "./phoneServices";
@@ -36,12 +44,9 @@ const REASONS: Record<string, string> = {
 export function onlineBusy(s: ReturnType<typeof useOnlineStore.getState>) {
   return s.dialogOpen || !!s.dialogGame || onlineGameInProgress(s);
 }
-/** An update closes the app, so never during an online game, a call or a session. */
-export const updateBlocked = () =>
-  onlineBusy(useOnlineStore.getState()) ||
-  useClassroom.getState().phase !== "idle" ||
-  callOpen(useCallStore.getState());
-export const UPDATE_BLOCKED = "Finish your online game, call or session before updating.";
+/** An update closes the app, so never during an online game, a call, a session or a game with a clock running. */
+export const updateBlocked = () => onlineBusy(useOnlineStore.getState()) || goingOn() !== null;
+export const UPDATE_BLOCKED = "Finish your game, call or session before updating.";
 
 /** What an update must wait for now, if anything. */
 function inTheWay(): Step | null {
@@ -65,6 +70,8 @@ export async function updatePhone() {
   const show = (step: Step | null) => {
     if (mine === run) usePhoneUpdate.setState({ step });
   };
+  // A game whose time ran out while the phone slept is saved as lost first.
+  useGameStore.getState().checkFlag();
   const first = inTheWay();
   if (first) return show(first);
   show({ kind: "checking" });
@@ -77,9 +84,14 @@ export async function updatePhone() {
     cancel();
     usePhoneUpdate.setState({ step });
   };
-  const unwatch = [useOnlineStore, useClassroom, useCallStore, useAutosaveStore, useOnlineSaves].map(
-    (store) => store.subscribe(watch),
-  );
+  const unwatch = [
+    useOnlineStore,
+    useClassroom,
+    useCallStore,
+    useGameStore,
+    useAutosaveStore,
+    useOnlineSaves,
+  ].map((store) => store.subscribe(watch));
   try {
     // An update closes the app: a save that is running ends first, and one that fails stops it (`watch`).
     await savesDone();

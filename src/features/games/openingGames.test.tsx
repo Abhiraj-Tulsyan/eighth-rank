@@ -1,0 +1,369 @@
+/**
+ * Opening a saved game takes a moment: it is read first. The rule (`askForBoard`): the game asked for
+ * last goes on the board, unless anything was done there meanwhile. Nobody's move, clock or new game
+ * is undone by an answer that comes late.
+ */
+import { act, fireEvent, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { describe, expect, it, vi } from "vitest";
+import { SavedGames } from "@/android/SavedGames";
+import type { EngineConnection } from "@/engine/engineService";
+import { timeLeft } from "@/features/game/clock";
+import { useGameStore } from "@/features/game/gameStore";
+import { startComputerOpponent } from "@/features/play/computerOpponent";
+import type {
+  GameRecord_Serialize as GameRecord,
+  GameSummary_Serialize as GameSummary,
+  MockCommandHandlers,
+} from "@/lib/bindings";
+import { mockCommands } from "@/lib/bindings";
+import { mockAppCommands } from "@/test/appCommands";
+import { renderApp, renderWithMantine } from "@/test/render";
+import { isolate } from "@/test/setup";
+import { askForBoard, deleteGame, openSavedGame, stopOpening } from "./deleteGame";
+import { fromRecord, startAutosave } from "./savedGames";
+
+const A = "01a272c0-5394-7035-9207-7dcb8bd8ad59";
+const B = "01a272c0-5394-7035-9207-7dcb8bd8ad60";
+const START = "01a272c0-5394-7035-9207-7dcb8bd8ad61";
+const game = useGameStore.getState;
+const later = () => new Promise((done) => setTimeout(done));
+
+function record(id: string, pgn: string, setup: object): GameRecord & GameSummary {
+  return {
+    id,
+    status: "in_progress",
+    mode: "opponent" in setup ? "two_player" : "vs_engine",
+    white: "White",
+    black: "Black",
+    engineSetupJson: JSON.stringify(setup),
+    startFen: null,
+    pgn,
+    result: "*",
+    termination: null,
+    plyCount: 1,
+    createdAt: 1,
+    updatedAt: 1,
+    online: false,
+    onlineGameId: null,
+    name: null,
+  };
+}
+/** A game with 5 minutes each after 1.e4: Black's clock runs once it is on the board. */
+const timed = record(A, "1. e4 {[%clk 0:05:00]} *", {
+  opponent: "friend",
+  timeControl: { minutes: 5, increment: 0 },
+  turnBoard: false,
+});
+const untimed = record(B, "1. d4 *", { opponent: "friend", timeControl: null, turnBoard: false });
+const unfinished = record(START, "1. c4 *", { engine: "Stockfish 19", level: 2, playerColor: "black" });
+
+/** An answer of Rust that the test gives. */
+function held<T>() {
+  let answer = (_: T) => {};
+  let asked = false;
+  const wait = () =>
+    new Promise<T>((done) => {
+      asked = true;
+      answer = done;
+    });
+  return { wait, asked: () => asked, answer: (value: T) => act(async () => answer(value)) };
+}
+
+function app(more: Partial<MockCommandHandlers>, at = "/games") {
+  mockAppCommands({
+    appInfo: () => ({
+      version: "0.1.0",
+      dataDir: "/data",
+      database: { ok: true, schemaVersion: 6, migratedFrom: null, backupPath: null, error: null },
+    }),
+    settingsGetAll: () => [{ key: "updates.checkOnStart", valueJson: "false" }],
+    settingsSet: () => null,
+    enginesList: () => [],
+    myPuzzlesDueCount: () => 0,
+    gamesLatestUnfinished: () => null,
+    gamesList: () => [timed],
+    gamesGet: () => timed,
+    gamesSave: ({ input }) => input.id ?? "new",
+    ...more,
+  });
+  return renderApp(at);
+}
+const press = async (name: string) => userEvent.click(await screen.findByRole("button", { name }));
+const go = async (name: RegExp) => userEvent.click(await screen.findByRole("link", { name }));
+
+describe("Continue", () => {
+  it("on the game that is on the board already gives nobody time back", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    app({});
+    await press("Continue");
+    await waitFor(() => expect(game().savedId).toBe(A));
+    vi.setSystemTime(Date.now() + 295_000);
+    await go(/^Games/);
+    await press("Continue");
+    await screen.findByRole("button", { name: "New game" });
+    const { clock } = game();
+    expect(clock && timeLeft(clock, "black", Date.now())).toBe(5_000);
+    // One second too late: Black's flag has fallen, and the move does not count.
+    vi.setSystemTime(Date.now() + 6_000);
+    act(() => void game().tryMove("e7", "e5"));
+    expect(game().game).toMatchObject({ flagged: "black", moves: { length: 1 } });
+  });
+
+  it("on that game asks the computer again after it could not move", async () => {
+    mockAppCommands({});
+    let dead = true;
+    const connection = {
+      info: { name: "Stockfish 19", author: "", options: [] },
+      setOption: async () => {},
+      configure: async () => {},
+      newGame: async () => {},
+      stop: async () => {},
+      bestMove: async () => {
+        if (dead) throw new Error("Stockfish 19 stopped unexpectedly");
+        return "e7e5";
+      },
+    } as unknown as EngineConnection;
+    const stop = startComputerOpponent({
+      getConnection: () => connection,
+      subscribeEngine: () => () => {},
+      sleep: async () => {},
+      sizes: async () => ({ threads: 1, hashMb: 16 }),
+    });
+    act(() => {
+      game().startGame({ color: "white", level: 2, maia: null });
+      game().tryMove("e2", "e4");
+      game().setSavedId(A);
+    });
+    await waitFor(() => expect(game().engineError).toContain("stopped unexpectedly"));
+    dead = false; // Restart on the Engines page
+    await act(() => openSavedGame(A));
+    await waitFor(() => expect(game().game.moves).toHaveLength(2));
+    stop();
+  });
+
+  it("read after Games was left for another game puts nothing on the board", async () => {
+    const read = held<GameRecord>();
+    app({ gamesGet: read.wait });
+    await press("Continue");
+    await waitFor(() => expect(read.asked()).toBe(true));
+    await go(/^Learn/);
+    await read.answer(timed);
+    expect(game()).toMatchObject({ savedId: null, clock: null });
+    // The page chosen stays too.
+    expect(screen.queryByRole("button", { name: "New game" })).toBeNull();
+  });
+
+  it("the game the app starts with never replaces one opened before it was read", async () => {
+    const last = held<GameRecord>();
+    app({ gamesLatestUnfinished: last.wait });
+    await waitFor(() => expect(last.asked()).toBe(true));
+    await press("Continue");
+    await waitFor(() => expect(game().savedId).toBe(A));
+    await last.answer(unfinished);
+    expect(game()).toMatchObject({ savedId: A, mode: "vs_friend" });
+  });
+
+  it("nor what was begun on the board; with nothing done, it comes", async () => {
+    for (const played of [true, false]) {
+      isolate();
+      const last = held<GameRecord>();
+      app({ gamesLatestUnfinished: last.wait }, "/");
+      await waitFor(() => expect(last.asked()).toBe(true));
+      if (played) act(() => void game().tryMove("e2", "e4"));
+      await last.answer(unfinished);
+      expect(game().savedId).toBe(played ? null : START);
+      expect(game().game.moves.map((m) => m.san)).toEqual([played ? "e4" : "c4"]);
+    }
+  });
+});
+
+describe("a clock that runs out while another page is open", () => {
+  /** A game with a clock on the board and Games open; `minutes` each, after 1.e4. */
+  async function leftRunning(minutes: number) {
+    const saved: string[] = [];
+    app({
+      gamesList: () => [untimed],
+      gamesGet: () => untimed,
+      gamesSave: ({ input }) => {
+        if (input.id !== B) saved.push(input.result);
+        return input.id ?? "new";
+      },
+    });
+    await screen.findByRole("button", { name: "Continue" });
+    act(() => {
+      game().startFriendGame({ timeControl: { minutes, increment: 0 }, turnBoard: false });
+      game().tryMove("e2", "e4");
+    });
+    await waitFor(() => expect(saved).toEqual(["*"]));
+    return saved;
+  }
+
+  it("ends the game at once, and its result is saved", async () => {
+    const saved = await leftRunning(0.01);
+    await waitFor(() => expect(saved.at(-1)).toBe("1-0"));
+    expect(game().game.flagged).toBe("black");
+  });
+
+  it.each([
+    ["the app comes back from sleep", () => fireEvent(document, new Event("visibilitychange"))],
+    ["another game is opened", () => press("Continue")],
+  ])("the timer slept with the computer: it ends when %s", async (_, then) => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const saved = await leftRunning(5);
+    vi.setSystemTime(Date.now() + 301_000);
+    await then();
+    await waitFor(() => expect(saved.at(-1)).toBe("1-0"));
+  });
+});
+
+describe("the phone's Games", () => {
+  it.each([
+    ["a game to continue", false],
+    ["a game to analyse", true],
+  ])("left while it reads %s: the board and the page stay", async (_, analyse) => {
+    const read = held<GameRecord>();
+    const row = { ...timed, online: analyse, onlineGameId: analyse ? "f".repeat(32) : null };
+    mockCommands({ gamesList: () => [row], gamesGet: read.wait });
+    const opened: unknown[] = [];
+    const { unmount } = renderWithMantine(
+      <SavedGames
+        onOpen={(a) => opened.push(a)}
+        onSettings={() => {}}
+        start={analyse ? "online" : "friend"}
+      />,
+    );
+    await userEvent.click(await screen.findByRole("button", { name: /White vs Black/ }));
+    await waitFor(() => expect(read.asked()).toBe(true));
+    unmount();
+    await read.answer(timed);
+    await act(later);
+    expect(opened).toEqual([]);
+    expect(game()).toMatchObject({ savedId: null, clock: null });
+  });
+});
+
+describe("in every order", () => {
+  /**
+   * What can happen, each at most once. "read …": the answer for the game asked for with "open …",
+   * or for the one the app starts with, which is asked for first of all.
+   */
+  const EVENTS = [
+    "open A",
+    "read A",
+    "open B",
+    "read B",
+    "read start",
+    "move",
+    "new game",
+    "leave the list",
+    "delete A",
+  ] as const;
+  type Event = (typeof EVENTS)[number];
+  const MOST = 5;
+
+  function orders(): Event[][] {
+    const all: Event[][] = [];
+    const add = (order: Event[]) => {
+      if (order.length) all.push(order);
+      if (order.length === MOST) return;
+      for (const event of EVENTS) {
+        const asked = event === "read A" ? "open A" : event === "read B" ? "open B" : null;
+        if (!order.includes(event) && (!asked || order.includes(asked))) add([...order, event]);
+      }
+    };
+    add([]);
+    return all;
+  }
+
+  const FIRST: Record<string, string> = { [A]: "e4", [B]: "d4", [START]: "c4" };
+  /**
+   * The rule, read off the order itself: an answer counts when nothing came between it and its
+   * question but other answers, or the deletion of another game.
+   */
+  function expected(order: Event[]) {
+    const db = new Map(Object.entries(FIRST).map(([id, san]) => [id, [san]]));
+    let board = { id: null as string | null, moves: [] as string[] };
+    order.forEach((event, at) => {
+      const read = { "read A": A, "read B": B, "read start": START }[event as string];
+      if (read) {
+        const from = order.indexOf(read === A ? "open A" : "open B");
+        const since = order.slice(read === START ? 0 : from + 1, at);
+        const drops = (e: Event) =>
+          e === "move" ||
+          e === "new game" ||
+          e.startsWith("open") ||
+          (e === "leave the list" && read !== START) ||
+          (e === "delete A" && read === A);
+        const moves = db.get(read);
+        // Deleted before it was asked for: there is nothing to read.
+        if (!since.some(drops) && moves) board = { id: read, moves };
+      } else if (event === "move") {
+        board = { ...board, moves: [...board.moves, board.moves.length ? "a6" : "a3"] };
+        if (board.id) db.set(board.id, board.moves);
+      } else if (event === "new game") board = { id: null, moves: [] };
+      else if (event === "delete A") {
+        db.delete(A);
+        if (board.id === A) board = { id: null, moves: [] };
+      }
+    });
+    return { board, db: Object.fromEntries(db) };
+  }
+
+  async function play(order: Event[]) {
+    const db = new Map([timed, untimed, unfinished].map((r) => [r.id, r]));
+    const answers: Record<string, () => void> = {};
+    mockCommands({
+      gamesGet: ({ id }) =>
+        new Promise((done, fail) => {
+          // Read when it is asked for, so as old as it can be when the answer comes.
+          const row = db.get(id);
+          answers[id] = () => (row ? done(row) : fail(new Error("no such game")));
+        }),
+      gamesSave: ({ input }) => {
+        // As games.rs: a save writes its row again when it is gone.
+        const id = input.id as string;
+        db.set(id, { ...(db.get(id) ?? timed), pgn: input.pgn });
+        return id;
+      },
+      gamesDelete: ({ id }) => db.delete(id),
+    });
+    const stop = startAutosave({ engineName: () => "Stockfish 19" });
+    const start = askForBoard(null);
+    const run: Record<Event, () => unknown> = {
+      "open A": () => void openSavedGame(A).catch(() => {}),
+      "open B": () => void openSavedGame(B).catch(() => {}),
+      "read A": () => answers[A]?.(),
+      "read B": () => answers[B]?.(),
+      "read start": () => start.put(fromRecord(unfinished)),
+      move: () => (game().game.moves.length ? game().tryMove("a7", "a6") : game().tryMove("a2", "a3")),
+      "new game": () => game().newBoard(),
+      "leave the list": stopOpening,
+      "delete A": () => void deleteGame({ id: A }),
+    };
+    for (const event of order) {
+      run[event]();
+      await new Promise((done) => setImmediate(done));
+    }
+    stop();
+    const moves = (pgn: string) => pgn.match(/\b[a-h][1-8]\b/g) ?? [];
+    return {
+      board: { id: game().savedId, moves: game().game.moves.map((m) => m.san) },
+      db: Object.fromEntries(
+        [...db].map(([id, r]) => [id, moves(r.pgn.replace(/\[[^\]]*\]|\{[^}]*\}/g, ""))]),
+      ),
+    };
+  }
+
+  it("the board and Games are what the person did last, whatever comes late", async () => {
+    const all = orders();
+    expect(all.length).toBeGreaterThan(5_000);
+    const wrong: object[] = [];
+    for (const order of all) {
+      isolate();
+      const [got, want] = [await play(order), expected(order)];
+      if (JSON.stringify(got) !== JSON.stringify(want)) wrong.push({ order: order.join(", "), got, want });
+    }
+    expect(wrong.slice(0, 5)).toEqual([]);
+  });
+});

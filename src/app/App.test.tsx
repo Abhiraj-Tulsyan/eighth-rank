@@ -32,14 +32,16 @@ import { Rng } from "@/features/learn/vision/random";
 import { rotate180 } from "@/features/learn/vision/squares";
 import { useVisionStore } from "@/features/learn/vision/visionStore";
 import { useReviewStore } from "@/features/myPuzzles/reviewStore";
+import { setOnlineBackend } from "@/features/online/backend";
+import { onlineGameInProgress, useOnlineStore } from "@/features/online/onlineStore";
 import { useClassroom } from "@/features/sessions/classroom";
 import { DEFAULT_SETTINGS, useSettingsStore } from "@/features/settings/settingsStore";
 import { setAudioBackend } from "@/features/sound/player";
 import { SOUND_GAIN } from "@/features/sound/sounds";
 import {
   type AvailableUpdate,
+  type DownloadProgress,
   type InstalledUpdate,
-  type InstallProgress,
   type PreparedUpdate,
   setUpdaterBackend,
   type UpdateCheck,
@@ -55,6 +57,7 @@ import type {
 } from "@/lib/bindings";
 import { RELEASES_URL, SUPPORT_URL, setLinkOpener } from "@/lib/links";
 import { mockAppCommands } from "@/test/appCommands";
+import { installOnlineMock } from "@/test/e2e/onlineMock";
 import { renderApp } from "@/test/render";
 import { resetAppStore } from "./appStore";
 
@@ -107,11 +110,9 @@ beforeEach(async () => {
 function updates(
   parts: {
     check?: () => Promise<UpdateCheck>;
-    download?: () => Promise<void>;
-    install?: (
-      onProgress: (step: InstallProgress) => void,
-      installIfBackupFails: boolean,
-    ) => Promise<InstalledUpdate>;
+    download?: (version: string, onProgress: (step: DownloadProgress) => void) => Promise<void>;
+    backUp?: () => Promise<void>;
+    install?: (version: string, withoutBackup: boolean) => Promise<InstalledUpdate>;
     restart?: () => Promise<void>;
     prepare?: () => Promise<PreparedUpdate>;
     quit?: () => Promise<void>;
@@ -124,14 +125,17 @@ function updates(
       if (!parts.check) throw new Error("no update check expected");
       return parts.check();
     },
-    async download() {
+    async download(version, onProgress) {
       counts.downloads += 1;
-      await parts.download?.();
+      await parts.download?.(version, onProgress);
     },
-    async install(onProgress, installIfBackupFails) {
+    async backUp() {
+      await parts.backUp?.();
+    },
+    async install(version, withoutBackup) {
       counts.installs += 1;
       if (!parts.install) throw new Error("no install expected");
-      return parts.install(onProgress, installIfBackupFails);
+      return parts.install(version, withoutBackup);
     },
     async restart() {
       counts.restarts += 1;
@@ -596,14 +600,14 @@ describe("updates (Settings → Updates)", () => {
     };
     const counts = updates({
       check: available,
-      async install(onProgress) {
-        onProgress({ step: "downloading", percent: 0 });
-        onProgress({ step: "downloading", percent: 40 });
+      async download(_version, onProgress) {
+        onProgress({ percent: 0 });
+        onProgress({ percent: 40 });
         await steps.downloaded.promise;
-        onProgress({ step: "downloading", percent: 100 });
-        onProgress({ step: "backingUp" });
-        await steps.backedUp.promise;
-        onProgress({ step: "installing" });
+        onProgress({ percent: 100 });
+      },
+      backUp: () => steps.backedUp.promise,
+      async install() {
         await steps.done.promise;
         return installed();
       },
@@ -660,8 +664,7 @@ describe("updates (Settings → Updates)", () => {
         ...OFFERED,
         install: { kind, canInstall: true, reason: null },
       }),
-      async install(onProgress) {
-        onProgress({ step: "installing" });
+      async install() {
         await hold.promise;
         return installed();
       },
@@ -669,6 +672,9 @@ describe("updates (Settings → Updates)", () => {
     renderApp("/settings#updates");
     await userEvent.click(await screen.findByRole("button", { name: "Download and install" }));
     expect(await screen.findByText(words)).toBeInTheDocument();
+    // It closes any moment: no page is left where a game could begin or go on.
+    expect(screen.getByRole("heading", { name: "Updating 8th Rank" })).toBeInTheDocument();
+    expect(screen.queryByRole("navigation")).toBeNull();
     hold.open();
     await screen.findByText("Version 0.3.1 is installed");
   });
@@ -676,18 +682,19 @@ describe("updates (Settings → Updates)", () => {
   it("nothing is installed when the backup fails: it says why, and the person chooses", async () => {
     backend();
     const chosen: boolean[] = [];
-    const counts = updates({
+    let backUps = 0;
+    updates({
       check: available,
-      async install(onProgress, installIfBackupFails) {
-        chosen.push(installIfBackupFails);
-        onProgress({ step: "backingUp" });
-        if (!installIfBackupFails) {
-          throw {
-            kind: "backup",
-            message:
-              "backup failed: the update was not installed, because a backup of your data could not be made first: disk full",
-          };
-        }
+      async backUp() {
+        backUps += 1;
+        throw {
+          kind: "backup",
+          message:
+            "backup failed: the update was not installed, because a backup of your data could not be made first: disk full",
+        };
+      },
+      async install(_version, withoutBackup) {
+        chosen.push(withoutBackup);
         return { ...(await installed()), backupPath: null };
       },
     });
@@ -710,13 +717,14 @@ describe("updates (Settings → Updates)", () => {
 
     // Try again: still the backup first.
     await userEvent.click(screen.getByRole("button", { name: "Try again" }));
-    await waitFor(() => expect(counts.installs).toBe(2));
+    await waitFor(() => expect(backUps).toBe(2));
     await screen.findByTestId("update-backup-failed");
+    expect(chosen).toEqual([]);
 
     // Install without a backup: the person's choice, said plainly afterwards.
     await userEvent.click(screen.getByRole("button", { name: "Install without a backup" }));
     expect(await screen.findByText("Version 0.3.1 is installed")).toBeInTheDocument();
-    expect(chosen).toEqual([false, false, true]);
+    expect(chosen).toEqual([true]);
     expect(screen.getByTestId("update-backup")).toHaveTextContent(
       "No backup was made before this update (you chose to install without one).",
     );
@@ -961,12 +969,12 @@ describe("the start-up update dialog", () => {
     const download = gate();
     const counts = updates({
       check: available,
-      async install(onProgress, installIfBackupFails) {
-        expect(installIfBackupFails).toBe(false);
-        onProgress({ step: "downloading", percent: 40 });
+      async download(_version, onProgress) {
+        onProgress({ percent: 40 });
         await download.promise;
-        onProgress({ step: "backingUp" });
-        onProgress({ step: "installing" });
+      },
+      async install(_version, withoutBackup) {
+        expect(withoutBackup).toBe(false);
         return installed();
       },
       restart: async () => {},
@@ -998,6 +1006,14 @@ describe("the start-up update dialog", () => {
       "Restarting waits until you leave the session.",
     );
     act(() => useClassroom.setState({ phase: "idle" }));
+    // And a game with a clock running, until its flag falls.
+    act(() => {
+      const game = useGameStore.getState();
+      game.startFriendGame({ timeControl: { minutes: 0.005, increment: 0 }, turnBoard: false });
+      game.tryMove("e2", "e4");
+    });
+    expect(screen.getByTestId("update-waits")).toHaveTextContent("Restarting waits until your game is over.");
+    await waitFor(() => expect(screen.queryByTestId("update-waits")).toBeNull());
     await userEvent.click(screen.getByRole("button", { name: "Restart now" }));
     expect(counts.installs).toBe(1);
     expect(counts.restarts).toBe(1);
@@ -1197,12 +1213,12 @@ describe("a required update (the whole window is blocked)", () => {
     const counts = updates({
       check: found,
       prepare: confirmed,
-      async install(onProgress, installIfBackupFails) {
-        expect(installIfBackupFails).toBe(false);
-        onProgress({ step: "downloading", percent: 100 });
+      async download(_version, onProgress) {
+        onProgress({ percent: 100 });
         await download.promise;
-        onProgress({ step: "backingUp" });
-        onProgress({ step: "installing" });
+      },
+      async install(_version, withoutBackup) {
+        expect(withoutBackup).toBe(false);
         return { ...(await installed()), version: "0.7.1" };
       },
       restart: async () => {},
@@ -1228,17 +1244,37 @@ describe("a required update (the whole window is blocked)", () => {
     expect(screen.queryByRole("navigation")).toBeNull();
   });
 
+  it("gives way to an online game that comes back on its board, until that is over", async () => {
+    backend({ gamesSaveOnline: () => "online" });
+    updates({ check: found, prepare: confirmed });
+    renderApp("/settings");
+    await blocking();
+    const { backend: rust } = installOnlineMock(new URLSearchParams("online=running"));
+    setOnlineBackend(rust);
+    await act(() => useOnlineStore.getState().loadSaved());
+    await waitFor(() => expect(onlineGameInProgress(useOnlineStore.getState())).toBe(true));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Update required" })).toBeNull());
+    expect(screen.getByRole("navigation", { name: "Main" })).toBeInTheDocument();
+    act(() => useOnlineStore.setState({ boards: {}, order: [] }));
+    await blocking();
+    expect(screen.queryByRole("navigation")).toBeNull();
+  });
+
   it("after a failed backup: Try again or Install without a backup; after another failure: Try again", async () => {
     backend();
     let attempt = 0;
     const counts = updates({
       check: found,
       prepare: confirmed,
-      async install(_onProgress, installIfBackupFails) {
+      async download() {
         attempt += 1;
-        if (attempt === 1) throw { kind: "backup", message: "backup failed: disk full" };
         if (attempt === 2) throw { kind: "update", message: "update error: the download stopped" };
-        expect(installIfBackupFails).toBe(false);
+      },
+      async backUp() {
+        if (attempt === 1) throw { kind: "backup", message: "backup failed: disk full" };
+      },
+      async install(_version, withoutBackup) {
+        expect(withoutBackup).toBe(false);
         return installed();
       },
       restart: async () => {},
@@ -1262,7 +1298,7 @@ describe("a required update (the whole window is blocked)", () => {
     expect(within(shown).queryByRole("button", { name: "Install without a backup" })).toBeNull();
     await userEvent.click(within(shown).getByRole("button", { name: "Try again" }));
     expect(await within(shown).findByText("Version 0.3.1 is installed")).toBeInTheDocument();
-    expect(counts.installs).toBe(3);
+    expect(counts).toMatchObject({ downloads: 3, installs: 1 });
   });
 
   it("Install without a backup, after the person was told the backup failed", async () => {
@@ -1271,9 +1307,11 @@ describe("a required update (the whole window is blocked)", () => {
     updates({
       check: found,
       prepare: confirmed,
-      async install(_onProgress, installIfBackupFails) {
-        choices.push(installIfBackupFails);
-        if (!installIfBackupFails) throw { kind: "backup", message: "backup failed: disk full" };
+      async backUp() {
+        throw { kind: "backup", message: "backup failed: disk full" };
+      },
+      async install(_version, withoutBackup) {
+        choices.push(withoutBackup);
         return { ...(await installed()), backupPath: null };
       },
       restart: async () => {},
@@ -1288,7 +1326,7 @@ describe("a required update (the whole window is blocked)", () => {
     expect(await screen.findByTestId("update-backup")).toHaveTextContent(
       "No backup was made before this update (you chose to install without one).",
     );
-    expect(choices).toEqual([false, true]);
+    expect(choices).toEqual([true]);
   });
 
   it("Quit closes the app", async () => {

@@ -1039,7 +1039,8 @@ export const useOnlineStore = create<OnlineStore>()((set, get) => {
       case "started": {
         if (session?.game === event.game && session.role === event.role) return;
         // A code that waited in the list at the top right: its friend is here (said below).
-        const joined = !session && !inDialog && get().main !== id && get().boards[id]?.waiting != null;
+        const joined =
+          !session && !inDialog && (get().main !== id || get().hidden) && get().boards[id]?.waiting != null;
         // A new room: the last room's device notice is not shown (a rematch keeps it).
         if (!session) useCallDevicesStore.getState().dismiss();
         // Each game its own id from Rust (a rematch a new one): its Games row is saved under it.

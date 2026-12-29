@@ -103,6 +103,12 @@ interface GameStore {
   generation: number;
   /** Bumped only when a different game starts (the engine gets `ucinewgame`). */
   gameSerial: number;
+  /**
+   * Counts what is done on the board: a move, a take-back, a resignation, a draw offer or its
+   * answer, another game. Not the computer's moves, nor a flag that falls. A saved game still being
+   * read is for the board as it was when it was asked for (`askForBoard`, deleteGame.ts).
+   */
+  acts: number;
   thinking: boolean;
   engineError: string | null;
   /** The settings of the game between two people (mode "vs_friend"). */
@@ -153,7 +159,8 @@ export function isHumanTurn(s: Pick<GameStore, "game" | "mode" | "playerColor">)
 
 /** What changes after a person's move `next`: in a game between two people, the clock, the offer and the board. */
 function afterMove(s: GameStore, next: Game): Partial<GameStore> {
-  if (s.mode !== "vs_friend") return { game: next };
+  const acts = s.acts + 1;
+  if (s.mode !== "vs_friend") return { game: next, acts };
   const now = Date.now();
   const mover = currentPosition(s.game).turn;
   const over = outcomeOf(next) !== null;
@@ -161,6 +168,7 @@ function afterMove(s: GameStore, next: Game): Partial<GameStore> {
   if (clock && over) clock = stopClock(clock, now);
   return {
     game: next,
+    acts,
     clock,
     // An offer stands until the other player answers it or makes a move (FIDE 9.1.2).
     drawOffer: !over && s.drawOffer === mover ? s.drawOffer : null,
@@ -185,6 +193,7 @@ export const useGameStore = create<GameStore>()((set, get) => ({
   boardSync: 0,
   generation: 0,
   gameSerial: 0,
+  acts: 0,
   thinking: false,
   engineError: null,
   friend: NO_FRIEND_GAME,
@@ -200,7 +209,7 @@ export const useGameStore = create<GameStore>()((set, get) => ({
       return "illegal";
     }
     if (needsPromotion(currentPosition(state.game), from, to)) {
-      set({ pendingPromotion: { from, to } });
+      set({ pendingPromotion: { from, to }, acts: state.acts + 1 });
       return "promotion";
     }
     const next = playMove(state.game, from, to);
@@ -242,6 +251,7 @@ export const useGameStore = create<GameStore>()((set, get) => ({
       boardSync: s.boardSync + 1,
       generation: s.generation + 1,
       gameSerial: s.gameSerial + 1,
+      acts: s.acts + 1,
     }));
   },
 
@@ -262,6 +272,7 @@ export const useGameStore = create<GameStore>()((set, get) => ({
       boardSync: s.boardSync + 1,
       generation: s.generation + 1,
       gameSerial: s.gameSerial + 1,
+      acts: s.acts + 1,
     }));
   },
 
@@ -280,6 +291,7 @@ export const useGameStore = create<GameStore>()((set, get) => ({
       boardSync: s.boardSync + 1,
       generation: s.generation + 1,
       gameSerial: s.gameSerial + 1,
+      acts: s.acts + 1,
     }));
   },
 
@@ -333,6 +345,7 @@ export const useGameStore = create<GameStore>()((set, get) => ({
       boardSync: s.boardSync + 1,
       generation: s.generation + 1,
       gameSerial: s.gameSerial + 1,
+      acts: s.acts + 1,
     }));
   },
 
@@ -349,6 +362,7 @@ export const useGameStore = create<GameStore>()((set, get) => ({
     const over = outcomeOf(game) !== null;
     set((s) => ({
       game: back,
+      acts: s.acts + 1,
       pendingPromotion: null,
       boardSync: s.boardSync + 1,
       generation: s.generation + 1,
@@ -365,6 +379,7 @@ export const useGameStore = create<GameStore>()((set, get) => ({
     const who = color ?? (mode === "vs_engine" ? playerColor : currentPosition(game).turn);
     set((s) => ({
       game: resign(game, who),
+      acts: s.acts + 1,
       pendingPromotion: null,
       generation: s.generation + 1,
       thinking: false,
@@ -391,21 +406,22 @@ export const useGameStore = create<GameStore>()((set, get) => ({
 
   offerDraw() {
     if (get().checkFlag()) return;
-    const { mode, game, drawOffer } = get();
+    const { mode, game, drawOffer, acts } = get();
     if (mode !== "vs_friend" || drawOffer || outcomeOf(game)) return;
-    set({ drawOffer: currentPosition(game).turn });
+    set({ drawOffer: currentPosition(game).turn, acts: acts + 1 });
   },
 
   answerDraw(accept) {
     if (get().checkFlag()) return;
-    const { game, drawOffer } = get();
+    const { game, drawOffer, acts } = get();
     if (!drawOffer) return;
     if (!accept) {
-      set({ drawOffer: null });
+      set({ drawOffer: null, acts: acts + 1 });
       return;
     }
     set((s) => ({
       game: agreeDraw(game),
+      acts: acts + 1,
       drawOffer: null,
       pendingPromotion: null,
       clock: s.clock && stopClock(s.clock, Date.now()),

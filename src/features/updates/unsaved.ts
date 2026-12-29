@@ -3,14 +3,27 @@
  * update (updateStore.ts) and the phone's (PhoneUpdate.tsx). A computer's update also waits for what
  * closing would cut short (`goingOn`).
  */
+import { timeLeft } from "@/features/game/clock";
+import { useGameStore } from "@/features/game/gameStore";
 import { useAutosaveStore } from "@/features/games/savedGames";
 import { callOpen, useCallStore } from "@/features/online/callStore";
 import { useOnlineSaves } from "@/features/online/onlineService";
 import { onlineGameInProgress, useOnlineStore } from "@/features/online/onlineStore";
 import { useClassroom, useSessionInProgress } from "@/features/sessions/classroom";
 
-/** Until when an update must wait, in words: an online game, a session or a call goes on (online-play.md §10). */
+/** How long the clock of the game on the board still runs (ms), if it does: closing would stop it. */
+function clockRuns(): number {
+  const { clock } = useGameStore.getState();
+  return clock?.running ? timeLeft(clock, clock.running.color, Date.now()) : 0;
+}
+
+/**
+ * Until when an update must wait, in words: an online game, a session or a call goes on
+ * (online-play.md §10), or the clock of a game on this computer runs. Any other game is saved, and
+ * goes on after the update.
+ */
 export function goingOn(): string | null {
+  if (clockRuns() > 0) return "until your game is over";
   if (onlineGameInProgress(useOnlineStore.getState())) return "until your online game is over";
   if (useClassroom.getState().phase !== "idle") return "until you leave the session";
   return callOpen(useCallStore.getState()) ? "until your call is over" : null;
@@ -19,6 +32,8 @@ export function useGoingOn(): string | null {
   useOnlineStore(onlineGameInProgress);
   useSessionInProgress();
   useCallStore(callOpen);
+  // It stops when its time is up, whatever page is open (savedGames.ts).
+  useGameStore((s) => s.clock);
   return goingOn();
 }
 
@@ -45,7 +60,7 @@ export function useSaving(): boolean {
   const online = useOnlineSaves((s) => s.saving);
   return local || online;
 }
-/** Resolves once no save is running. */
+/** Resolves once no save is running (another one can begin right after: look again). */
 export const savesDone = () =>
   new Promise<void>((done) => {
     const look = () => {

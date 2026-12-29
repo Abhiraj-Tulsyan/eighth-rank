@@ -3,7 +3,7 @@
  * saving it automatically after every move.
  */
 import { create } from "zustand";
-import { parseTimeControl } from "@/features/game/clock";
+import { parseTimeControl, timeLeft } from "@/features/game/clock";
 import { describeOutcome, INITIAL_FEN, outcomeOf, resultOf } from "@/features/game/game";
 import { type GameMode, type LoadedGame, useGameStore } from "@/features/game/gameStore";
 import { clocksFromPgn, gameFromPgn, gameToPgn, type PgnPlayers } from "@/features/game/pgn";
@@ -273,7 +273,24 @@ export function startAutosave(deps: AutosaveDeps): () => void {
     }
   }
 
+  /** A clock that runs out ends its game whatever page is open, so the result is saved too. */
+  let flag: ReturnType<typeof setTimeout> | undefined;
+  const watchClock = () => {
+    clearTimeout(flag);
+    const { clock } = useGameStore.getState();
+    const left = clock?.running ? timeLeft(clock, clock.running.color, Date.now()) : 0;
+    if (left > 0) flag = setTimeout(lookAtClock, left + 1);
+  };
+  const lookAtClock = () => {
+    useGameStore.getState().checkFlag();
+    watchClock();
+  };
+  // Timers stand still while a phone sleeps, the clock does not.
+  document.addEventListener("visibilitychange", lookAtClock);
+  watchClock();
+
   const unsubscribe = useGameStore.subscribe((state, previous) => {
+    if (state.clock !== previous.clock) watchClock();
     if (state.gameSerial !== previous.gameSerial) {
       useAutosaveStore.setState({ error: null, unsavedPrevious: previousCount() });
       return;
@@ -290,6 +307,8 @@ export function startAutosave(deps: AutosaveDeps): () => void {
   return () => {
     active = false;
     unsubscribe();
+    clearTimeout(flag);
+    document.removeEventListener("visibilitychange", lookAtClock);
     useAutosaveStore.setState(useAutosaveStore.getInitialState());
   };
 }

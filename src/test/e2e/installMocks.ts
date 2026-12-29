@@ -1050,36 +1050,35 @@ setUpdaterBackend({
         return { kind: "upToDate", current: "0.1.0" };
     }
   },
-  async download(onProgress) {
+  async download(_version, onProgress) {
     for (const percent of [0, 40]) {
-      onProgress({ step: "downloading", percent });
+      onProgress({ percent });
       await pause(30);
     }
     if (installHold) await installHold;
     if (updateMode === "bad-signature") {
       throw { kind: "update", message: "update error: signature verification failed" };
     }
-    onProgress({ step: "downloading", percent: 100 });
+    onProgress({ percent: 100 });
   },
-  async install(onProgress, installIfBackupFails) {
-    onProgress({ step: "backingUp" });
+  async backUp() {
     await pause(30);
-    if ((updateMode === "backup-fails" || updateMode === "required-backup-fails") && !installIfBackupFails) {
+    if (updateMode === "backup-fails" || updateMode === "required-backup-fails") {
       throw {
         kind: "backup",
         message:
           "backup failed: the update was not installed, because a backup of your data could not be made first: disk full",
       };
     }
-    onProgress({ step: "installing" });
+  },
+  async install(_version, withoutBackup) {
     await pause(30);
     return {
       version: "0.3.1",
       previousVersion: "0.1.0",
-      backupPath:
-        updateMode === "backup-fails" || updateMode === "required-backup-fails"
-          ? null
-          : `${DATA_DIR}/backups/pre-update-0.1.0-to-0.3.1-20261220-100000-000.db`,
+      backupPath: withoutBackup
+        ? null
+        : `${DATA_DIR}/backups/pre-update-0.1.0-to-0.3.1-20261220-100000-000.db`,
       previousReleaseUrl: "https://github.com/Abhiraj-Tulsyan/eighth-rank/releases/tag/v0.1.0",
     };
   },

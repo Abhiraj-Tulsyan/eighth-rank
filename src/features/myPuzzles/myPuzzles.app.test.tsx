@@ -624,6 +624,35 @@ describe("Puzzles → My puzzles", () => {
     expect(movesTo(board.tree, board.current)).toEqual(["e2e4", "e7e5", "d1h5", "b8c6", "h5f7"]);
   });
 
+  it("See the game, read after My puzzles was left, changes neither the page nor the analysis board", async () => {
+    let read = () => {};
+    let kept = () => {};
+    const written = new Promise<void>((done) => {
+      kept = done;
+    });
+    backend([personalPuzzle({ dueOn: today, gameId: GAME_ID })]);
+    await mockCommandsSaveGame(playUci(newGame(), "e2e4") ?? newGame());
+    const row = await commands.gamesGet(GAME_ID);
+    backend([personalPuzzle({ dueOn: today, gameId: GAME_ID })], {
+      gamesGet: () =>
+        new Promise((done) => {
+          read = () => done(row);
+          kept();
+        }),
+    });
+    const { router } = renderApp("/puzzles");
+    await userEvent.click(await screen.findByRole("tab", { name: /^My puzzles/ }));
+    await userEvent.click(await screen.findByRole("button", { name: "Solution" }));
+    await userEvent.click(await screen.findByRole("button", { name: "See the game" }));
+    await written;
+    await userEvent.click(screen.getByRole("link", { name: /^Learn/ }));
+    await waitFor(() => expect(router.state.location.pathname).toMatch(/^\/learn/));
+    await act(async () => read());
+    await act(() => new Promise((later) => setTimeout(later, 20)));
+    expect(router.state.location.pathname).toMatch(/^\/learn/);
+    expect(useAnalysisBoard.getState().tree.nodes.size ?? 0).toBeLessThanOrEqual(1);
+  });
+
   it("explains when the puzzles cannot be loaded", async () => {
     backend([], {
       myPuzzlesList: () => {

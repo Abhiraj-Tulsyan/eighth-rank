@@ -12,11 +12,10 @@
  * It never interrupts a game: it waits while an online game goes on (on any
  * page), while a game against the computer or a friend is played on the Play
  * page, and while a dialog the app opened by itself is open (the game review,
- * an error report, the voice offer). Then it blocks, for the rest of this
- * start: a game that has just ended is blocked at once (its review, which
+ * an error report, the voice offer). Then it blocks: a game that has just ended is blocked at once (its review, which
  * opens a moment later, does not come; the game is saved).
  */
-import { Alert, Button, Group, Modal, Stack, Text } from "@mantine/core";
+import { Alert, Button, Group, Modal, Stack, Text, Title } from "@mantine/core";
 import { IconAlertTriangle, IconDownload, IconExternalLink, IconPower } from "@tabler/icons-react";
 import { useRouterState } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
@@ -25,6 +24,7 @@ import { useErrorReportStore } from "@/features/errors/errorReportStore";
 import { outcomeOf } from "@/features/game/game";
 import { useGameStore } from "@/features/game/gameStore";
 import { useReviewStore } from "@/features/myPuzzles/reviewStore";
+import { onlineGameInProgress, useOnlineStore } from "@/features/online/onlineStore";
 import { useNameAskStore } from "@/features/settings/NameAsk";
 import { openLink } from "@/lib/links";
 import { INSTALL_SAFETY, Installed, Installing, ReleaseNotes, UnsavedGame } from "./UpdateSection";
@@ -53,8 +53,9 @@ export function blockMoment(moment: BlockMoment): "block" | "wait" {
 type Ready = Extract<RequiredState, { kind: "ready" }>;
 
 /**
- * The required update blocking the app now, or null. Once it blocks it stays
- * so for the rest of this start (nothing underneath can change that).
+ * The required update blocking the app now, or null. Once it blocks it stays so, but for an online
+ * game that goes on (back on its board after the start, or a rematch the friend accepts): the person
+ * plays it to its end first. Not while the update is being installed, which waits for it itself.
  */
 export function useRequiredBlock(): Ready | null {
   const required = useUpdateStore((s) => s.required);
@@ -68,9 +69,11 @@ export function useRequiredBlock(): Ready | null {
   const voiceOfferOpen = useVoiceOfferStore((s) => s.open);
   const nameAskOpen = useNameAskStore((s) => s.open);
   const onlineGame = useGoingOn() !== null;
+  const playingOnline = useOnlineStore(onlineGameInProgress);
+  const installing = useUpdateStore((s) => s.status.kind === "installing");
   const now =
     required.kind === "ready" &&
-    (required.blocked ||
+    ((required.blocked && (installing || !playingOnline)) ||
       blockMoment({
         pathname,
         gameInProgress,
@@ -78,8 +81,8 @@ export function useRequiredBlock(): Ready | null {
         otherDialog: reviewOpen || reportOpen || voiceOfferOpen || nameAskOpen,
       }) === "block");
   useEffect(() => {
-    if (now) block();
-  }, [now, block]);
+    if (required.kind === "ready") block(now);
+  }, [now, required, block]);
   return now && required.kind === "ready" ? required : null;
 }
 
@@ -224,6 +227,21 @@ function QuitButton() {
         Quit
       </Button>
     </>
+  );
+}
+
+/**
+ * Drawn instead of the whole app in the moment before Windows closes it for an update (`closing`):
+ * nothing can begin that would not be saved.
+ */
+export function ClosingForUpdate() {
+  const status = useUpdateStore((s) => s.status);
+  if (status.kind !== "installing") return null;
+  return (
+    <Stack gap="md" maw={680} mx="auto" pt="8vh" px="md" data-testid="update-closing">
+      <Title order={2}>Updating 8th Rank</Title>
+      <Installing status={status} />
+    </Stack>
   );
 }
 

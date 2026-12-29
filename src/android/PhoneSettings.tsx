@@ -29,6 +29,7 @@ import { BoardSoundSettings } from "@/features/settings/BoardSoundSettings";
 import { GameSettings } from "@/features/settings/GameSettings";
 import { PlayerNameSetting } from "@/features/settings/PlayerNameSetting";
 import { useSettingsStore } from "@/features/settings/settingsStore";
+import { useGoingOn } from "@/features/updates/unsaved";
 import { allowed, useFamily } from "@/lib/family";
 import { openLink, PRIVACY_URL, RELEASES_URL, SUPPORT_URL } from "@/lib/links";
 import classes from "./AndroidApp.module.css";
@@ -207,9 +208,10 @@ export function PhoneSettings({
   const child = useFamily((s) => s.age === "child");
   const playing = useOnlineStore(onlineBusy);
   const session = useSessionInProgress();
-  // Calls and chats can survive the last move, even with the local microphone paused.
+  // Calls can survive the last move, even with the local microphone paused.
   const inCall = useCallStore(callOpen);
-  const blocked = playing || session || inCall;
+  // An update also waits for a clock on this phone; a parent's switch does not.
+  const blocked = useGoingOn() !== null || playing;
   const chatOpen = useOnlineStore(
     (s) =>
       child &&
@@ -381,7 +383,7 @@ export function PhoneSettings({
           <>
             <Title order={2}>Settings</Title>
             {saveError && <Alert color="red">{saveError}</Alert>}
-            {child && <ParentControls busy={blocked || chatOpen} />}
+            {child && <ParentControls busy={playing || session || inCall || chatOpen} />}
             <nav aria-label="Settings" className={classes.settingsMenu}>
               {shown.map((key) => {
                 const { title, about, Icon } = sections[key];

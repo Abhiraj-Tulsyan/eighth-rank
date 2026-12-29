@@ -193,20 +193,18 @@ export const commands = {
 	 */
 	updatePrepare: (options?: InvokeOptions) => __TAURI_INVOKE<PreparedUpdate>("update_prepare", undefined, options),
 	/**
-	 * Downloads the version found by the last `update_check` and verifies its
-	 * signature, for `update_install`. The window looks again between the two: an
-	 * online game may have begun meanwhile, and an install closes the app.
+	 * Downloads `version`, found by the last `update_check`, and verifies its signature. Refused, as
+	 * the next two steps are, when a check has found another version since (kind "superseded").
 	 */
-	updateDownload: (onProgress: Channel<InstallProgress_Serialize>, options?: InvokeOptions) => __TAURI_INVOKE<null>("update_download", { onProgress }, options),
+	updateDownload: (version: string, onProgress: Channel<DownloadProgress_Serialize>, options?: InvokeOptions) => __TAURI_INVOKE<null>("update_download", { version, onProgress }, options),
+	/** Backs up the database (verified) for the update downloaded. Returns the backup's path. */
+	updateBackUp: (version: string, options?: InvokeOptions) => __TAURI_INVOKE<string>("update_back_up", { version }, options),
 	/**
-	 * Installs the version found by the last `update_check`: download, verify its
-	 * signature, back up the database (verified), then install. Nothing is
-	 * installed if the backup fails, unless `install_if_backup_fails` (the
-	 * person's choice after being told the backup failed). On Windows the app
-	 * closes and the installer reopens it; elsewhere the app restarts when the
-	 * person chooses.
+	 * Installs `version`, downloaded and backed up before. Without a backup it is refused, unless
+	 * `without_backup` (the person's choice after being told the backup failed). On Windows the app
+	 * closes and the installer reopens it; elsewhere the app restarts when the person chooses.
 	 */
-	updateInstall: (installIfBackupFails: boolean, onProgress: Channel<InstallProgress_Serialize>, options?: InvokeOptions) => __TAURI_INVOKE<InstalledUpdate_Serialize>("update_install", { installIfBackupFails, onProgress }, options),
+	updateInstall: (version: string, withoutBackup: boolean, options?: InvokeOptions) => __TAURI_INVOKE<InstalledUpdate_Serialize>("update_install", { version, withoutBackup }, options),
 	/**
 	 * "Quit" in the required-update window: 8th Rank closes (engines stop, as
 	 * on any exit).
@@ -1116,6 +1114,19 @@ export type DeviceNotice = {
 	why: DeviceFallback,
 };
 
+/**  How a download is going, streamed to the window: `percent` is `None` while the size is unknown. */
+export type DownloadProgress = DownloadProgress_Serialize | DownloadProgress_Deserialize;
+
+/**  How a download is going, streamed to the window: `percent` is `None` while the size is unknown. */
+export type DownloadProgress_Deserialize = {
+	percent?: number | null,
+};
+
+/**  How a download is going, streamed to the window: `percent` is `None` while the size is unknown. */
+export type DownloadProgress_Serialize = {
+	percent: number | null,
+};
+
 /**  Something an engine did, streamed to the frontend in order. */
 export type EngineEvent = EngineEvent_Serialize | EngineEvent_Deserialize;
 
@@ -1147,7 +1158,7 @@ export type EngineRecord = {
 	optionsJson: string,
 };
 
-export type ErrorKind = "database" | "databaseTooNew" | "databaseCorrupt" | "backup" | "io" | "invalidInput" | "notFound" | "engine" | "speech" | "update" | "errorReport" | "online" | "import";
+export type ErrorKind = "database" | "databaseTooNew" | "databaseCorrupt" | "backup" | "io" | "invalidInput" | "notFound" | "engine" | "speech" | "update" | "superseded" | "errorReport" | "online" | "import";
 
 /**  The account connected for a site. */
 export type GameAccount = GameAccount_Serialize | GameAccount_Deserialize;
@@ -1436,27 +1447,6 @@ export type InstallKind =
 "rpm" | 
 /**  Not installed from one of the app's installers (a development build). */
 "other";
-
-/**  How an install is going, streamed to the window. */
-export type InstallProgress = InstallProgress_Serialize | InstallProgress_Deserialize;
-
-/**  How an install is going, streamed to the window. */
-export type InstallProgress_Deserialize = 
-/**  Downloading; `percent` is `None` while the size is unknown. */
-{ step: "downloading"; percent?: number | null } | 
-/**  The download is verified; the database is being backed up. */
-{ step: "backingUp" } | 
-/**  The new version is being put in place. */
-{ step: "installing" };
-
-/**  How an install is going, streamed to the window. */
-export type InstallProgress_Serialize = 
-/**  Downloading; `percent` is `None` while the size is unknown. */
-{ step: "downloading"; percent: number | null } | 
-/**  The download is verified; the database is being backed up. */
-{ step: "backingUp" } | 
-/**  The new version is being put in place. */
-{ step: "installing" };
 
 /**  Whether this copy can install a new version itself, and if not, why not. */
 export type InstallSupport = InstallSupport_Serialize | InstallSupport_Deserialize;
@@ -2618,8 +2608,9 @@ export type MockCommandHandlers = {
     customPuzzlesDelete: (args: { id: string }) => boolean | Promise<boolean>,
     updateCheck: () => UpdateCheck_Serialize | Promise<UpdateCheck_Serialize>,
     updatePrepare: () => PreparedUpdate | Promise<PreparedUpdate>,
-    updateDownload: (args: { onProgress: Channel<InstallProgress_Serialize> }) => null | Promise<null>,
-    updateInstall: (args: { installIfBackupFails: boolean; onProgress: Channel<InstallProgress_Serialize> }) => InstalledUpdate_Serialize | Promise<InstalledUpdate_Serialize>,
+    updateDownload: (args: { version: string; onProgress: Channel<DownloadProgress_Serialize> }) => null | Promise<null>,
+    updateBackUp: (args: { version: string }) => string | Promise<string>,
+    updateInstall: (args: { version: string; withoutBackup: boolean }) => InstalledUpdate_Serialize | Promise<InstalledUpdate_Serialize>,
     updateQuit: () => null | Promise<null>,
     errorReportPrepare: (args: { kind: ReportKind; module: string; message: string; stack: string }) => Report_Serialize | null | Promise<Report_Serialize | null>,
     errorReportSend: (args: { report: Report_Deserialize }) => ReportSent | Promise<ReportSent>,
@@ -2787,6 +2778,7 @@ export function mockCommands(handlers: Partial<MockCommandHandlers> = {}): MockC
             case "update_check": calls.push({ command: "updateCheck", args }); return mockCommandHandler(mockHandlers.updateCheck, "update_check", args);
             case "update_prepare": calls.push({ command: "updatePrepare", args }); return mockCommandHandler(mockHandlers.updatePrepare, "update_prepare", args);
             case "update_download": calls.push({ command: "updateDownload", args }); return mockCommandHandler(mockHandlers.updateDownload, "update_download", args);
+            case "update_back_up": calls.push({ command: "updateBackUp", args }); return mockCommandHandler(mockHandlers.updateBackUp, "update_back_up", args);
             case "update_install": calls.push({ command: "updateInstall", args }); return mockCommandHandler(mockHandlers.updateInstall, "update_install", args);
             case "update_quit": calls.push({ command: "updateQuit", args }); return mockCommandHandler(mockHandlers.updateQuit, "update_quit", args);
             case "error_report_prepare": calls.push({ command: "errorReportPrepare", args }); return mockCommandHandler(mockHandlers.errorReportPrepare, "error_report_prepare", args);

@@ -22,20 +22,23 @@
  *   confirmed (offline, a failed download or signature, a build from source),
  *   the start-up check offers the critical dialog with Later instead, and the
  *   next start tries again.
+ * - **The newest answer counts**: a version found by a later check, or none, takes the place of a
+ *   required one found before (`newest`).
+ *
+ * An install puts in place the version shown when its button was pressed, or nothing: Rust refuses
+ * any other (kind "superseded"), and the one on offer now is shown instead. As it closes the app, it
+ * looks first at what that would cut short (`mustWait`), and once more right before the new version
+ * goes in, when it is downloaded, the backup is made and nothing slow is left.
  */
 import { create } from "zustand";
+import { useGameStore } from "@/features/game/gameStore";
+import { onlineGameInProgress, useOnlineStore } from "@/features/online/onlineStore";
 import { useSettingsStore } from "@/features/settings/settingsStore";
 import { onTestReset } from "@/lib/resettable";
 import { goingOn, savesDone, unsavedGame } from "./unsaved";
-import {
-  type AvailableUpdate,
-  type InstalledUpdate,
-  type InstallProgress,
-  type PreparedUpdate,
-  updater,
-} from "./updater";
+import { type AvailableUpdate, type InstalledUpdate, type PreparedUpdate, updater } from "./updater";
 
-export type InstallStep = InstallProgress["step"];
+export type InstallStep = "downloading" | "backingUp" | "installing";
 
 export type UpdateStatus =
   | { kind: "idle" }
@@ -59,7 +62,7 @@ export type RequiredState =
   | { kind: "confirming"; update: AvailableUpdate }
   /**
    * Confirmed: the app is blocked as soon as no game is in progress.
-   * `blocked`: it has been, and stays so for the rest of this start.
+   * `blocked`: it is, and stays so unless an online game goes on (`useRequiredBlock`).
    */
   | { kind: "ready"; update: AvailableUpdate; confirmed: PreparedUpdate["confirmed"]; blocked: boolean };
 
@@ -105,8 +108,8 @@ interface UpdateStore {
    * installs it. Nothing changes while a check or an install is running.
    */
   offerFound(update: AvailableUpdate): void;
-  /** The confirmed required update now blocks the app, for the rest of this start. */
-  block(): void;
+  /** Whether the confirmed required update blocks the app now (`useRequiredBlock`). */
+  block(blocked: boolean): void;
   /** "Quit" in the required-update window. */
   quit(): Promise<void>;
 }
@@ -139,11 +142,17 @@ export function stopsThisCopy(update: AvailableUpdate): boolean {
 export const isBlocked = (s: Pick<UpdateStore, "required">): boolean =>
   s.required.kind === "ready" && s.required.blocked;
 
+/** The new version is being put in place and Windows then closes the app: nothing may begin any more. */
+export const closing = ({ status }: Pick<UpdateStore, "status">) =>
+  status.kind === "installing" &&
+  status.step === "installing" &&
+  (status.update.install.kind === "windowsSetup" || status.update.install.kind === "windowsMsi");
+
 /**
- * The confirmation running now, if any: an install waits for it, so the
+ * The confirmation running now, if any: an install of that version waits for it, so the
  * verified download is used rather than fetched twice.
  */
-let confirmation: Promise<boolean> | null = null;
+let confirmation: { version: string; done: Promise<boolean> } | null = null;
 onTestReset(() => {
   confirmation = null;
 });
@@ -157,7 +166,9 @@ export const useUpdateStore = create<UpdateStore>()((set, get) => {
     if (!stopsThisCopy(update)) return Promise.resolve(false);
     const current = get().required;
     if (current.kind !== "none" && current.update.version === update.version) {
-      return current.kind === "ready" ? Promise.resolve(true) : (confirmation ?? Promise.resolve(false));
+      return current.kind === "ready"
+        ? Promise.resolve(true)
+        : (confirmation?.done ?? Promise.resolve(false));
     }
     set({ required: { kind: "confirming", update } });
     const still = () => {
@@ -183,27 +194,53 @@ export const useUpdateStore = create<UpdateStore>()((set, get) => {
           return false;
         },
       );
-    confirmation = run;
+    confirmation = { version: update.version, done: run };
     return run;
   }
 
   /**
    * Installing or restarting closes the app: a save that is running ends first. True when the update
-   * must still wait: for a game that could not be saved, or for an online game, a session or a call
-   * (unless a required update hides them already: they go on after the restart). Settings → Updates
-   * says so.
+   * must still wait: for a game that could not be saved, or for what goes on (`goingOn`; a required
+   * update that blocks the app waits only for an online game). Settings → Updates says so.
    */
   async function mustWait(): Promise<boolean> {
+    // A game lost on time while another page was open is saved as lost.
+    useGameStore.getState().checkFlag();
     await savesDone();
-    return unsavedGame() || (!isBlocked(get()) && goingOn() !== null);
+    if (unsavedGame()) return true;
+    return isBlocked(get()) ? onlineGameInProgress(useOnlineStore.getState()) : goingOn() !== null;
   }
 
   /** What is shown once no newer version is published. */
   const upToDate = (current: string): Partial<UpdateStore> => ({
     status: { kind: "upToDate", current },
     notice: null,
-    required: { kind: "none" },
   });
+
+  /**
+   * The newest answer about what is published (null: nothing newer than this copy): another version
+   * required before, or this one if it is not required any more, stops nobody.
+   */
+  function newest(update: AvailableUpdate | null) {
+    const { required } = get();
+    if (required.kind === "none") return;
+    if (update && stopsThisCopy(update) && update.version === required.update.version) return;
+    set({ required: { kind: "none" } });
+  }
+
+  /** Offers `update` in a dialog too; a required one is confirmed first, with no dialog meanwhile. */
+  async function offer(update: AvailableUpdate, dialog: AvailableUpdate | null) {
+    const required = stopsThisCopy(update);
+    set({
+      status: { kind: "available", update },
+      notice: update.version,
+      dialog: required ? null : dialog,
+    });
+    if (!required || (await confirmRequired(update))) return;
+    // Not confirmed genuine: the critical dialog, with Later (if that update is still the one on offer).
+    const { status } = get();
+    if (status.kind === "available" && status.update.version === update.version) set({ dialog: update });
+  }
 
   return {
     status: { kind: "idle" },
@@ -221,12 +258,13 @@ export const useUpdateStore = create<UpdateStore>()((set, get) => {
         const result = await updater().check();
         if (over()) return;
         if (result.kind === "available") {
+          newest(result);
           set({ status: { kind: "available", update: result } });
           await confirmRequired(result);
-        } else if (result.kind === "upToDate")
-          // One that was required has been taken back: Rust has forgotten it, so nothing may block for it.
+        } else if (result.kind === "upToDate") {
+          newest(null);
           set(upToDate(result.current));
-        else set({ status: { kind: "unreachable", reason: result.reason } });
+        } else set({ status: { kind: "unreachable", reason: result.reason } });
       } catch (err) {
         if (!over()) set({ status: { kind: "error", message: errorMessage(err) } });
       }
@@ -245,20 +283,7 @@ export const useUpdateStore = create<UpdateStore>()((set, get) => {
         if (get().status.kind !== "idle") return;
         if (result.kind === "available") {
           const answered = useSettingsStore.getState().settings.updatesLaterVersion === result.version;
-          const offered = result.critical || !answered ? result : null;
-          // A required update is confirmed first: no dialog meanwhile.
-          const required = stopsThisCopy(result);
-          set({
-            status: { kind: "available", update: result },
-            notice: result.version,
-            dialog: required ? null : offered,
-          });
-          if (required && !(await confirmRequired(result))) {
-            // Not confirmed genuine: the critical dialog, with Later (if that update is still the one on offer).
-            const status = get().status;
-            if (status.kind === "available" && status.update.version === result.version)
-              set({ dialog: result });
-          }
+          await offer(result, result.critical || !answered ? result : null);
         } else if (result.kind === "upToDate") set({ status: { kind: "upToDate", current: result.current } });
         // Unreachable: silent, as if no check had been made.
       } catch (err) {
@@ -275,45 +300,53 @@ export const useUpdateStore = create<UpdateStore>()((set, get) => {
       const update = offered ?? (required.kind === "ready" && required.blocked ? required.update : null);
       if (!update) return;
       if (!update.install.canInstall) return;
+      const { version } = update;
       const installIfBackupFails = withoutBackup && status.kind === "installFailed" && status.backupFailed;
-      set({ status: { kind: "installing", update, step: "downloading", percent: null } });
+      const show = (step: InstallStep, percent: number | null = 100) =>
+        set({ status: { kind: "installing", update, step, percent } });
+      show("downloading", null);
       // A required update being confirmed: its verified download is used, not fetched again.
-      if (confirmation) await confirmation;
+      if (confirmation?.version === version) await confirmation.done;
       // What it goes back to while the update waits (a check may have been running, under the block).
       const waiting: UpdateStatus = offered ? status : { kind: "available", update };
-      if (await mustWait()) return set({ status: waiting });
-      const show = (step: InstallProgress) =>
-        set({
-          status: {
-            kind: "installing",
-            update,
-            step: step.step,
-            percent: step.step === "downloading" ? (step.percent ?? null) : 100,
-          },
-        });
       try {
-        await updater().download(show);
-        // It took minutes: a rematch, a session or a call may have begun. Rust keeps the download.
         if (await mustWait()) return set({ status: waiting });
-        const result = await updater().install(show, installIfBackupFails);
+        await updater().download(version, ({ percent }) => show("downloading", percent ?? null));
+        show("backingUp");
+        let backedUp = true;
+        try {
+          await updater().backUp(version);
+        } catch (err) {
+          if (!installIfBackupFails || errorKind(err) !== "backup") throw err;
+          backedUp = false;
+        }
+        // That took minutes: a game or a call may have begun (Rust keeps the download). From here on
+        // nothing is waited for, and on Windows nothing can begin (`closing`).
+        if (await mustWait()) return set({ status: waiting });
+        show("installing");
+        const result = await updater().install(version, !backedUp);
         set({ status: { kind: "installed", result }, notice: null });
       } catch (err) {
-        // The blocked app has no "Check for updates": ask once more, so that a required version that
-        // was taken back meanwhile does not block it until it is closed.
-        const now = isBlocked(get())
-          ? await updater()
-              .check()
-              .catch(() => null)
-          : null;
-        if (now?.kind === "upToDate") return set(upToDate(now.current));
-        set({
-          status: {
-            kind: "installFailed",
-            update,
-            message: errorMessage(err),
-            backupFailed: errorKind(err) === "backup",
-          },
-        });
+        const failed: UpdateStatus = {
+          kind: "installFailed",
+          update,
+          message: errorMessage(err),
+          backupFailed: errorKind(err) === "backup",
+        };
+        // Another version is on offer now. Or the app is blocked, with no "Check for updates": ask, so
+        // that a required version that was taken back, or replaced, does not block it until it is closed.
+        if (errorKind(err) !== "superseded" && !isBlocked(get())) return set({ status: failed });
+        const now = await updater()
+          .check()
+          .catch(() => null);
+        if (now?.kind === "upToDate") {
+          newest(null);
+          return set(upToDate(now.current));
+        }
+        if (now?.kind !== "available") return set({ status: failed });
+        newest(now);
+        if (now.version === version) return set({ status: { ...failed, update: now } });
+        await offer(now, now);
       }
     },
 
@@ -350,13 +383,15 @@ export const useUpdateStore = create<UpdateStore>()((set, get) => {
 
     offerFound(update) {
       if (busy(get().status)) return;
+      newest(update);
       set({ status: { kind: "available", update }, notice: update.version });
       void confirmRequired(update);
     },
 
-    block() {
+    block(blocked) {
       const required = get().required;
-      if (required.kind === "ready" && !required.blocked) set({ required: { ...required, blocked: true } });
+      if (required.kind === "ready" && required.blocked !== blocked)
+        set({ required: { ...required, blocked } });
     },
 
     async quit() {

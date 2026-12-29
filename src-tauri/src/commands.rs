@@ -450,44 +450,42 @@ pub async fn update_quit<R: tauri::Runtime>(app: tauri::AppHandle<R>) -> Result<
     Ok(())
 }
 
-/// Downloads the version found by the last `update_check` and verifies its
-/// signature, for `update_install`. The window looks again between the two: an
-/// online game may have begun meanwhile, and an install closes the app.
+/// Downloads `version`, found by the last `update_check`, and verifies its signature. Refused, as
+/// the next two steps are, when a check has found another version since (kind "superseded").
 #[tauri::command]
 pub async fn update_download<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
     state: State<'_, AppState>,
-    on_progress: Channel<crate::updates::InstallProgress>,
+    version: String,
+    on_progress: Channel<crate::updates::DownloadProgress>,
 ) -> Result<(), CommandError> {
-    Ok(crate::updates::download(&app, &state.updates, move |step| {
+    let progress = move |step| {
         let _ = on_progress.send(step);
-    })
-    .await?)
+    };
+    Ok(crate::updates::download(&app, &state.updates, &version, progress).await?)
 }
 
-/// Installs the version found by the last `update_check`: download, verify its
-/// signature, back up the database (verified), then install. Nothing is
-/// installed if the backup fails, unless `install_if_backup_fails` (the
-/// person's choice after being told the backup failed). On Windows the app
-/// closes and the installer reopens it; elsewhere the app restarts when the
-/// person chooses.
+/// Backs up the database (verified) for the update downloaded. Returns the backup's path.
+#[tauri::command]
+pub async fn update_back_up(
+    state: State<'_, AppState>,
+    version: String,
+) -> Result<String, CommandError> {
+    let path = crate::updates::back_up(&state, &version)?;
+    Ok(path.display().to_string())
+}
+
+/// Installs `version`, downloaded and backed up before. Without a backup it is refused, unless
+/// `without_backup` (the person's choice after being told the backup failed). On Windows the app
+/// closes and the installer reopens it; elsewhere the app restarts when the person chooses.
 #[tauri::command]
 pub async fn update_install<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
     state: State<'_, AppState>,
-    install_if_backup_fails: bool,
-    on_progress: Channel<crate::updates::InstallProgress>,
+    version: String,
+    without_backup: bool,
 ) -> Result<crate::updates::InstalledUpdate, CommandError> {
-    Ok(crate::updates::install(
-        &app,
-        &state,
-        install_if_backup_fails,
-        move |step| {
-            let _ = on_progress.send(step);
-        },
-        || {},
-    )
-    .await?)
+    Ok(crate::updates::install(&app, &state, &version, without_backup, || {}).await?)
 }
 
 /// Opens one of 8th Rank's pages in the browser (src/links.rs: from an

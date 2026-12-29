@@ -11,13 +11,18 @@
 //! 3. **Back up:** a verified copy of the database is written to
 //!    `backups/pre-update-<from>-to-<to>-<time>.db` (the last few are kept). If
 //!    the backup fails, nothing is installed and the person is told why; they
-//!    may then choose to install without it (`install_if_backup_fails`). The
+//!    may then choose to install without it (`without_backup`). The
 //!    new version still backs up the database before it changes how it is
 //!    stored (docs/database.md, "Backup before migrating").
 //! 4. **Install:** Windows runs the new installer (per-user NSIS, passive: a
 //!    progress bar, no questions) and the app closes and reopens by itself;
 //!    macOS replaces the `.app` in place and Linux replaces the AppImage file,
 //!    and the app restarts when the person chooses.
+//!
+//! Steps 2 to 4 are calls of their own ([`download`], [`back_up`], [`install`]): the window looks
+//! between them at what an app that closes would cut short, and last of all right before the
+//! install, which has nothing slow left to do. Each names the version the window shows, and is
+//! refused ([`AppError::Superseded`]) once a check has found another one.
 //!
 //! The window cannot call the updater plugin directly: capabilities/default.json
 //! grants none of its permissions, so every install goes through [`install`]
@@ -296,16 +301,11 @@ pub enum UpdateCheck {
     Unreachable { reason: String },
 }
 
-/// How an install is going, streamed to the window.
+/// How a download is going, streamed to the window: `percent` is `None` while the size is unknown.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, specta::Type)]
-#[serde(tag = "step", rename_all = "camelCase")]
-pub enum InstallProgress {
-    /// Downloading; `percent` is `None` while the size is unknown.
-    Downloading { percent: Option<u32> },
-    /// The download is verified; the database is being backed up.
-    BackingUp,
-    /// The new version is being put in place.
-    Installing,
+#[serde(rename_all = "camelCase")]
+pub struct DownloadProgress {
+    pub percent: Option<u32>,
 }
 
 /// A finished install (macOS and Linux; on Windows the app closes instead).
@@ -348,9 +348,10 @@ pub struct PreparedUpdate {
 pub struct UpdateState {
     pending: Mutex<Option<Update>>,
     /// A verified download ([`download`], or [`prepare`] of a required
-    /// update), by version: [`install`] uses it instead of downloading the
-    /// file again.
+    /// update), by version: what [`install`] puts in place.
     prepared: Mutex<Option<(String, Vec<u8>)>>,
+    /// The backup made for it ([`back_up`]), by version.
+    backed_up: Mutex<Option<(String, PathBuf)>>,
     installing: AtomicBool,
     /// The new version is being put in place (after the download and the
     /// backup): no engine may start then, or on Windows its program would be
@@ -368,6 +369,7 @@ impl Default for UpdateState {
         UpdateState {
             pending: Mutex::default(),
             prepared: Mutex::default(),
+            backed_up: Mutex::default(),
             installing: AtomicBool::new(false),
             replacing: AtomicBool::new(false),
             stall_timeout_ms: AtomicU64::new(STALL_TIMEOUT.as_millis() as u64),
@@ -415,12 +417,22 @@ impl UpdateState {
             .clone()
     }
 
-    fn pending_to_install(&self) -> AppResult<Update> {
-        self.pending()
-            .ok_or_else(|| AppError::Update("no update to install: check for updates first".into()))
+    /// The update the window shows as `version`. Only that one is ever put in place: refused when a
+    /// check has found another since, or that it was taken back.
+    fn offered(&self, version: &str) -> AppResult<Update> {
+        match self.pending() {
+            Some(update) if update.version == version => Ok(update),
+            Some(other) => Err(AppError::Superseded(format!(
+                "Version {} was published meanwhile. Check for updates again.",
+                other.version
+            ))),
+            None => Err(AppError::Superseded(
+                "There is no update to install: check for updates first.".into(),
+            )),
+        }
     }
 
-    /// One download or install at a time; `installing` is false again after it.
+    /// One step at a time; `installing` is false again after it.
     fn begin_install(&self) -> AppResult<()> {
         if self.installing.swap(true, Ordering::SeqCst) {
             return Err(AppError::Update(
@@ -430,9 +442,26 @@ impl UpdateState {
         Ok(())
     }
 
-    fn set_prepared(&self, version: &str, bytes: Vec<u8>) {
+    /// Keeps a verified download, while its version is still the one on offer.
+    fn set_prepared(&self, version: &str, bytes: Vec<u8>) -> AppResult<()> {
+        self.offered(version)?;
         *self.prepared.lock().unwrap_or_else(|e| e.into_inner()) =
             Some((version.to_owned(), bytes));
+        Ok(())
+    }
+
+    fn set_backed_up(&self, backup: Option<(String, PathBuf)>) {
+        *self.backed_up.lock().unwrap_or_else(|e| e.into_inner()) = backup;
+    }
+
+    /// The backup made for `version`, once.
+    fn take_backed_up(&self, version: &str) -> Option<PathBuf> {
+        let made = self
+            .backed_up
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        made.and_then(|(v, path)| (v == version).then_some(path))
     }
 
     /// Whether a verified download of `version` is kept.
@@ -551,9 +580,9 @@ pub(crate) async fn check_unless<R: Runtime>(
         .map_err(|e| AppError::Update(e.to_string()))?;
     let found = updater.check().await;
     // A check that got no answer changes nothing: what an earlier one found can still be installed.
-    // Nor does one during a download or an install (online play checks too): that version goes on.
-    let installing = state.installing.load(Ordering::SeqCst);
-    if let (Ok(found), false) = (&found, installing) {
+    // Any other decides, also one that comes while an update is under way (online play checks too):
+    // the next step for another version is then refused (`offered`).
+    if let Ok(found) = &found {
         state.set_pending(found.clone());
         state.keep_prepared_only_for(found.as_ref().map(|update| update.version.as_str()));
     }
@@ -760,7 +789,7 @@ pub(crate) async fn prepare_for(
                 .download(|_, _| {}, || {})
                 .await
                 .map_err(|e| download_error(e, state.stall_timeout()))?;
-            state.set_prepared(&version, bytes);
+            state.set_prepared(&version, bytes)?;
         }
         Confirmed::Downloaded
     } else {
@@ -816,49 +845,11 @@ pub fn pre_update_backup(
     Ok(dest)
 }
 
-/// The order that keeps data safe: download (and verify), then back up, then
-/// install. A failed download or verification takes no backup and installs
-/// nothing. A failed backup installs nothing, unless the person chose to
-/// install anyway (`install_if_backup_fails`, offered after a backup failed):
-/// then the backup is still tried, and the update goes in without one only if
-/// it fails again. Returns the backup made, if any.
-pub(crate) async fn download_backup_install<D, B, I, F>(
-    download: D,
-    backup: B,
-    install_if_backup_fails: bool,
-    install: I,
-    progress: &(dyn Fn(InstallProgress) + Send + Sync),
-) -> AppResult<Option<PathBuf>>
-where
-    D: Future<Output = AppResult<Vec<u8>>>,
-    B: FnOnce() -> AppResult<PathBuf>,
-    I: FnOnce(Vec<u8>) -> F,
-    F: Future<Output = AppResult<()>>,
-{
-    let bytes = download.await?;
-    progress(InstallProgress::BackingUp);
-    let backup_path = match backup() {
-        Ok(path) => Some(path),
-        Err(err) if install_if_backup_fails => {
-            log::warn!("no backup before the update ({err}); installing anyway, as chosen");
-            None
-        }
-        Err(err) => {
-            return Err(AppError::Backup(format!(
-                "the update was not installed, because a backup of your data could not be made first: {err}"
-            )));
-        }
-    };
-    progress(InstallProgress::Installing);
-    install(bytes).await?;
-    Ok(backup_path)
-}
-
 /// Downloads `update` with progress and checks its signature.
 async fn fetch(
     state: &UpdateState,
     update: &Update,
-    progress: &(dyn Fn(InstallProgress) + Send + Sync),
+    progress: &(dyn Fn(DownloadProgress) + Send + Sync),
 ) -> AppResult<Vec<u8>> {
     let mut downloaded: u64 = 0;
     let mut last_sent: Option<(Option<u32>, u64)> = None;
@@ -877,7 +868,7 @@ async fn fetch(
                 };
                 if changed {
                     last_sent = Some((percent, megabytes));
-                    progress(InstallProgress::Downloading { percent });
+                    progress(DownloadProgress { percent });
                 }
             },
             || {},
@@ -886,32 +877,33 @@ async fn fetch(
         .map_err(|e| download_error(e, state.stall_timeout()))
 }
 
-/// The first half of an install in the window: downloads the update found by
-/// the last [`check`], checks its signature and keeps it for [`install`]. The
-/// window then looks at what began meanwhile (an online game, say) before it
-/// goes on, as an install closes the app.
+/// Downloads `version`, checks its signature and keeps it for [`install`] (at once when it is kept
+/// already, by an earlier call or by [`prepare`]).
 pub async fn download<R: Runtime>(
     app: &AppHandle<R>,
     state: &UpdateState,
-    progress: impl Fn(InstallProgress) + Send + Sync + 'static,
+    version: &str,
+    progress: impl Fn(DownloadProgress) + Send + Sync + 'static,
 ) -> AppResult<()> {
     self_updating(app)?;
-    keep_download(state, &progress).await
+    keep_download(state, version, &progress).await
 }
 
 /// [`download`] without the install-kind check. Refused while an install runs.
 pub(crate) async fn keep_download(
     state: &UpdateState,
-    progress: &(dyn Fn(InstallProgress) + Send + Sync),
+    version: &str,
+    progress: &(dyn Fn(DownloadProgress) + Send + Sync),
 ) -> AppResult<()> {
-    let update = state.pending_to_install()?;
+    let update = state.offered(version)?;
     state.begin_install()?;
     let result = async {
-        if !state.is_prepared(&update.version) {
-            let bytes = fetch(state, &update, progress).await?;
-            state.set_prepared(&update.version, bytes);
+        if state.is_prepared(version) {
+            progress(DownloadProgress { percent: Some(100) });
+            return Ok(());
         }
-        Ok(())
+        let bytes = fetch(state, &update, progress).await?;
+        state.set_prepared(version, bytes)
     }
     .await;
     state.installing.store(false, Ordering::SeqCst);
@@ -929,102 +921,123 @@ fn self_updating<R: Runtime>(app: &AppHandle<R>) -> AppResult<()> {
     })))
 }
 
-/// Downloads the update found by the last [`check`] (unless [`download`] did),
-/// checks its signature, backs up the database and installs it (without the backup only when it
-/// fails and `install_if_backup_fails`). `before_install` runs just before
-/// the new version is put in place. On Windows a successful install closes
-/// the app (the installer reopens it), so this only returns on failure there.
+/// Backs up the database for the update to `version`, once it is downloaded. Nothing is installed
+/// without this, unless the person chose so after it failed ([`install`]).
+pub fn back_up(state: &AppState, version: &str) -> AppResult<PathBuf> {
+    let updates = &state.updates;
+    let update = updates.offered(version)?;
+    if !updates.is_prepared(version) {
+        return Err(not_downloaded(version));
+    }
+    updates.begin_install()?;
+    updates.set_backed_up(None);
+    let made = state
+        .db
+        .as_ref()
+        .map_err(|e| AppError::Backup(format!("the database could not be opened: {}", e.message)))
+        .and_then(|db| {
+            let backups_dir = state.data_dir.join(db::BACKUPS_DIR_NAME);
+            pre_update_backup(
+                db,
+                &backups_dir,
+                &update.current_version,
+                version,
+                crate::now_ms(),
+            )
+        });
+    updates.installing.store(false, Ordering::SeqCst);
+    let path = made.map_err(|err| {
+        log::warn!("no backup before the update: {err}");
+        AppError::Backup(format!(
+            "the update was not installed, because a backup of your data could not be made first: {err}"
+        ))
+    })?;
+    updates.set_backed_up(Some((version.to_owned(), path.clone())));
+    Ok(path)
+}
+
+fn not_downloaded(version: &str) -> AppError {
+    AppError::Update(format!("version {version} is not downloaded yet"))
+}
+
+/// Puts `version` in place: downloaded and verified ([`download`]) and backed up ([`back_up`])
+/// before, or refused. `without_backup`: the person's choice, after being told that the backup
+/// failed. `before_install` runs just before the new version is put in place. On Windows a
+/// successful install closes the app (the installer reopens it), so this only returns on failure
+/// there.
 pub async fn install<R: Runtime>(
     app: &AppHandle<R>,
     state: &AppState,
-    install_if_backup_fails: bool,
-    progress: impl Fn(InstallProgress) + Send + Sync + 'static,
+    version: &str,
+    without_backup: bool,
     before_install: impl FnOnce() + Send,
 ) -> AppResult<InstalledUpdate> {
     self_updating(app)?;
-    run_install(
-        state,
-        install_if_backup_fails,
-        progress,
-        |update, bytes| async move {
-            before_install();
-            #[cfg(windows)]
-            {
-                // The installer must replace Stockfish too, which Windows refuses
-                // while it runs (no new engine starts now: see `replacing`).
-                let left = state
-                    .sessions
-                    .stop_all_and_wait_async(ENGINE_EXIT_WAIT)
-                    .await;
-                if left > 0 {
-                    log::warn!("{left} engine(s) still running before the installer starts");
-                }
+    run_install(state, version, without_backup, |update, bytes| async move {
+        before_install();
+        #[cfg(windows)]
+        {
+            // The installer must replace Stockfish too, which Windows refuses
+            // while it runs (no new engine starts now: see `replacing`).
+            let left = state
+                .sessions
+                .stop_all_and_wait_async(ENGINE_EXIT_WAIT)
+                .await;
+            if left > 0 {
+                log::warn!("{left} engine(s) still running before the installer starts");
             }
-            tauri::async_runtime::spawn_blocking(move || update.install(bytes))
-                .await
-                .map_err(|e| AppError::Update(e.to_string()))?
-                .map_err(|e| AppError::Update(e.to_string()))
-        },
-    )
+        }
+        tauri::async_runtime::spawn_blocking(move || update.install(bytes))
+            .await
+            .map_err(|e| AppError::Update(e.to_string()))?
+            .map_err(|e| AppError::Update(e.to_string()))
+    })
     .await
 }
 
 /// [`install`] without the install-kind check, with the last step given (tests
 /// pass a fake). Refuses a second install while one runs.
-pub(crate) async fn run_install<P, I, F>(
+pub(crate) async fn run_install<I, F>(
     state: &AppState,
-    install_if_backup_fails: bool,
-    progress: P,
+    version: &str,
+    without_backup: bool,
     put_in_place: I,
 ) -> AppResult<InstalledUpdate>
 where
-    P: Fn(InstallProgress) + Send + Sync + 'static,
     I: FnOnce(Update, Vec<u8>) -> F,
     F: Future<Output = AppResult<()>>,
 {
-    let update = state.updates.pending_to_install()?;
-    state.updates.begin_install()?;
+    let updates = &state.updates;
+    let update = updates.offered(version)?;
+    updates.begin_install()?;
     let result = async {
-        let backups_dir = state.data_dir.join(db::BACKUPS_DIR_NAME);
-        let (from, to) = (update.current_version.clone(), update.version.clone());
-
-        // Downloaded and verified already, by [`download`] or [`prepare`]?
-        let prepared = state.updates.take_prepared(&to);
-        let download = async {
-            if let Some(bytes) = prepared {
-                log::info!("installing the download of {to} verified before");
-                progress(InstallProgress::Downloading { percent: Some(100) });
-                return Ok(bytes);
+        let from = update.current_version.clone();
+        let backup_path = updates.take_backed_up(version);
+        if backup_path.is_none() {
+            if !without_backup {
+                return Err(AppError::Backup(
+                    "the update was not installed, because your data was not backed up first"
+                        .into(),
+                ));
             }
-            fetch(&state.updates, &update, &progress).await
-        };
-        let backup_path = download_backup_install(
-            download,
-            || {
-                let db = state.db.as_ref().map_err(|e| {
-                    AppError::Backup(format!("the database could not be opened: {}", e.message))
-                })?;
-                pre_update_backup(db, &backups_dir, &from, &to, crate::now_ms())
-            },
-            install_if_backup_fails,
-            |bytes| {
-                state.updates.replacing.store(true, Ordering::SeqCst);
-                put_in_place(update.clone(), bytes)
-            },
-            &progress,
-        )
-        .await?;
-        log::info!("update {from} -> {to} installed");
+            log::warn!("no backup before the update; installing anyway, as chosen");
+        }
+        let bytes = updates
+            .take_prepared(version)
+            .ok_or_else(|| not_downloaded(version))?;
+        updates.replacing.store(true, Ordering::SeqCst);
+        put_in_place(update, bytes).await?;
+        log::info!("update {from} -> {version} installed");
         Ok(InstalledUpdate {
-            version: to,
+            version: version.to_owned(),
             previous_release_url: release_page(&from),
             previous_version: from,
             backup_path: backup_path.map(|path| path.display().to_string()),
         })
     }
     .await;
-    state.updates.replacing.store(false, Ordering::SeqCst);
-    state.updates.installing.store(false, Ordering::SeqCst);
+    updates.replacing.store(false, Ordering::SeqCst);
+    updates.installing.store(false, Ordering::SeqCst);
     if let Err(err) = &result {
         log::warn!("update not installed: {err}");
     }

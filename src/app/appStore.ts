@@ -1,6 +1,6 @@
 import { create } from "zustand";
 import { useEngineStore } from "@/engine/engineStore";
-import { useGameStore } from "@/features/game/gameStore";
+import { askForBoard } from "@/features/games/deleteGame";
 import { fromRecord } from "@/features/games/savedGames";
 import { useSettingsStore } from "@/features/settings/settingsStore";
 import { useUpdateStore } from "@/features/updates/updateStore";
@@ -30,6 +30,8 @@ export const useAppStore = create<AppStore>()((set, get) => ({
   async start() {
     if (get().started) return;
     set({ started: true });
+    // The window can be used meanwhile: a game opened or begun before the last one is read stays.
+    const board = askForBoard(null);
 
     let info: AppInfo_Serialize;
     try {
@@ -54,7 +56,7 @@ export const useAppStore = create<AppStore>()((set, get) => ({
       // Only games against the computer are resumed (the free board starts empty).
       if (unfinished && unfinished.mode === "vs_engine") {
         try {
-          useGameStore.getState().loadGame(fromRecord(unfinished));
+          board.put(fromRecord(unfinished));
         } catch (err) {
           console.warn("the last unfinished game could not be restored:", err);
         }

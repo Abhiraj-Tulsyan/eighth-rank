@@ -1,6 +1,7 @@
 import { webcrypto } from "node:crypto";
 import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
+import { useGameStore } from "@/features/game/gameStore";
 import { nativeOnline } from "@/features/online/backend";
 import { useCallStore } from "@/features/online/callStore";
 import { OnlineDialog } from "@/features/online/OnlineDialog";
@@ -206,3 +207,13 @@ it.each(["older", "restricted", "permitted"])(
     expect(screen.queryAllByText(/Chat and Talk are off/)).toHaveLength(player === "restricted" ? 2 : 0);
   },
 );
+it("a parent can turn communication off while the clock of a game on this phone runs", async () => {
+  fixture();
+  useFamily.setState({ age: "child", safety: true, enabled: true });
+  useGameStore.getState().startFriendGame({ timeControl: { minutes: 5, increment: 0 }, turnBoard: false });
+  useGameStore.getState().tryMove("e2", "e4");
+  renderWithMantine(<PhoneSettings showChesscomGames={() => undefined} />);
+  tap("Manage");
+  await screen.findByRole("dialog", { name: "Parent controls" });
+  expect(screen.getByRole("button", { name: "Turn off communication" })).toBeInTheDocument();
+});

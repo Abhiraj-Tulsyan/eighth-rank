@@ -1,8 +1,9 @@
 import type { Channel } from "@tauri-apps/api/core";
 import { mockIPC } from "@tauri-apps/api/mocks";
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
-import { describe, expect, it, vi } from "vitest";
-import { useAutosaveStore } from "@/features/games/savedGames";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
+import { useGameStore } from "@/features/game/gameStore";
+import { startAutosave, useAutosaveStore } from "@/features/games/savedGames";
 import { nativeOnline, type OnlineBackend, setOnlineBackend } from "@/features/online/backend";
 import { useCallStore } from "@/features/online/callStore";
 import { OnlineDialog } from "@/features/online/OnlineDialog";
@@ -262,6 +263,14 @@ describe("updating the GitHub copy", () => {
 
   const inTheWay: [string, () => void][] = [
     ["a session", () => useClassroom.setState({ phase: "live" })],
+    [
+      "a game with a clock running",
+      () => {
+        const game = useGameStore.getState();
+        game.startFriendGame({ timeControl: { minutes: 5, increment: 0 }, turnBoard: false });
+        game.tryMove("e2", "e4");
+      },
+    ],
     ["the Online window", () => useOnlineStore.setState({ dialogOpen: true })],
     [
       "a call",
@@ -301,6 +310,27 @@ describe("updating the GitHub copy", () => {
 });
 
 describe("a game that is not saved", () => {
+  it("whose time ran out while the phone slept is saved as lost before the update", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const { calls } = android();
+    onTestFinished(
+      startAutosave({
+        save: async ({ result }) => {
+          calls.push(`saved ${result}`);
+          return "id";
+        },
+        engineName: () => "",
+      }),
+    );
+    const game = useGameStore.getState();
+    game.startFriendGame({ timeControl: { minutes: 5, increment: 0 }, turnBoard: false });
+    game.tryMove("e2", "e4");
+    await waitFor(() => expect(useAutosaveStore.getState().saving).toBe(false));
+    vi.setSystemTime(Date.now() + 301_000);
+    void updatePhone();
+    await waitFor(() => expect(calls).toEqual(["saved *", "saved 1-0", "check", "install"]));
+  });
+
   const notSaved: [string, () => void, () => void][] = [
     [
       "the game on the board",

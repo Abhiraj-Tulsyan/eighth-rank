@@ -1,6 +1,6 @@
 import { type LoadedGame, useGameStore } from "@/features/game/gameStore";
 import { holdOnlineSaves, onlineRestored } from "@/features/online/onlineService";
-import { gameOpen, useOnlineStore } from "@/features/online/onlineStore";
+import { boardsShown, gameOpen, useOnlineStore } from "@/features/online/onlineStore";
 import { commands } from "@/lib/bindings";
 import { onTestReset } from "@/lib/resettable";
 import { fromRecord, holdLocalSaves, useAutosaveStore } from "./savedGames";
@@ -8,8 +8,16 @@ import { fromRecord, holdLocalSaves, useAutosaveStore } from "./savedGames";
 type Deleted = { id: string; onlineGameId?: string | null };
 /** The deletions running now, by the game's id: asked for twice, a game is deleted once. */
 const running = new Map<string, Promise<void>>();
-/** The game being opened (`openSavedGame`), until another one is, or it is deleted. */
-let opening: { id: string } | null = null;
+/**
+ * The saved game asked for last (null: the one the app starts with), and the board as it was then.
+ * One at a time: another one, its deletion, or leaving the list it was chosen in drops it.
+ */
+let opening: { id: string | null; board: string } | null = null;
+/** The game on the board, and what was done there: a deletion that clears it is not the person's doing. */
+const boardNow = () => {
+  const { gameSerial, acts } = useGameStore.getState();
+  return `${gameSerial} ${acts}`;
+};
 onTestReset(() => {
   running.clear();
   opening = null;
@@ -45,44 +53,63 @@ async function remove(game: Deleted, phone: boolean): Promise<void> {
     deleted = true;
     dropOpening();
   } finally {
+    // A deleted game leaves the board: another one being opened is for the empty board then.
+    const { board } = opening ?? {};
+    const same = board === boardNow();
     for (const release of releases) release(deleted);
+    if (opening && same) opening.board = boardNow();
   }
 }
 
 /**
+ * Asks for the board, for a saved game still to be read. The answer puts the game there, and is false
+ * when it is not wanted any more: whatever was done on the board, opened or begun since then stays.
+ * A game on the board already goes on as it stands (read again, its clock would get time back), and
+ * the computer is asked again when it could not move.
+ */
+export function askForBoard(id: string | null) {
+  const mine = { id, board: boardNow() };
+  opening = mine;
+  const wanted = () => opening === mine && mine.board === boardNow();
+  const put = (loaded: LoadedGame | null): boolean => {
+    if (!wanted()) return false;
+    opening = null;
+    const board = useGameStore.getState();
+    // A clock that ran out ends the game on the board, also when another one takes its place.
+    board.checkFlag();
+    if (loaded && board.savedId !== loaded.id) board.loadGame(loaded);
+    else if (board.engineError) board.setEngineError(null);
+    return true;
+  };
+  return { wanted, put };
+}
+
+/**
  * Puts a saved game on the board, as it is now: what waits to be saved of it (a resignation, say) is
- * saved first, so an older copy never takes its place. False when another game was opened or begun
- * meanwhile, this one was deleted, or `stopOpening`. Throws when it cannot be read, or its last change
- * cannot be saved (on the board already, it is simply shown there, with Retry save).
+ * saved first, so an older copy never takes its place. False when it is not wanted any more
+ * (`askForBoard`). Throws when it cannot be read, or its last change cannot be saved (on the board
+ * already, it is simply shown there, with Retry save).
  */
 export async function openSavedGame(id: string): Promise<boolean> {
-  const mine = { id };
-  opening = mine;
-  const { gameSerial, game } = useGameStore.getState();
-  const wanted = () => {
-    const board = useGameStore.getState();
-    // An empty free board is no game begun: a deleted game leaves one.
-    const empty = board.mode === "two_player" && !board.game.moves.length;
-    return opening === mine && (board.gameSerial === gameSerial || empty);
-  };
+  const { wanted, put } = askForBoard(id);
   let loaded: LoadedGame | null = null;
   try {
     await running.get(id)?.catch(() => {});
-    if (await useAutosaveStore.getState().settle(id)) loaded = fromRecord(await commands.gamesGet(id));
-    else if (useGameStore.getState().savedId !== id)
-      throw new Error("Its last change is not saved yet. Press Retry save first.");
+    if (useGameStore.getState().savedId !== id) {
+      if (!(await useAutosaveStore.getState().settle(id)))
+        throw new Error("Its last change is not saved yet. Press Retry save first.");
+      loaded = fromRecord(await commands.gamesGet(id));
+    }
   } catch (err) {
     if (wanted()) throw err;
   }
-  if (!wanted()) return false;
-  opening = null;
-  const board = useGameStore.getState();
-  // On the board already, and played on while it was read (the computer moved): the board is newer.
-  if (loaded && (board.savedId !== id || board.game === game)) board.loadGame(loaded);
+  if (!put(loaded)) return false;
+  // Play shows this game now, whose clock runs: the online boards go on without being shown.
+  if (boardsShown(useOnlineStore.getState())) useOnlineStore.setState({ hidden: true });
   return true;
 }
 
-/** The game being opened is not wanted any more (Cancel on a phone). */
+/** The game chosen from a list is not wanted any more: the list was left, or Cancel pressed. */
 export function stopOpening() {
-  opening = null;
+  if (opening?.id) opening = null;
 }

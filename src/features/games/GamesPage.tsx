@@ -27,7 +27,7 @@ import { OutcomeMark } from "@/features/imports/OutcomeMark";
 import { gameOpen, useOnlineStore } from "@/features/online/onlineStore";
 import { commands, type GameOpponent, type GameSummary } from "@/lib/bindings";
 import { copyText } from "@/lib/clipboard";
-import { deleteGame, openSavedGame } from "./deleteGame";
+import { deleteGame, openSavedGame, stopOpening } from "./deleteGame";
 
 export const PAGE_SIZE = 50;
 
@@ -190,6 +190,9 @@ function GamesList({
     if (ok) setNotice(`${what} copied.`);
     else setError(`The ${what.charAt(0).toLowerCase()}${what.slice(1)} could not be copied.`);
   };
+
+  // Games was left while Continue reads the game: the board, and the page shown, stay as they are.
+  useEffect(() => stopOpening, []);
 
   const open = async (summary: GameSummary) => {
     try {

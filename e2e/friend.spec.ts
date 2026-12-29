@@ -326,3 +326,18 @@ test.describe("two people on this computer", () => {
     });
   }
 });
+
+test("Continue on the game that is on the board gives its player no time back", async ({ page }) => {
+  await page.clock.install();
+  await openApp(page);
+  await startFriendGame(page, [5, 0]);
+  await stopTime(page);
+  await playTimed(page, [["e2", "e4"]]);
+  await page.clock.fastForward(295_000);
+  await expect(time(page, "black")).toHaveText("0:05.0");
+  await page.getByRole("navigation", { name: "Main" }).getByText("Games").click();
+  await page.getByRole("button", { name: "Continue", exact: true }).click();
+  await expect(clock(page, "black")).toHaveAttribute("data-running", "true");
+  await page.clock.fastForward(5_000);
+  await expect(page.getByTestId("game-status")).toContainText("Black ran out of time");
+});

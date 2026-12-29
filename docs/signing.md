@@ -264,8 +264,10 @@ make a copy ask at every start, as a forged `"critical": true` can.
 find it too. While the download is confirmed the app stays usable (the status bar says "Version
 X.Y.Z is required" once it is confirmed). It never interrupts a game: it waits while an online
 game goes on (on any page), while a game against the computer or a friend is played on the Play
-page, and while the game review, an error report or the voice offer is open; then it blocks, for
-the rest of that start. (A game against the computer is saved after every move and comes back
+page, while a game's clock runs, and while the game review, an error report or the voice offer is
+open; then it blocks. An online game that comes back on its board after that (the app reconnects it
+at start-up) is played to its end first, and a check that finds another version, or none, ends the
+block. (A game against the computer is saved after every move and comes back
 after the update; online play already refuses to start a game on an older version.)
 
 **Who obeys it.** Only copies of 0.7.0 and later: an installed copy can only follow a rule it
