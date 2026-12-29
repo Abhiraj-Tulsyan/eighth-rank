@@ -401,8 +401,10 @@ describe("autosave", () => {
     computerReplies("g8f6");
     store().takeBack();
     await vi.waitFor(() => expect(save).toHaveBeenCalledTimes(3));
+    // The new game has its own day, not the old game's (December 2025).
+    const day = expect.not.stringContaining('[Date "2025.12');
     expect(save.mock.calls.map(([input]) => input)).toMatchObject([
-      { id: null, status: "in_progress", plyCount: 5 },
+      { id: null, status: "in_progress", plyCount: 5, pgn: day },
       { id: "new", status: "in_progress", plyCount: 6 },
       { id: "new", status: "in_progress", plyCount: 4 },
     ]);

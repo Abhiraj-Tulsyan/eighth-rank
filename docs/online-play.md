@@ -366,8 +366,8 @@ left'   = left − charged + increment
 - **Same answer on both sides.** Both apps hold the same stamps and the same reported
   think times, so they compute the same clocks and the same flag without comparing
   their computers' clocks. **Clock skew between the two computers does not matter.**
-  Wall clocks decide nothing. The date in Games is the relay's stamp of the first message,
-  shown in the computer's own time zone.
+  Wall clocks decide nothing. The date in a game's PGN is the relay's stamp of the first
+  message; only the time in the Games list, when the game was last saved, is this computer's.
 - **The display.** The decision comes only from the stamps; the display estimates them.
   - Your friend's running clock counts from `T_prev` in estimated relay time.
   - Your own counts your local think time, but never shows more than the relay will

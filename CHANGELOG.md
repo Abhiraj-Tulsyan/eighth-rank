@@ -27,7 +27,8 @@ All notable changes are listed here. The format follows
   game or leave Play. Before, it could appear in another saved game that you opened.
 - On Android, Hint now says so when Stockfish is not running. Before, Show where could stay grey.
 - Online, a friend whose time runs out loses on time, also when they have left for good. Before,
-  the game could go on waiting for them.
+  the game could go on waiting for them. The result also stays when you close 8th Rank and open
+  it again while your friend is away.
 - When the result of an online game could not be saved, it is tried again, also when you leave the
   board or start a rematch, and 8th Rank tells you and offers Retry save. A game you open again
   after a restart keeps its day in Games.

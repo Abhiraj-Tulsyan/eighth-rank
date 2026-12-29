@@ -597,6 +597,8 @@ promised yet.
   from the log and their horizon. If your own connection dropped and nothing has
   come from the friend since, the horizon waits below `D` until the friend is back:
   only then is it known that no move of theirs is still on its way.
+- Once a flag was claimed, the horizon given is saved with the game (`Session::snapshot`): a
+  result on time that was shown stays after a restart, also while the friend is away.
 - Rust computes it from the friend's frames held in full up to a stamped frame,
   the friend's `sync` (it says how many frames were sent), and relay messages on
   the connection that delivered the receipt of your last move (online-testing.md,

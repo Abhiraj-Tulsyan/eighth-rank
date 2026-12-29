@@ -860,6 +860,21 @@ describe("flag claims (§6)", () => {
     });
   });
 
+  it("does not go on claiming a flag that nobody answers", async () => {
+    fakeTimers();
+    stops.push(startOnlineService({ save: async () => "row" }));
+    await createdGame();
+    store().tryMove("e2", "e4");
+    await settle();
+    // The friend is away and the relay is silent: the horizon stays where it is.
+    hooks.holdHorizon();
+    const due = (stampedState(session()).clock.since ?? 0) + 300_500;
+    await settle(due + 60_000 - Date.now());
+    const claims = hooks.sent().filter((m) => m.type === "flagClaim").length;
+    expect(claims).toBeGreaterThan(0);
+    expect(claims).toBeLessThan(3);
+  });
+
   it("claims nothing while disconnected or on your own turn", async () => {
     fakeTimers();
     stops.push(startOnlineService({ save: async () => "row" }));

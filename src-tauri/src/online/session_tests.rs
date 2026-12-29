@@ -668,12 +668,16 @@ fn a_friend_gone_for_good_loses_on_time(relay_notices: u64) {
     net.run_for(1_000);
     let known = net.apps[0].session.as_ref().unwrap().horizon(1);
     assert!(known.is_some_and(|h| h > due), "{known:?} vs {due}");
-    let white = net.judged(0, 1).unwrap();
+    let white = |net: &Net| net.judged(0, 1).map(|j| (j.end, j.final_)).unwrap();
+    let won = (Some(Ending::Flag(Color::Black)), true);
     assert_eq!(
-        (white.end, white.final_),
-        (Some(Ending::Flag(Color::Black)), true),
+        white(&net),
+        won,
         "a second after the claim White's window shows the win, confirmed"
     );
+    net.crash_now(0);
+    net.run_for(30_000); // It comes back within 20 s.
+    assert_eq!(white(&net), won, "and still does after a restart");
 }
 
 #[test]
@@ -709,7 +713,7 @@ fn a_result_on_time_stays_after_a_restart_while_the_friend_is_away() {
         net.cut_now(1 - who, 10, 100);
         net.sleep_now(1 - who, 1_000_000_000);
         net.crash_now(who);
-        net.run_for(10_000);
+        net.run_for(30_000); // It comes back within 20 s.
         assert_eq!(shown(&net), flag, "app {who} still shows it, opened again");
     }
 }
