@@ -4,6 +4,11 @@ set -euo pipefail
 mode=${1:?Pass smoke, single or full}
 [[ "$mode" == smoke || "$mode" == single || "$mode" == full || "$mode" == prepare-webview ]] || exit 2
 apk=${2:?Pass the local test APK}
+# The update test installs this same file from inside the app.
+if [[ "$mode" != prepare-webview ]]; then
+    ANDROID_APK=$(realpath "$apk")
+    export ANDROID_APK
+fi
 avd=Eighth_Rank_UI_Tests
 api=${ANDROID_API:-36}
 [[ "$api" =~ ^(29|34|35|36)$ ]] || exit 2
@@ -110,6 +115,7 @@ boot "$ANDROID_TEST_SERIAL"
 if [[ "$mode" == smoke ]]; then
     ANDROID_CASE='centered Play' pnpm android:test
     ANDROID_CASE='native Stockfish' pnpm android:test
+    ANDROID_CASE='Update from inside' pnpm android:test
     exit 0
 fi
 node --test scripts/android-focus.test.mjs

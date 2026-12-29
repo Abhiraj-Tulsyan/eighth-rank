@@ -4,8 +4,8 @@
  *
  * - **Flag claims** (online-play.md §6): when the estimate of relay time
  *   passes the friend's deadline, send `flagClaim`; again a second later if
- *   it was stamped too early. Its stamp settles the flag (and moves Rust's
- *   horizon past the deadline, which makes it final).
+ *   it was stamped too early. It is never in the log: its stamp moves Rust's
+ *   horizon past the deadline, which decides the flag and makes it final.
  * - **Saving** (§12): the game goes into Games like a game against a friend on
  *   this computer: a "two_player" row whose setup says
  *   `{"opponent":"online","timeControl":…,"color":"white","protocol":2}`, White
@@ -19,14 +19,16 @@
  * - Closing the window during an online game: Rust holds it and tells the
  *   window, which asks first (`OnlineCloseConfirm`).
  */
+import { create } from "zustand";
 import { describeOutcome, outcomeOf, resultOf } from "@/features/game/game";
 import { gameToPgn } from "@/features/game/pgn";
 import { commands, type GameInput } from "@/lib/bindings";
+import { onTestReset } from "@/lib/resettable";
 import { type GameId, online } from "./backend";
 import { sideToMove } from "./log";
 import { endMessage } from "./messages";
 import { deadline } from "./onlineClock";
-import { isFinal, type Session, stampedState, useOnlineStore } from "./onlineStore";
+import { inProgress, isFinal, type Session, stampedState, useOnlineStore } from "./onlineStore";
 
 /** The protocol version online games are played with (online-play.md §7). */
 export const PROTOCOL = 2;
@@ -42,8 +44,8 @@ export function onlineGameInput(session: Session, friendName: string | null = nu
   const final = isFinal(session);
   const finished = final && end?.kind === "over";
   if (state.game.moves.length < 2 && !finished) return null;
-  // Until a flag is final the game is saved as still going.
-  const game = finished ? state.game : { ...state.game, flagged: undefined };
+  // Until its end is final the game is saved as still going, in its PGN too.
+  const game = state.game;
   const outcome = finished ? outcomeOf(game) : null;
   const stopped =
     end?.kind === "illegal" || end?.kind === "mismatch" || (session.ended !== null && !finished);
@@ -80,9 +82,11 @@ export function onlineGameInput(session: Session, friendName: string | null = nu
     pgn: gameToPgn(
       game,
       players,
-      new Date(session.startedAt),
+      // The relay's time of the game's first message: a game opened again keeps its day.
+      new Date(session.log[0]?.stamp ?? session.startedAt),
       { control: session.setup.timeControl, history: state.clock.history },
       stopped,
+      outcome,
     ),
     result: resultOf(outcome),
     termination,
@@ -90,9 +94,53 @@ export function onlineGameInput(session: Session, friendName: string | null = nu
   };
 }
 
+type Pending = { input: GameInput; name: string; json: string; failed?: true };
+type BoardSaves = {
+  saving: boolean;
+  /** The save on its way, and whether its game was deleted since. */
+  writing: { onlineGameId: string; deleted: boolean } | null;
+  pending: Map<string, Pending>;
+  saved: Map<string, string>;
+};
+/**
+ * What waits to be saved, and what was, by board and online game id (startOnlineService). A board
+ * that is gone keeps its place until nothing of it waits.
+ */
+const saves = new Map<GameId, BoardSaves>();
+
+/** Online games that could not be saved and that no next move will save: shown with Retry save. */
+export const useOnlineSaves = create<{ unsaved: number; retry(): void }>()(() => ({
+  unsaved: 0,
+  retry() {},
+}));
+function countUnsaved(): void {
+  let unsaved = 0;
+  for (const [id, { pending }] of saves) {
+    const session = useOnlineStore.getState().boards[id]?.session;
+    const going = session && inProgress(session) ? session.onlineGameId : null;
+    for (const [onlineGameId, { failed }] of pending) if (failed && onlineGameId !== going) unsaved++;
+  }
+  useOnlineSaves.setState({ unsaved });
+}
+onTestReset(() => {
+  saves.clear();
+  useOnlineSaves.setState(useOnlineSaves.getInitialState());
+});
+/** After a game was deleted in Games: what still waits to be saved must not bring it back. */
+export function onlineGameDeleted(onlineGameId?: string | null): void {
+  if (!onlineGameId) return;
+  for (const { pending, writing } of saves.values()) {
+    pending.delete(onlineGameId);
+    if (writing?.onlineGameId === onlineGameId) writing.deleted = true;
+  }
+  countUnsaved();
+}
+
 export interface OnlineServiceDeps {
   /** Saves a game under its online game id, with its board and the board's name (shown in Games). */
   save?: (input: GameInput, onlineGameId: string, board: GameId, name: string) => Promise<string>;
+  /** Deletes a saved game by its row's id. */
+  remove?: (id: string) => Promise<unknown>;
 }
 
 /**
@@ -105,24 +153,27 @@ export function startOnlineService(deps: OnlineServiceDeps = {}): () => void {
     deps.save ??
     ((input: GameInput, onlineGameId: string, board: GameId, name: string) =>
       commands.gamesSaveOnline(input, onlineGameId, board, name));
+  const remove = deps.remove ?? ((id: string) => commands.gamesDelete(id));
   const store = useOnlineStore;
 
   // --- Saving: one at a time per board. Each change notes its game's newest state at once, by
   // its online game id, so a game's end is still saved when a rematch starts on the board while
-  // the save before it is still on its way (the board then holds the new game). ---
-  type Pending = { input: GameInput; name: string; json: string };
-  const saves = new Map<
-    GameId,
-    { saving: boolean; pending: Map<string, Pending>; saved: Map<string, string> }
-  >();
+  // the save before it is still on its way (the board then holds the new game). A state is kept
+  // until it is saved: one that failed is tried again with the board's next change, a rematch's
+  // too, once more when the board is left, and with Retry save. ---
   function note(id: GameId): void {
     const board = store.getState().boards[id];
     const session = board?.session;
     if (!board || !session) return;
+    // A rename is for each of the board's games, also one that still waits.
+    for (const waiting of saves.get(id)?.pending.values() ?? []) waiting.name = board.name;
     // The friend's name when their app sent one (a name that comes later saves the row again).
     const input = onlineGameInput(session, board.friendName);
-    if (!input) return;
-    const state = saves.get(id) ?? { saving: false, pending: new Map(), saved: new Map() };
+    if (!input) {
+      void flush(id);
+      return;
+    }
+    const state = saves.get(id) ?? { saving: false, writing: null, pending: new Map(), saved: new Map() };
     saves.set(id, state);
     // Its board's name is saved with it: a rename saves it again.
     const json = JSON.stringify({ input, name: board.name });
@@ -137,25 +188,39 @@ export function startOnlineService(deps: OnlineServiceDeps = {}): () => void {
     const state = saves.get(id);
     if (!state || state.saving) return;
     state.saving = true;
-    try {
-      // Oldest game first; each game's newest state (a later change replaces it while it waits).
-      for (let next = state.pending.entries().next(); !next.done; next = state.pending.entries().next()) {
-        const [onlineGameId, pending] = next.value;
-        state.pending.delete(onlineGameId);
+    // Each state once a run: a game that cannot be saved does not hold up the other.
+    const tried = new Set<Pending>();
+    // Oldest game first; each game's newest state (a later change replaces it while it waits).
+    const waiting = () => [...state.pending].find(([, p]) => !tried.has(p));
+    for (let next = waiting(); next; next = waiting()) {
+      const [onlineGameId, pending] = next;
+      tried.add(pending);
+      const writing = { onlineGameId, deleted: false };
+      state.writing = writing;
+      try {
         // Noted again while the same state was being saved: nothing new.
-        if (state.saved.get(onlineGameId) === pending.json) continue;
-        try {
-          await save(pending.input, onlineGameId, id, pending.name);
+        if (state.saved.get(onlineGameId) !== pending.json) {
+          const row = await save(pending.input, onlineGameId, id, pending.name);
           state.saved.set(onlineGameId, pending.json);
-        } catch (err) {
-          // Tried again with the game's next change.
-          console.warn("the online game could not be saved:", err);
+          // Deleted meanwhile: this save may have written it again after the deletion.
+          if (writing.deleted) await remove(row);
         }
+        if (state.pending.get(onlineGameId) === pending) state.pending.delete(onlineGameId);
+      } catch (err) {
+        pending.failed = true;
+        console.warn("the online game could not be saved:", err);
       }
-    } finally {
-      state.saving = false;
     }
+    state.writing = null;
+    state.saving = false;
+    if (!state.pending.size && !store.getState().boards[id]) saves.delete(id);
+    countUnsaved();
   }
+  useOnlineSaves.setState({
+    retry() {
+      for (const id of saves.keys()) void flush(id);
+    },
+  });
 
   // --- Flag claims, per board ---
   const flags = new Map<
@@ -186,7 +251,7 @@ export function startOnlineService(deps: OnlineServiceDeps = {}): () => void {
       disarm(id);
       return;
     }
-    // A claim on its way: wait for its stamp.
+    // A claim on its way: wait for the horizon it moves (the store then drops it).
     if ([...session.unstamped, ...session.local.map((p) => p.body)].some((b) => b.type === "flagClaim")) {
       disarm(id);
       return;
@@ -224,12 +289,12 @@ export function startOnlineService(deps: OnlineServiceDeps = {}): () => void {
         note(id);
       if (board.session !== before?.session || board.connection !== before?.connection) arm(id);
     }
-    // Boards gone: nothing of theirs is kept.
+    // Boards gone: nothing of theirs is kept, once what waits to be saved is.
     for (const id of Object.keys(previous.boards)) {
       if (state.boards[id]) continue;
       disarm(id);
       flags.delete(id);
-      saves.delete(id);
+      void flush(id);
     }
   });
   void store.getState().loadSaved();
@@ -248,6 +313,8 @@ export function startOnlineService(deps: OnlineServiceDeps = {}): () => void {
   return () => {
     stopped = true;
     unsubscribe();
+    saves.clear();
+    useOnlineSaves.setState(useOnlineSaves.getInitialState());
     for (const id of flags.keys()) disarm(id);
     stopListening?.();
   };

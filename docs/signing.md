@@ -5,12 +5,15 @@ Checked in December 2026; sources are linked.
 
 ## In place now (free)
 
-- **Checksums.** The release workflow writes `SHA256SUMS.txt` with every file's SHA-256, and
-  GitHub shows each asset's digest on the release page
+- **Checksums.** The release workflow writes `SHA256SUMS.txt` with the SHA-256 of every file it
+  builds. Its last job lists and attests every file it finds in the release: attach the others only
+  after it, and if it has to run again, take them out first. The files attached by hand (the APK, and Stockfish's and Maia's source archives) are in
+  `Android-SHA256SUMS.txt`. GitHub shows each asset's digest on the release page
   ([GitHub changelog](https://github.blog/changelog/2025-06-03-releases-now-expose-digests-for-release-assets/)).
-- **Build attestations.** Every release file gets a GitHub artifact attestation (Sigstore,
+- **Build attestations.** Every file the release workflow builds gets a GitHub artifact attestation;
+  the files attached by hand have none (Sigstore,
   [`actions/attest`](https://github.com/actions/attest)). Anyone can confirm which repository,
-  workflow and commit built a file:
+  workflow and commit built such a file:
   `gh attestation verify <file> --repo Abhiraj-Tulsyan/eighth-rank`. This proves where a file came
   from, not that it is bug-free ([GitHub docs](https://docs.github.com/en/actions/concepts/security/artifact-attestations)).
 - **macOS ad-hoc signature.** The app is ad-hoc signed (`bundle.macOS.signingIdentity: "-"`), which
@@ -127,12 +130,14 @@ Tauri's updater signs update files with its own key pair
    16 KiB memory pages, the universal Stockfish) and its Stockfish check on the
    APK's two `libstockfish.so` files. Their app and engine hashes must agree
    with each other. Separate builds may embed different build paths, so compare
-   hashes within each build. Attach the signed APK and keep the AAB private.
+   hashes within each build. Keep the AAB private.
    The release workflow builds every desktop installer and update file into a
    **draft** release, then writes `latest.json`, `SHA256SUMS.txt` and the attestations. If a
    signature does not match the key in the app, or an update file is missing, that job fails
    and the draft must not be published (re-run it after fixing the cause).
-3. Check the draft: it has `latest.json`, a `.sig` next to each update file, and
+3. When the workflow's last job is done, attach the signed APK, Stockfish's and Maia's source archives
+   ([maia.md](maia.md)) and `Android-SHA256SUMS.txt`: phones look for the APK as soon as the release
+   is Latest. Check the draft: it has these, `latest.json`, a `.sig` next to each update file, and
    `SHA256SUMS.txt`. Optionally run **Actions → Update test → Run workflow** on the tag's commit
    first.
 4. **Publish** it with **Set as the latest release** ticked and **Set as a pre-release**
@@ -147,7 +152,9 @@ Tauri's updater signs update files with its own key pair
    minutes while GitHub starts serving it, checks it is for x.y.z with an update file of this
    release for every platform and that its `critical` and `required` flags match the version's
    CHANGELOG section, then downloads every file and checks its signature against the app's public key and
-   version. **If it fails, installed copies cannot update to this release**:
+   version, and that the phones' APK
+   is the one listed in `Android-SHA256SUMS.txt`, is this version and has our signature (if it is
+   missing, attach it and run the check again). **If it fails, installed copies cannot update to this release**:
    without `latest.json` they say nothing (it looks like being offline), and with a wrong one they
    are not offered x.y.z or refuse to install it. The message names the first problem. Fix it at
    once (a missing `latest.json`: re-run the release workflow's last job, which uploads it,

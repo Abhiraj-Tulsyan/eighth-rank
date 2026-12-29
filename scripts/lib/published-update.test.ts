@@ -9,6 +9,7 @@
  * file signed by the app's key for the announced version (`requireSignedVersion`).
  */
 import { execFile } from "node:child_process";
+import { createHash } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { tmpdir } from "node:os";
@@ -27,6 +28,8 @@ const LATEST = `${REPO}/releases/latest/download/latest.json`;
 const APPIMAGE = `8th.Rank_${VERSION}_amd64.AppImage`;
 const SETUP = `8th.Rank_${VERSION}_x64-setup.exe`;
 const MSI = `8th.Rank_${VERSION}_x64_en-US.msi`;
+const APK = `8th.Rank_${VERSION}_android.apk`;
+const APK_SUMS = "Android-SHA256SUMS.txt";
 const NAMES = [
   `8th.Rank_${VERSION}_aarch64.app.tar.gz`,
   `8th.Rank_${VERSION}_x64.app.tar.gz`,
@@ -124,6 +127,14 @@ function release(site: Site, key = testKey(), critical = false, required = false
     required,
   });
   site.latest = () => ({ status: 200, body: JSON.stringify(manifest) });
+  // Attached by hand, with sha256sum's own list of the two Android files.
+  const apk = Buffer.from("the phones' update\n");
+  const sum = createHash("sha256").update(apk).digest("hex");
+  site.files.set(`${FOLDER}/${APK}`, apk);
+  site.files.set(
+    `${FOLDER}/${APK_SUMS}`,
+    Buffer.from(`${sum}  ${APK}\n${"0".repeat(64)}  8th.Rank_${VERSION}_Stockfish-19-source.tar.gz\n`),
+  );
   return { key, manifest };
 }
 
@@ -199,7 +210,7 @@ describe("the published update check", () => {
     expect(result.files.map((f) => f.name).sort()).toEqual([...NAMES].sort());
     expect(site.hits.get(LATEST)).toBe(2);
     // Every file downloaded once, also those two entries share.
-    for (const name of NAMES) expect(site.hits.get(`/release-assets${FOLDER}/${name}`)).toBe(1);
+    for (const name of [...NAMES, APK]) expect(site.hits.get(`/release-assets${FOLDER}/${name}`)).toBe(1);
   });
 
   it("fails when latest.json is still missing after the wait", async () => {
@@ -317,6 +328,26 @@ describe("the published update check", () => {
     );
   });
 
+  it("fails when phones cannot update: no APK, no list of sums, or another APK than the listed one", async () => {
+    const cases: [string, Buffer | null, string][] = [
+      [APK, null, `${APK}: HTTP 404: phones cannot update`],
+      [APK, Buffer.from("the phones' upd"), `${APK} is not the file in ${APK_SUMS}`],
+      [APK_SUMS, null, `${APK_SUMS}: HTTP 404`],
+      [APK_SUMS, Buffer.from(`${"0".repeat(64)}  ${APK}\n`), `${APK} is not the file in ${APK_SUMS}`],
+      [APK_SUMS, Buffer.from(`${"0".repeat(64)}  my-${APK}\n`), `${APK_SUMS} has no line for ${APK}`],
+    ];
+    const site = await serve();
+    const { key } = release(site);
+    const good = new Map(site.files);
+    await expect(check(site, key.pubkey)).resolves.toMatchObject({ version: VERSION });
+    for (const [name, bytes, problem] of cases) {
+      site.files = new Map(good);
+      if (bytes) site.files.set(`${FOLDER}/${name}`, bytes);
+      else site.files.delete(`${FOLDER}/${name}`);
+      await expect(check(site, key.pubkey)).rejects.toThrow(problem);
+    }
+  });
+
   it("fails when a file was signed by another key than the app's", async () => {
     const site = await serve();
     const { key, manifest } = release(site);
@@ -381,7 +412,7 @@ describe("the published update check", () => {
     delete ordinary.manifest.critical;
     expect((await check(site, ordinary.key.pubkey, 0, changelogWith(false))).critical).toBe(false);
     // Nothing was downloaded for the two that failed.
-    expect(downloads(site)).toBe(NAMES.length);
+    expect(downloads(site)).toBe(NAMES.length + 2); // and the APK with its sums
     // A CHANGELOG without this version's section: not compared.
     expect((await check(site, ordinary.key.pubkey, 0, "# Changelog\n")).critical).toBe(false);
   });

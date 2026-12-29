@@ -2,7 +2,13 @@
 
 import { strict as assert } from "node:assert";
 import { execFileSync } from "node:child_process";
+import { createReadStream, mkdtempSync, rmSync, statSync } from "node:fs";
+import { createServer } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { _android as android, expect } from "@playwright/test";
+import reference from "../src-tauri/tests/fixtures/maia/reference.json" with { type: "json" };
+import { aLegalMove } from "./a-legal-move.mjs";
 import { checkAppFocus } from "./android-focus.mjs";
 import { capture } from "./android-screens.mjs";
 import { openAppPage } from "./android-webview.mjs";
@@ -35,8 +41,10 @@ const slow = (...args) =>
   execFileSync("adb", ["-s", serial, "shell", ...args], { encoding: "utf8", timeout: 90000 }).trim();
 const clear = () => {
   assert.equal(shell("pm", "clear", pkg), "Success");
-  // pm clear says Success before its clean-up is done: a "remove task" that came late killed
-  // the app launched right after it (#67). Wait until its broadcasts are delivered.
+  shell("appops", "reset", pkg); // pm clear keeps the permission to install.
+  // pm clear says Success before its clean-up is done (#67). One second later Android kills what
+  // runs of the app ("Destroy timeout of remove-task"), also an app that has just been opened.
+  shell("sleep", "2");
   slow("am", "wait-for-broadcast-idle");
 };
 const activity = `${pkg}/org.eighthrank.chess.MainActivity`;
@@ -56,6 +64,24 @@ function point(box, square, black, scale, frame) {
     Math.round(frame.x + (box.x + ((file + 0.5) * box.width) / 8) * scale),
     Math.round(frame.y + (box.y + ((rank + 0.5) * box.height) / 8) * scale),
   ];
+}
+const onTop = () => shell("dumpsys activity activities | grep ResumedActivity || true");
+// Looks now and then: a call to adb stops this program, and with it the download it serves.
+const installerOnTop = () => expect.poll(onTop, { timeout: 60000 }).toContain("packageinstaller");
+/** Presses a button of Android's installer, once it is on the screen. */
+async function tapInstaller(name) {
+  await installerOnTop();
+  // In front is not drawn yet: until then uiautomator finds an empty screen and writes no file.
+  let button;
+  const look = () => {
+    slow("rm -f /sdcard/screen.xml; uiautomator dump /sdcard/screen.xml");
+    const nodes = shell("cat /sdcard/screen.xml || true").match(/<node [^>]*>/g) ?? [];
+    button = nodes.find((node) => name.test(node.match(/ text="([^"]*)"/)[1]));
+    return button !== undefined;
+  };
+  await expect.poll(look, { timeout: 60000, message: `Android's installer shows ${name}` }).toBe(true);
+  const [left, top, right, bottom] = button.match(/bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"/).slice(1);
+  shell("input", "tap", `${(+left + +right) >> 1}`, `${(+top + +bottom) >> 1}`);
 }
 let casesRun = 0;
 async function exercise(name, run) {
@@ -474,6 +500,57 @@ await exercise("native Stockfish, move, variation, back and stop", async ({ p, c
   await click("Play");
   await expect.poll(engine).toBe("");
   await expect(p.getByTestId("move-strip")).toBeEmpty();
+});
+// The network that ships with the app, run by the phone itself (docs/maia.md).
+await exercise("Maia plays, is saved and goes on after a restart", async ({ p, click, touch, restart }) => {
+  // It answers as the original Maia code did (scripts/maia/reference.py), on this processor too.
+  const asked = reference.map((r) => ({ fens: r.fens, moves: Object.keys(r.moves), rating: r.rating }));
+  const chances = await p.evaluate(
+    (questions) => Promise.all(questions.map((q) => window.__TAURI_INTERNALS__.invoke("maia_answer", q))),
+    asked,
+  );
+  assert.equal(chances.length, 20);
+  for (const [i, original] of reference.entries())
+    for (const [j, [move, chance]] of Object.entries(original.moves).entries())
+      assert(Math.abs(chances[i].moves[j] - chance) < 0.002, `${original.name}: ${move}`);
+  // On one thread: without RTEN_NUM_THREADS (MainActivity.kt) it takes one for every core.
+  const threads = shell(`run-as ${pkg} sh -c 'cat /proc/$(pidof ${pkg})/task/*/comm'`).split(/\r?\n/);
+  assert.deepEqual(
+    threads.filter((name) => name.startsWith("rten")),
+    ["rten-0"],
+  );
+  await click("Computer");
+  const dialog = p.getByRole("dialog", { name: "Play the computer" });
+  await expect(dialog).toHaveCSS("opacity", "1");
+  await dialog.getByText("White", { exact: true }).click();
+  await shot(p, "40-new-game-stockfish");
+  await dialog.getByText("Maia", { exact: true }).click();
+  await expect(dialog.getByTestId("level-description")).toHaveText("1000");
+  await shot(p, "41-new-game-maia");
+  await click("Start game");
+  await expect(dialog).toHaveCount(0);
+  let screen = p;
+  const played = () => screen.getByTestId("move-strip").getByRole("button");
+  const answers = (count) => expect(played()).toHaveCount(count, { timeout: 18000 });
+  const sans = async () =>
+    (await played().allTextContents()).map((text) => text.replace(/^\d+\.+/, "").trim()); // "1.e4"
+  await touch("e2", "e4");
+  await answers(2);
+  await touch(...aLegalMove(await sans()));
+  await answers(4);
+  await fits(p);
+  await shot(p, "42-game-against-maia");
+  const moves = await sans();
+  screen = await restart();
+  await screen.getByRole("button", { name: "Games", exact: true }).click();
+  const saved = screen.getByRole("button", { name: /Maia 1000/ });
+  await expect(saved).toBeVisible();
+  await shot(screen, "43-games");
+  await saved.click();
+  await expect.poll(sans).toEqual(moves);
+  await touch(...aLegalMove(moves), screen);
+  await answers(6);
+  return screen;
 });
 await exercise("Analysis header stays fixed as Stockfish updates", async ({ p, click, touch }) => {
   await click("Analysis");
@@ -1094,9 +1171,16 @@ await exercise("Android report preview never sends a report", async ({ p, click,
   await click("Back to Settings");
   await part("Updates").click();
   await click("Check for updates");
-  await expect(p.getByText(/preview updates by installing/)).toBeVisible();
+  // This build asks 127.0.0.1, where only the update's own test answers.
+  await expect(p.getByText("Could not check for an update. Try again.")).toBeVisible();
   await click("Back to Settings");
   await part("Help and about").click();
+  for (const engine of ["Stockfish 19", "Maia-3 5M"]) {
+    await p.getByText(engine, { exact: true }).scrollIntoViewIfNeeded();
+    await expect(p.getByText(engine, { exact: true })).toBeInViewport({ ratio: 1 });
+  }
+  await fits(p);
+  await shot(p, "41-engines");
   await button("Report an issue").scrollIntoViewIfNeeded();
   await shot(p, "41-support");
   await click("Report an issue");
@@ -1756,5 +1840,158 @@ await exercise(
     return reopened;
   },
 );
+
+// The APK from GitHub installs the next one itself (UpdatesPlugin.kt). This computer stands in for
+// GitHub, where the test build looks for it (src-tauri/src/online/android_release.rs): the newer
+// version is this same app again, which Android takes as an update.
+await exercise("Update from inside the app keeps the games", async ({ p, click, restart }) => {
+  const dir = mkdtempSync(join(tmpdir(), "eighth-rank-update-"));
+  // The file it was installed from, when the caller has it (android-emulators.sh): GitHub's
+  // emulators lose the adb connection now and then while 250 MB are copied from the phone.
+  const apk = process.env.ANDROID_APK || join(dir, "app.apk");
+  if (!process.env.ANDROID_APK) {
+    const installed = shell("pm", "path", pkg).replace("package:", "");
+    execFileSync("adb", ["-s", serial, "pull", installed, apk], { timeout: 60000 });
+  }
+  const { size } = statSync(apk);
+  let answer = "missing";
+  let downloads = 0;
+  let checks = 0;
+  let held = 0; // This check waits for release().
+  let release;
+  let rest; // Sends the second half of a "silent" download.
+  const server = createServer((request, response) => {
+    if (request.url === "/latest/download/latest.json") {
+      release = () => response.end('{"version":"99.0.0"}');
+      if (++checks !== held) release();
+      return;
+    }
+    downloads++;
+    if (request.url !== "/download/v99.0.0/8th.Rank_99.0.0_android.apk" || answer === "missing")
+      return response.writeHead(404).end();
+    if (answer === "broken") return response.writeHead(200, { "Content-Length": 5000 }).end("x".repeat(5000));
+    response.writeHead(200, { "Content-Length": size });
+    if (answer === "whole") return createReadStream(apk).pipe(response);
+    // Half of it, then the line is cut, or stays silent until the test sends the rest.
+    rest = () => createReadStream(apk, { start: (size >> 1) + 1 }).pipe(response);
+    createReadStream(apk, { end: size >> 1 })
+      .on("end", () => answer === "cut" && response.destroy())
+      .pipe(response, { end: false });
+  });
+  await new Promise((ready) => server.listen(18428, "127.0.0.1", ready));
+  adb("reverse", "tcp:18428", "tcp:18428");
+  try {
+    await p.evaluate(() =>
+      window.__TAURI_INTERNALS__.invoke("games_save", {
+        input: {
+          id: null,
+          mode: "two_player",
+          status: "finished",
+          white: "Asha",
+          black: "Ben",
+          plyCount: 2,
+          engineSetupJson: '{"opponent":"friend"}',
+          startFen: null,
+          termination: "White resigned",
+          result: "0-1",
+          pgn: '[Result "0-1"]\n\n1. e4 e5 0-1',
+        },
+      }),
+    );
+    await click("Settings");
+    await p.getByRole("navigation", { name: "Settings" }).getByRole("button", { name: "Updates" }).click();
+    await click("Check for updates");
+    await click("Update");
+    const dialog = p.getByRole("dialog", { name: "Update 8th Rank" });
+    const sessions = () =>
+      shell(`dumpsys package installs | sed -E '/^(Historical|Finalized)/,$d' | grep -c "${pkg}" || true`);
+    for (const [next, reason] of [
+      ["missing", "The download stopped. Check your connection."],
+      ["cut", "The download stopped. Check your connection."],
+      ["broken", "Android did not install the update."],
+    ]) {
+      if (next !== "missing") {
+        answer = next;
+        const before = downloads;
+        await dialog.getByRole("button", { name: "Try again" }).click();
+        await expect.poll(() => downloads).toBe(before + 1);
+      }
+      await expect(dialog.getByRole("alert")).toHaveText(reason, { timeout: 60000 });
+      assert.equal(sessions(), "0", `${next}: nothing of it stays on the phone`);
+    }
+    await shot(p, "95-update-failed");
+    answer = "silent";
+    await dialog.getByRole("button", { name: "Try again" }).click();
+    await expect(dialog.getByRole("status")).toContainText(/^Downloading, [45]\d%/, { timeout: 60000 });
+    await shot(p, "95-update-downloading");
+    await dialog.getByRole("button", { name: "Cancel" }).click();
+    await expect(p.getByRole("dialog")).toHaveCount(0);
+    // What still comes of a cancelled download is thrown away: Android never gets it.
+    rest();
+    await expect.poll(sessions, { timeout: 30000 }).toBe("0");
+    await p.waitForTimeout(3000);
+    assert.equal(sessions(), "0", "nothing of a cancelled update stays on the phone");
+    assert.match(onTop(), new RegExp(pkg.replaceAll(".", "\\.")), "Android asks nothing after a Cancel");
+
+    // Cancelled while it still looks (each update looks twice), nothing is downloaded after it.
+    const before = downloads;
+    held = checks + 2;
+    await click("Update");
+    await expect.poll(() => checks).toBe(held);
+    await dialog.getByRole("button", { name: "Cancel" }).click();
+    await expect(p.getByRole("dialog")).toHaveCount(0);
+    release();
+    await p.waitForTimeout(3000);
+    assert.equal(downloads, before, "a cancelled update downloads nothing");
+
+    // Android's question is left for the home screen and the app opened by its icon: Android closes
+    // the question without an answer. It can be shown again, and a No to it closes the window.
+    // Android 11 closes the app with its first question. Android 10 keeps a No to its first warning
+    // to itself: the window stays, with the question to show again.
+    const sdk = Number(shell("getprop", "ro.build.version.sdk"));
+    answer = "whole";
+    await click("Update");
+    await installerOnTop();
+    if (sdk !== 30) {
+      shell("input", "keyevent", "KEYCODE_HOME");
+      launch();
+      await expect.poll(onTop).toContain(pkg);
+      await shot(p, "95-update-question");
+      await dialog.getByRole("button", { name: "Show Android's question" }).click();
+      await tapInstaller(/^Cancel$/i);
+      await expect.poll(onTop).toContain(pkg);
+      if (sdk === 29) await dialog.getByRole("button", { name: "Close" }).click();
+      await expect(p.getByRole("dialog")).toHaveCount(0);
+    }
+
+    // Android asks once whether the app may install (tried by hand: docs/android.md). Then, from
+    // Android 12, it installs without a word; before, it asks each time.
+    shell("appops", "set", pkg, "REQUEST_INSTALL_PACKAGES", "allow");
+    const allowed = await restart();
+    const state = () => shell(`dumpsys package ${pkg} | grep -E "lastUpdateTime|installerPackageName"`);
+    const old = state();
+    const pid = shell("pidof", pkg);
+    await allowed.getByRole("button", { name: /Settings$/ }).click();
+    await allowed
+      .getByRole("navigation", { name: "Settings" })
+      .getByRole("button", { name: "Updates" })
+      .click();
+    await allowed.getByRole("button", { name: "Update", exact: true }).click();
+    if (sdk < 31) await tapInstaller(/^(Update|Install)$/i);
+    await expect.poll(state, { timeout: 120000 }).not.toBe(old);
+    assert.match(state(), new RegExp(`installerPackageName=${pkg.replaceAll(".", "\\.")}`));
+    await expect.poll(() => shell(`pidof ${pkg} || true`), { timeout: 15000 }).not.toBe(pid);
+    const reopened = await restart();
+    await reopened.getByRole("button", { name: "Games", exact: true }).click();
+    await reopened.getByRole("button", { name: "Local Friend", exact: true }).click();
+    await expect(reopened.getByText(/Asha/).first()).toBeVisible();
+    return reopened;
+  } finally {
+    adb("reverse", "--remove", "tcp:18428");
+    server.closeAllConnections();
+    server.close();
+    rmSync(dir, { recursive: true });
+  }
+});
 
 assert(casesRun > 0, `No Android test matched ${process.env.ANDROID_CASE}`);

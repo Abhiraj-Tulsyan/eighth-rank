@@ -532,7 +532,11 @@ connected.
 - A student's `Attempt {round, step, seq, action}` carries a UCI move or a
   request for a hint. Only the authenticated seat can advance its game.
   The teacher app ignores stale rounds, repeated sequences, mismatched
-  steps and expired attempts. A private answer echoes the sequence and
+  steps and expired attempts. A student's clock starts when the round's
+  message arrives, and an answer takes time to travel, so a move still counts
+  for one second after the teacher's clock reaches zero. Only then does the
+  round end, unless the teacher ends it sooner. A hint request gets no extra
+  second. A private answer echoes the sequence and
   step and contains only the verdict and any scripted reply. The first hint
   reveals a square and the second an arrow. Each permission change advances
   the seat's grant number, invalidating outstanding hint requests.

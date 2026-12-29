@@ -749,6 +749,9 @@ describe("the online game", () => {
       vi.setSystemTime(e4 + 601_000); // 10+0: Black's deadline is 600.5 s after e4
       await act(async () => store().claimFlag());
       await settle();
+      // The claim is not in the log; a draw offer stamped after the deadline is, and shows the flag.
+      fireEvent.click(screen.getByTestId("online-offer-draw"));
+      await settle();
       expect(screen.getByTestId("online-pending")).toHaveTextContent(
         "Your friend ran out of time. Waiting for their app to confirm.",
       );
@@ -791,6 +794,26 @@ describe("the online game", () => {
     fireEvent.click(within(picker).getByRole("button", { name: /queen/i }));
     await settle();
     expect(hooks.sent().at(-1)).toMatchObject({ type: "move", uci: "a7b8q" });
+  });
+
+  it("the choice of a promotion's piece closes when the game ends under it", async () => {
+    await openApp();
+    await startGame();
+    for (const [mine, theirs] of [
+      [["b2", "b4"], "a7a5"],
+      [["b4", "a5"], "b7b6"],
+      [["a5", "b6"], "a8a7"],
+      [["b6", "a7"], "h7h6"],
+    ] as const) {
+      await move(mine[0], mine[1]);
+      await friendDoes(() => hooks.friendMove(theirs));
+    }
+    await move("a7", "b8");
+    const picker = () => screen.queryByRole("dialog", { name: /promot/i });
+    await waitFor(() => expect(picker()).toBeInTheDocument());
+    await friendDoes(() => hooks.friendResigns());
+    expect(await screen.findByTestId("game-over")).toHaveTextContent("You won!");
+    await waitFor(() => expect(picker()).not.toBeInTheDocument());
   });
 
   it("the boards differ: the game stops with why, diagnostics at hand, no rematch", async () => {

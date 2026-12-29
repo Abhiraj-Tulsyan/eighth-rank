@@ -511,7 +511,7 @@ export function confirmedEnd(session: GameFacts, before: string | null): string 
 }
 
 /** A game is going on (not over, the room open). */
-const inProgress = (session: Session): boolean => session.ended === null && !isFinal(session);
+export const inProgress = (session: Session): boolean => session.ended === null && !isFinal(session);
 
 /** An online game is being played on any board (shown or not): updates wait for it. */
 export function onlineGameInProgress(s: Pick<OnlineStore, "boards">): boolean {
@@ -615,17 +615,14 @@ export function chatWithLog(
   inView: boolean,
 ): ChatState {
   const known = new Set(chat.lines.map((l) => l.id));
-  let unread = chat.unread;
   const lines: ChatLine[] = [];
   const mineSeqs = new Set<number>();
   for (const e of entries) {
     if (e.message.type !== "chat") continue;
     if (e.mine) mineSeqs.add(e.seq);
     if (e.message.text === "") continue;
-    const id = `${game}:${e.mine ? "you" : "friend"}:${e.seq}`;
-    if (!e.mine && !known.has(id) && !inView) unread += 1;
     lines.push({
-      id,
+      id: `${game}:${e.mine ? "you" : "friend"}:${e.seq}`,
       game,
       mine: e.mine,
       text: e.message.text,
@@ -638,11 +635,13 @@ export function chatWithLog(
     ...chat.lines.filter((l) => l.game < game || (l.game === game && !fresh.has(l.id))),
     ...lines,
     ...chat.lines.filter((l) => l.game > game),
-  ];
+  ].slice(-CHAT_KEEP);
+  // Only a line kept can be new: one that scrolled out long ago comes again with every log.
+  const unseen = inView ? [] : all.filter((l) => !l.mine && !known.has(l.id));
   return {
     ...chat,
-    lines: all.slice(-CHAT_KEEP),
-    unread,
+    lines: all,
+    unread: chat.unread + unseen.length,
     pending: chat.pending.filter((p) => !(p.game === game && p.seq !== null && mineSeqs.has(p.seq))),
   };
 }
@@ -716,10 +715,13 @@ function withLog(
   inView: boolean,
 ): Session {
   const { log, unstamped } = readLog(entries, session.role);
-  // What we sent is in the log now: by its number, or (a move) by its ply.
+  // What we sent is in the log now: by its number, or (a move) by its ply. A flag claim never is:
+  // it has done its work once the horizon moved, and the next one may go (this one came too early,
+  // or a move had come in time).
   const mine = entries.filter((e) => e.mine);
   const local = session.local.filter(
     (p) =>
+      (p.body.type !== "flagClaim" || horizon === session.horizon) &&
       !mine.some(
         (e) =>
           (p.seq !== null && e.seq === p.seq) ||
@@ -1201,7 +1203,10 @@ export const useOnlineStore = create<OnlineStore>()((set, get) => {
         else if (get().dialogGame === null) adopt(id, 0, flow);
       } catch (err) {
         if (get().flow !== flow) return;
-        set({ create: { step: "failed", message: message(err) } });
+        const { kind, message: text } = errorOf(err);
+        set({ create: { step: "failed", message: text } });
+        // Too old since the window opened (a phone): the gate says so, with Update.
+        if (kind === "update") void get().checkGate();
       }
     },
 
@@ -1242,6 +1247,7 @@ export const useOnlineStore = create<OnlineStore>()((set, get) => {
         // A typing mistake Rust caught (the box catches them first, with the same rule).
         if (kind === "invalidInput") set({ join: { step: "form", error: codeHint({ kind: "typo" }) } });
         else set({ join: { step: "failed", code: reading.code, message: text } });
+        if (kind === "update") void get().checkGate();
       }
     },
 

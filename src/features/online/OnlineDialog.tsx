@@ -66,7 +66,7 @@ function Refused() {
  * (the time, your colour, the code to send) or Join a game (the code, then
  * "5+3, you play Black" and Join). The dialog closes when the game starts.
  */
-export function OnlineDialog({ phone = false }: { phone?: boolean }) {
+export function OnlineDialog({ phone = false, onUpdate }: { phone?: boolean; onUpdate?: () => void }) {
   const sharing = useFamily(allowed);
   const opened = useOnlineStore((s) => s.dialogOpen);
   const close = useOnlineStore((s) => s.closeDialog);
@@ -100,7 +100,19 @@ export function OnlineDialog({ phone = false }: { phone?: boolean }) {
                   ? gate.gate.reason
                   : gateMessage(gate.gate)}
             </Alert>
-            <Button onClick={() => void useOnlineStore.getState().checkGate()}>Retry</Button>
+            {gate.kind === "refused" && gate.gate.kind === "updateNeeded" ? (
+              <Button
+                leftSection={<IconDownload size={16} />}
+                onClick={() => {
+                  close(); // an open dialog counts as playing, which an update never interrupts
+                  onUpdate?.();
+                }}
+              >
+                Update
+              </Button>
+            ) : (
+              <Button onClick={() => void useOnlineStore.getState().checkGate()}>Retry</Button>
+            )}
           </Stack>
         ) : (
           <Refused />

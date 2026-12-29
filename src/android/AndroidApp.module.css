@@ -878,6 +878,14 @@
   width: min(48%, 152px);
   flex-shrink: 0;
 }
+.credits {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
 .help > * {
   display: flex;
   align-items: center;
@@ -1168,6 +1176,15 @@
 }
 .app [data-board-top]:has(.hint) .engineLabel {
   display: none;
+}
+/* No room for Maia and its rating beside "Show where"; on the narrowest phones, "Hint" leaves the rating. */
+.app [data-board-top]:has(.hint[data-where]) .mode[data-maia] {
+  display: none;
+}
+@media (max-width: 345px) {
+  .app [data-board-top]:has(.hint) .maiaLabel {
+    display: none;
+  }
 }
 .app [data-board-page="play"]:has(.clock) {
   --room: 136px;

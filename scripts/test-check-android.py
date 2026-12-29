@@ -34,6 +34,32 @@ class AndroidChecks(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, 'Online reconnect'):
                     checks['check_backup'](main)
 
+    def test_only_the_apk_updates_itself(self):
+        both = ['REQUEST_INSTALL_PACKAGES', 'UPDATE_PACKAGES_WITHOUT_USER_ACTION']
+        answer = b'dex org.eighthrank.chess.UPDATE_ANSWER. more'
+        for name, permissions, codes, apk, play in (
+            ('all of it', both, [b'dex', answer], True, False),
+            ('none of it', [], [b'dex', b'dex'], False, True),
+            ('one permission', both[:1], [answer], False, False),
+            ('the other permission', both[1:], [answer], False, False),
+            ('only the code', [], [answer], False, False),
+            ('only the permissions', both, [b'dex'], False, False),
+            ('no code at all', [], [], False, False),
+        ):
+            manifest = ET.Element('manifest')
+            for permission in ['INTERNET', *permissions]:
+                ET.SubElement(manifest, 'uses-permission', {android + 'name': 'android.permission.' + permission})
+            with ZipFile(BytesIO(), 'w') as archive:
+                for i, code in enumerate(codes):
+                    archive.writestr(f'base/dex/classes{i or ""}.dex', code)
+                for wanted, good in ((True, apk), (False, play)):
+                    with self.subTest(package=name, wanted=wanted):
+                        if good:
+                            checks['check_update']('package', manifest, archive, wanted)
+                        else:
+                            with self.assertRaisesRegex(ValueError, 'update'):
+                                checks['check_update']('package', manifest, archive, wanted)
+
     def test_one_puzzle_asset_shared_across_abis(self):
         for prefix in ('', 'base/'):
             for case in ('ok', 'missing', 'duplicate', 'different', 'embedded'):
@@ -50,6 +76,26 @@ class AndroidChecks(unittest.TestCase):
                     else:
                         with self.assertRaisesRegex(ValueError, 'puzzle'):
                             checks['check_puzzles'](archive, prefix, source)
+
+    def test_one_maia_model_with_its_licence(self):
+        model, licence = b'test model', b'test licence'
+        for prefix in ('', 'base/'):
+            for case in ('ok', 'missing', 'duplicate', 'different', 'embedded', 'no licence', 'other licence'):
+                with self.subTest(prefix=prefix, case=case), ZipFile(BytesIO(), 'w') as archive:
+                    if case != 'missing':
+                        archive.writestr(prefix + 'assets/maia3-5m.onnx', b'wrong' if case == 'different' else model)
+                    if case == 'duplicate':
+                        archive.writestr(prefix + 'assets/extra/maia.onnx', model)
+                    if case != 'no licence':
+                        archive.writestr(prefix + 'assets/maia3-5m-LICENSE.txt',
+                                         b'wrong' if case == 'other licence' else licence)
+                    archive.writestr(prefix + 'lib/x86_64/libeighth_rank_lib.so',
+                                     b'ELF' + (model if case == 'embedded' else b''))
+                    if case == 'ok':
+                        checks['check_maia'](archive, prefix, model, licence)
+                    else:
+                        with self.assertRaisesRegex(ValueError, 'Maia'):
+                            checks['check_maia'](archive, prefix, model, licence)
 
     # Expected values from Stockfish 19's Makefile (UNIVERSAL_ARCHES, and each
     # level compiled in namespace Stockfish_<level with - as _>), the Itanium C++

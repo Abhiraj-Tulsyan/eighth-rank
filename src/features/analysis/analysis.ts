@@ -726,7 +726,9 @@ export function startAnalysis(deps: AnalysisDeps): () => void {
     useGameStore.subscribe((s) => {
       if (s.gameSerial !== lastSerial) {
         lastSerial = s.gameSerial;
-        set({ evals: {}, judgements: {} }); // a different game
+        // A different game. One played on from a take-back after its end keeps its marks.
+        const kept = s.game.moves.length > 0 && s.game.moves.every((m, i) => m === lastGame.moves[i]);
+        if (!kept) set({ evals: {}, judgements: {} });
         searchedForMarks.clear();
       }
       if (s.game === lastGame) return;

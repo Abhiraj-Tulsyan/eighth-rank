@@ -4,6 +4,47 @@ All notable changes are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org).
 
+## [Unreleased]
+
+### Added
+
+- Play Maia, a computer opponent that plays like people: choose Stockfish or Maia when you start
+  a game, and for Maia a rating from 600 to 2600. It makes the moves, and the mistakes, that
+  players of that rating make, and it does not always answer the same way. It works offline, on
+  computers and on Android. Stockfish still gives the eval bar, the hints and the move feedback.
+- On Android, the app from GitHub updates itself: Update downloads the new version and Android
+  installs it, with your games and settings kept. Android asks for your permission the first time.
+  This works from this version on, so install this one from GitHub once more yourself. The app
+  from Google Play still updates through Google Play.
+
+### Fixed
+
+- On Android, when your version is too old for online games and sessions, the message has an
+  Update button. Before, it only had Retry, which could not help.
+- On Android, when Stockfish could not start or stopped during a game, a new game or a take-back
+  starts it again. Before, the message went away and the computer never moved.
+- On Android, a hint is only for the position you asked it in: it goes when you move, open another
+  game or leave Play. Before, it could appear in another saved game that you opened.
+- On Android, Hint now says so when Stockfish is not running. Before, Show where could stay grey.
+- Online, a friend whose time runs out loses on time, also when they have left for good. Before,
+  the game could go on waiting for them. The result also stays when you close 8th Rank and open
+  it again while your friend is away.
+- When the result of an online game could not be saved, it is tried again, also when you leave the
+  board or start a rematch, and 8th Rank tells you and offers Retry save. A game you open again
+  after a restart keeps its day in Games.
+- Online, old messages of a long chat no longer count as unread again, and the choice of a
+  promotion piece closes when the game ends.
+- Taking back a move after a game against the computer has ended keeps the finished game in Games.
+  Playing on is a new game. Before, the result was lost.
+- A game you delete in Games no longer comes back when a move of it was just being saved.
+- When a game could not be saved, you can try again from its own board.
+- My puzzles: a page left open overnight counts the puzzles due today, and a move the engine could
+  not check no longer counts as wrong.
+- Sessions: an answer in the last moment of a puzzle round counts, also on a slow connection, and
+  students with the same name are told apart everywhere.
+- When a setting cannot be saved, it goes back to what was saved last, and a newer change to it stays.
+- The backup made before an update is kept, also when the computer's clock was set back.
+
 ## [0.9.8] — 2026-12-23
 
 ### Fixed

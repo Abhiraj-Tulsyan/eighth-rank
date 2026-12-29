@@ -391,6 +391,8 @@ export function installE2eMocks(): void {
       const people = [{ id: 0, name: "Asha" }];
       if (joining) people.push({ id: 1, name: "Ravi" });
       else if (params.get("class") === "two") people.push({ id: 1, name: "Ravi" }, { id: 2, name: "Meera" });
+      else if (params.get("class") === "same-name")
+        people.push({ id: 1, name: "Ravi" }, { id: 2, name: "Ravi" });
       if (!joining && params.get("class") === "full") {
         for (let id = 1; id <= MAX_STUDENTS; id++) people.push({ id, name: `Student ${id}` });
       }
@@ -496,6 +498,19 @@ export function installE2eMocks(): void {
         ? [{ id: 2, name: "Second Engine", path: "/engines/second", isBundled: false, optionsJson: "{}" }]
         : []),
     ],
+    // Maia: 60 of 100 people play the last legal move, 25 the one before it, 15 the third last
+    // (the test Stockfish plays the first one, so the two are easy to tell apart).
+    // `?maia=missing`: its file is not there.
+    maiaAnswer: ({ moves }) => {
+      if (params.get("maia") === "missing")
+        throw new Error("Maia's file cannot be read. Install 8th Rank again. (No such file)");
+      return {
+        moves: moves.map((_, i) => [0.6, 0.25, 0.15][moves.length - 1 - i] ?? 0),
+        win: 0.5,
+        draw: 0.1,
+        loss: 0.4,
+      };
+    },
     gamesSave: ({ input }) => {
       if (failResult && input.status === "finished") {
         failResult = false;

@@ -20,6 +20,7 @@ import {
   IconWorld,
 } from "@tabler/icons-react";
 import { useEffect, useMemo, useState } from "react";
+import { RetrySave } from "@/app/AppProviders";
 import { useAppStore } from "@/app/appStore";
 import logoUrl from "@/assets/logo.svg";
 import { hintReady, useAnalysisStore, useEngineHelp } from "@/features/analysis/analysis";
@@ -60,6 +61,7 @@ import { startOnlineService } from "@/features/online/onlineService";
 import { boardsShown, onlineGameInProgress, shownState, useOnlineStore } from "@/features/online/onlineStore";
 import { ComputerGameDialog } from "@/features/play/ComputerGameDialog";
 import { FriendGameDialog } from "@/features/play/FriendGameDialog";
+import { maiaName } from "@/features/play/maia";
 import { PuzzlesPage } from "@/features/puzzles/PuzzlesPage";
 import { useClassroom } from "@/features/sessions/classroom";
 import { SessionsPage } from "@/features/sessions/SessionsPage";
@@ -75,6 +77,7 @@ import { OnlineAlerts } from "./OnlineAlerts";
 import { PhoneAnalysis, usePhoneAnalysis } from "./PhoneAnalysis";
 import { PhoneLearn } from "./PhoneLearn";
 import { EvaluationSwitches, FeedbackReminder, PhoneSettings, reminderOnLaunch } from "./PhoneSettings";
+import { PhoneUpdate, updatePhone } from "./PhoneUpdate";
 import { requestUpdate } from "./phoneServices";
 import { SavedGames } from "./SavedGames";
 import { usePhoneOpponent } from "./usePhoneOpponent";
@@ -173,7 +176,7 @@ function Play({ analyse }: { analyse: () => void }) {
   if (onlineEnabled && ((joining && !board) || phase !== "idle"))
     return (
       <div className={classes.online}>
-        <SessionsPage studentOnly onBack={() => setJoining(false)} />
+        <SessionsPage studentOnly onBack={() => setJoining(false)} onUpdate={updatePhone} />
       </div>
     );
   if (!board) return <LocalBoard join={() => setJoining(true)} analyse={analyse} />;
@@ -307,6 +310,10 @@ function LocalBoard({ analyse, join }: { analyse: () => void; join: () => void }
   const analysePosition =
     computer && (showEvalBar || linesOn || (!hidden && (showMoveFeedback || analysis.hintStep > 0)));
   const failed = usePhoneAnalysis(analysePosition);
+  // A hint is for the position it was asked in. The analysis takes it back on a move, but it is not
+  // there to see another saved game being opened, nor when Stockfish could not start.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `game` is what the hint belongs to
+  useEffect(() => () => useAnalysisStore.setState({ hintStep: 0 }), [game]);
   // Follow the displayed position, including when stepping through the game.
   const line = useMemo(() => game.moves.slice(0, base.ply).map((move) => move.uci), [game.moves, base.ply]);
   useEngineHelp(analysePosition, game.startFen, line, base.fen, linesOn ? engineLineCount : 1);
@@ -360,14 +367,22 @@ function LocalBoard({ analyse, join }: { analyse: () => void; join: () => void }
   const step = canHint ? analysis.hintStep : 0;
   const best = analysis.fen === shown.fen ? analysis.lines[0] : undefined;
   const hintMove = hintReady(best, analysis.finished) ? best.pv[0] : undefined;
-  // The time limit ended this position's search before its first line: no hint to give.
-  const noHint = step > 0 && !hintMove && analysis.fen === shown.fen && analysis.timeUp !== null;
+  // No hint to give: Stockfish is not running (a game against Maia goes on without it), or the time
+  // limit ended this position's search before its first line.
+  const noHint =
+    step === 0 || hintMove
+      ? null
+      : analysis.status === "error" || failed
+        ? "No hint: Stockfish is not running."
+        : analysis.fen === shown.fen && analysis.timeUp !== null
+          ? "Time's up: no move found."
+          : null;
   const safety = useMemo(
     () => (visibleComputer && showSafetyView ? safetyView(shown.fen, store.playerColor) : null),
     [visibleComputer, showSafetyView, shown.fen, store.playerColor],
   );
   // History and engine suggestions are views, never targets for game actions.
-  // Taking back a move in a finished game would also erase its result.
+  // No take back once a game is over: Analyse opens its moves.
   const liveGame = !practice && shown.live && !outcome && total > 0;
   const canUndo = computer && liveGame && !(total === 1 && store.playerColor === "black");
   useEffect(() => {
@@ -488,7 +503,11 @@ function LocalBoard({ analyse, join }: { analyse: () => void; join: () => void }
                   />
                 )}
                 {saveError && <Alert color="red">{saveError}</Alert>}
-                {store.engineError && <Alert color="red">{store.engineError}</Alert>}
+                {store.engineError && (
+                  <Alert color="red" title="The computer could not move">
+                    {store.engineError}
+                  </Alert>
+                )}
                 {failed && <Alert color="red">Stockfish analysis could not start.</Alert>}
               </>
             )
@@ -512,11 +531,7 @@ function LocalBoard({ analyse, join }: { analyse: () => void; join: () => void }
                     ? describeOutcome(outcome)
                     : store.thinking
                       ? "Thinking…"
-                      : noHint
-                        ? "Time's up: no move found."
-                        : pos.turn === "white"
-                          ? "White to move"
-                          : "Black to move"}
+                      : (noHint ?? (pos.turn === "white" ? "White to move" : "Black to move"))}
               </strong>
             )}
             {computer && !(outcome && shown.live) ? (
@@ -524,6 +539,7 @@ function LocalBoard({ analyse, join }: { analyse: () => void; join: () => void }
                 {canHint && step < 2 && !noHint && (
                   <Button
                     className={classes.hint}
+                    data-where={step === 1 || undefined}
                     size="compact-xs"
                     variant="light"
                     disabled={step === 1 && !hintMove}
@@ -537,8 +553,17 @@ function LocalBoard({ analyse, join }: { analyse: () => void; join: () => void }
                     {evalBarState(meter).label}
                   </span>
                 )}
-                <span className={classes.mode}>
-                  <span className={classes.engineLabel}>Stockfish 19 · </span>L{store.level}
+                <span className={classes.mode} data-maia={store.maia !== null || undefined}>
+                  {store.maia === null ? (
+                    <>
+                      <span className={classes.engineLabel}>Stockfish 19 · </span>L{store.level}
+                    </>
+                  ) : (
+                    <>
+                      <span className={classes.maiaLabel}>Maia </span>
+                      {store.maia}
+                    </>
+                  )}
                 </span>
                 <ActionIcon
                   className={classes.gameSettings}
@@ -687,7 +712,12 @@ function LocalBoard({ analyse, join }: { analyse: () => void; join: () => void }
               )}
               {outcome && shown.live && closed !== store.gameSerial ? (
                 <GameOverCard
-                  text={gameOverText(outcome, computer, store.playerColor, "Stockfish")}
+                  text={gameOverText(
+                    outcome,
+                    computer,
+                    store.playerColor,
+                    store.maia === null ? "Stockfish" : maiaName(store.maia),
+                  )}
                   onClose={() => setClosed(store.gameSerial)}
                   onAnalyse={openAnalysis}
                   playAgainLabel="Rematch"
@@ -708,6 +738,7 @@ function LocalBoard({ analyse, join }: { analyse: () => void; join: () => void }
         {saveError ? (
           <Stack>
             <Text size="sm">Going Home will lose your unsaved changes.</Text>
+            <RetrySave />
             <Button onClick={() => setConfirmHome(false)}>Stay</Button>
             <Button
               variant="light"
@@ -929,7 +960,8 @@ export function AndroidApp() {
           {ask && <AgeQuestion />}
           {!ask && reminder && <FeedbackReminder reminder={reminder} close={() => setReminder(null)} />}
           {onlineEnabled && <OnlineAlerts playing={page === "Play"} openPlay={() => setPage("Play")} />}
-          {onlineEnabled && <OnlineDialog phone />}
+          {onlineEnabled && <OnlineDialog phone onUpdate={updatePhone} />}
+          <PhoneUpdate />
           <main data-android-page={page.toLowerCase()}>
             <ErrorBoundary resetKey={page}>
               {page === "Play" && <Play analyse={() => setPage("Analysis")} />}

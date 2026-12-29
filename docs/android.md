@@ -37,7 +37,15 @@ each loads on 16 KiB memory pages. Run the Stockfish check (see below) on the
 two `libstockfish.so` files from the APK. Record the
 Android source commit with the release. Keep private keys, passwords and the
 Play bundle out of public downloads. Attach the signed APK, corresponding
-Stockfish source archive and Android checksums to the GitHub draft.
+Stockfish source archive, Maia's source archive (see [maia.md](maia.md)) and Android checksums to
+the GitHub draft. The Published update check needs the APK and its checksum; no check notices when
+a source archive is missing.
+
+Google Play shows no attachments. Its description must say where the source is: 8th Rank, Stockfish
+(GPL-3.0) and Maia (AGPL-3.0), with the link
+https://github.com/Abhiraj-Tulsyan/eighth-rank/releases. The app's Help and about names both engines
+with their licences and says that Maia's source is attached to each release; for the source of
+8th Rank and Stockfish the description is the only place.
 
 For parental-control tests, install the same `pnpm android:local` APK on
 both disposable emulators. Build the local voice service as described below
@@ -78,9 +86,54 @@ The local build uses a loopback relay on port 18427 and skips the release
 check. Without the test feature, Android checks the installed version against
 the same GitHub `latest.json` as desktop before creating or joining an online
 game or joining a class. Older installed versions and failed checks block new
-connections. Offline play stays available. Settings checks the same GitHub release.
-**Update** opens Google Play for Play installations and the GitHub release
-page for direct APK installations. The user decides when to install it.
+connections: Online and Sessions then offer **Update**, or **Retry** when the check itself
+failed. Offline play stays available. Settings checks the same GitHub release.
+
+## Updating
+
+**Update** opens the Google Play page for a copy that came from Google Play. Every other copy
+downloads the release's APK (`8th.Rank_VERSION_android.apk`, about 200 MB) and hands it to
+Android's own installer (`UpdatesPlugin.kt`). The user decides when: nothing downloads by itself,
+and an online game, a call (also one with your voice off) or a session must end first; if a friend
+joins a waiting code during the download, the download stops. A game that could not be saved must be
+saved first (**Retry save**), as Android closes the app. **Cancel** stops the download too. The APK is
+written straight into the installer, so a stopped or refused one leaves nothing behind. Android
+refuses a file that is broken, older or signed with another key, and keeps the installed app and
+its data.
+
+What Android asks, tried by hand on emulators with Android 10, 11, 14 and 16:
+
+- **The first time**, that the phone may not install apps from this source. **Settings**, then
+  **Allow from this source**. On Android 14 and 16 the question whether to update then comes by
+  itself; on Android 10 and 11 the user goes back to it. Android 11 closes 8th Rank when it asks,
+  but its questions stay and the update goes on.
+- **After that**, Android 14 and 16 install without a question; Android 10 and 11 ask each time.
+- A question left for the home screen is gone when the user opens 8th Rank by its icon: Android closes
+  it without an answer. **Show Android's question** in the update window opens it again. On Android 10
+  a **Cancel** in the first question gives no answer either, so the window stays there too.
+- Google Play Protect, Android's check of the developer, or whoever looks after the phone can refuse
+  the update. The window then says so; the reason is in Android's log (`8th Rank`).
+- Android closes 8th Rank when the update is in. The user opens it again; games and settings stay.
+
+Google Play forbids an app to update itself any other way, so the Play bundle has neither the
+permission nor the code: `selfUpdate` in `app/build.gradle.kts` is true only for an APK, and the
+package check (see GitHub Actions below) refuses a bundle that has them and an APK that does not.
+
+Installed copies look for the APK as soon as a release is Latest: attach it and
+`Android-SHA256SUMS.txt` to the draft before publishing. The Published update check reads the APK
+back and compares it with that file.
+
+`Update from inside the app keeps the games` in `scripts/android-ui.mjs` tests all of this on the
+emulator with this computer in GitHub's place: an APK that is missing, cut short, broken,
+cancelled half-way, whole with Android's question left and answered No, and whole. By hand, the local test build looks for releases at
+`http://127.0.0.1:18428` (`adb reverse tcp:18428 tcp:18428`).
+
+That test runs with the debug build. The release build is shrunk by R8, which could drop code the
+updater needs, so run the same test with it by hand before a release that changes the updater: in a
+separate copy of the repository, give `release` in `app/build.gradle.kts` the `.debug` suffix, clear-text
+traffic and the debug signing key, then build with `CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS=true
+VITE_ANDROID_LOCAL=1 pnpm tauri android build --apk --target x86_64 --ci --features online-test`. Never
+publish that APK. Done for 0.9.9 on Android 16.
 
 Android excludes the Online reconnect files in `online-games/` from cloud
 backup and device transfers. A new phone cannot resume an active seat from
@@ -214,7 +267,7 @@ played unfinished game. **Start game** keeps previous games in **Games**.
 A timed Friend game resumes from the clock values at the last saved move.
 
 In **Games**, tap **Computer**, **Local Friend** or **Online** to filter the
-list. Tap the active filter again for all games. Search works within the filter.
+list. One filter is always on. Search works within the filter.
 Open an older local game labelled **Continue** to resume it.
 
 Only a live match at its latest position allows resignation. In Computer games,
@@ -250,7 +303,8 @@ whose search found no line by then says "Time's up: no move found."
 in its box and the board does not move.
 The Android puzzle screen is for practice. Puzzle creation and personal
 collections remain available on desktop. Both Android architectures read one
-shared `assets/puzzles.bin` from the base APK. Puzzle practice and Learn
+shared `assets/puzzles.bin` from the base APK, and Maia's network and licence the same way
+(`assets/maia3-5m.onnx`, `assets/maia3-5m-LICENSE.txt`; see [maia.md](maia.md)). Puzzle practice and Learn
 rebuild the disposable `cache/puzzles.db` index offline on first use, after
 cache eviction and when the bundled set changes. Solved progress lives in
 the separate user database.
@@ -277,7 +331,7 @@ that emulator and choose the original navigation mode in Android Settings.
 ## GitHub Actions
 
 [Android](../.github/workflows/android.yml) runs on pull requests, main and
-manual dispatch. Android 14 and 15 check Play, restore and Stockfish. A single
+manual dispatch. Android 14 and 15 check Play, restore, Stockfish and the update. A single
 Android 16 emulator runs the complete offline UI suite. The weekly run also checks Android
 10 with an updated WebView from the Android 15 SDK image. Install both
 system images to run that check locally. Set `ANDROID_API` to 29, 34, 35
@@ -305,7 +359,7 @@ Each `libstockfish.so` must also be the universal build for its ABI.
 
 To reproduce Android 16 CI, run
 `bash scripts/android-emulators.sh single /path/to/local.apk`.
-Use `smoke` for Play, restore and Stockfish. Before release, build the
+Use `smoke` for Play, restore, Stockfish and the update. Before release, build the
 local voice service and run `bash scripts/android-emulators.sh full /path/to/local.apk`
 locally for two-device multiplayer, calls, chat and parental controls as well.
 To diagnose this on GitHub, select **Run workflow** and enable **Also run
@@ -322,10 +376,11 @@ test that failed now and then, #63, #67):
   emulator, which then restarts, and Android kills our app with it (its WebView
   holds Play services' font provider, #83). So `smoke` and `single` turn the
   emulator's network off after boot; no UI case needs it (`full` keeps it).
-- **`pm clear` finishing late.** It says Success before its clean-up is done,
-  and a late "remove task" killed the app launched right after it. So each case
-  waits for `am wait-for-broadcast-idle` before it starts the app, and checks
-  that `am start -W` said `Status: ok`.
+- **`pm clear` finishing late.** It says Success before its clean-up is done:
+  one second later Android kills what runs of the app ("Destroy timeout of
+  remove-task" in its log), also an app opened in the meantime. So each case
+  waits two seconds, then for `am wait-for-broadcast-idle`, before it starts the
+  app, and checks that `am start -W` said `Status: ok`.
 - **Another app's hang.** On a busy two-core emulator the launcher can stop
   answering, and its "Application Not Responding" dialog covers our app: a real
   touch then goes to the dialog. Before every touch, `checkAppFocus`

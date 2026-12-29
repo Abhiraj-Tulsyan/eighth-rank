@@ -218,8 +218,9 @@ pub fn save(conn: &Connection, input: &GameInput, now_ms: i64) -> AppResult<Stri
 ///
 /// An older save never overwrites a newer one (saves can overlap after a
 /// restart): an update with fewer moves, or one that would turn a finished
-/// game back into an unfinished one, leaves the row as it is (online games
-/// have no take-backs).
+/// game back into an unfinished one, leaves the row as it is. Only a game's
+/// end may have fewer moves: a resignation or an accepted draw that the relay
+/// stamped before your last move takes that move back.
 pub fn save_online(
     conn: &Connection,
     input: &GameInput,
@@ -260,8 +261,8 @@ pub fn save_online(
                  WHEN excluded.pgn IS games.pgn AND excluded.status IS games.status
                       AND excluded.termination IS games.termination AND excluded.ply_count = games.ply_count
                  THEN games.updated_at ELSE excluded.updated_at END
-             WHERE excluded.ply_count >= games.ply_count
-               AND NOT (games.status = 'finished' AND excluded.status = 'in_progress')
+             WHERE CASE WHEN excluded.status = games.status
+               THEN excluded.ply_count >= games.ply_count ELSE excluded.status = 'finished' END
              RETURNING id",
             params![
                 new_id,
@@ -951,6 +952,34 @@ mod tests {
             );
         }
         assert_eq!(count(&conn).unwrap(), 1);
+    }
+
+    /// Your connection was down when your friend resigned: your last move's receipt came back first,
+    /// then the resignation, which the relay had stamped before it (docs/online-play.md: stamps
+    /// decide). The window saves the game with your move in it, then the finished game without it.
+    #[test]
+    fn a_finished_online_game_replaces_the_unfinished_one_even_with_a_move_less() {
+        let conn = migrated_memory_db();
+        let save = |status, result, plies, at| {
+            let game = online_game(status, result, plies);
+            save_online(&conn, &game, ONLINE_ID, BOARD, "Rahul", at).unwrap()
+        };
+        let row = save("in_progress", "*", 2, NOW);
+        save("in_progress", "*", 3, NOW + 1);
+        assert_eq!(save("finished", "1-0", 2, NOW + 2), row);
+        // An unfinished save that comes late still changes nothing.
+        save("in_progress", "*", 3, NOW + 3);
+        let got = get(&conn, &row).unwrap();
+        assert_eq!(
+            (
+                got.status.as_str(),
+                got.result.as_str(),
+                got.ply_count,
+                got.pgn.as_str(),
+                got.updated_at
+            ),
+            ("finished", "1-0", 2, "{2 plies} 1-0", NOW + 2)
+        );
     }
 
     #[test]

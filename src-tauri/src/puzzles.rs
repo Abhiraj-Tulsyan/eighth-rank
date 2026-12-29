@@ -296,7 +296,7 @@ fn puzzle_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Puzzle> {
     })
 }
 
-fn sha256_of(mut file: impl Read) -> AppResult<String> {
+pub(crate) fn sha256_of(mut file: impl Read) -> AppResult<String> {
     let mut hasher = Sha256::new();
     let mut buf = vec![0u8; 1 << 16];
     loop {

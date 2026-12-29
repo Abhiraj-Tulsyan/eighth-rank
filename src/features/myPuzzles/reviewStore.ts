@@ -7,6 +7,7 @@
 import type { Color } from "chessops";
 import { create } from "zustand";
 import type { Game } from "@/features/game/game";
+import { useGameStore } from "@/features/game/gameStore";
 import { commands, type SaveReport } from "@/lib/bindings";
 import { onTestReset } from "@/lib/resettable";
 import { type Analyser, createAnalyser } from "./analyser";
@@ -109,9 +110,14 @@ export const useReviewStore = create<ReviewState>()((set, get) => ({
   },
 
   async save() {
-    const { moments, chosen, phase } = get();
-    const source = running.source;
-    if (phase !== "ready" || !source) return;
+    const { moments, chosen, phase, game } = get();
+    if (phase !== "ready" || !running.source) return;
+    // A game that ended with its first save (gone on with after its end) had no id when the review opened.
+    const played = useGameStore.getState();
+    const source = {
+      ...running.source,
+      gameId: running.source.gameId ?? (played.game === game ? played.savedId : null),
+    };
     const puzzles = moments
       .filter((m) => chosen.includes(m.ply))
       .map((m) => toNewPuzzle(m, source, running.engine))

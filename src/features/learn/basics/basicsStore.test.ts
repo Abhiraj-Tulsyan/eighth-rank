@@ -61,6 +61,30 @@ describe("the Basics store", () => {
     expect(progress()).toEqual({ done: [], steps: {} });
   });
 
+  it("a step done while the save before it is failing keeps both steps, in the next save too", async () => {
+    const saves: { valueJson: string; answer(ok: boolean): void }[] = [];
+    mockCommands({
+      settingsSet: ({ valueJson }) =>
+        new Promise<null>((resolve, reject) => {
+          const answer = (ok: boolean) => (ok ? resolve(null) : reject({ message: "database is locked" }));
+          saves.push({ valueJson, answer });
+        }),
+    });
+    const written = (i: number) => JSON.parse(saves[i]?.valueJson ?? "null");
+    basics().openLesson("board");
+    basics().goToStep(4);
+    basics().tap("h1"); // White's right-hand corner
+    basics().goToStep(5);
+    basics().tap("a8"); // Black's
+    saves[0]?.answer(false);
+    await waitFor(() => expect(basics().saveError).toBe("database is locked"));
+    saves[1]?.answer(true);
+    basics().goToStep(6);
+    basics().tap("d1"); // the white queen's square
+    expect(written(1).steps.board).toEqual(["corner-white", "corner-black"]);
+    expect(written(2).steps.board).toEqual(["corner-white", "corner-black", "queen"]);
+  });
+
   it("a refused move redraws the board; a hint only after two misses", () => {
     backend();
     basics().openLesson("rook");

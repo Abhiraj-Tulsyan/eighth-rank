@@ -1,7 +1,9 @@
 import { mockIPC } from "@tauri-apps/api/mocks";
-import { act, fireEvent, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { expect, it, vi } from "vitest";
 import { useAppStore } from "@/app/appStore";
+import { setTransportFactory } from "@/engine/engineStore";
+import { FakeEngineTransport } from "@/engine/testing/fakeEngine";
 import { AnalysisBoardPage } from "@/features/analysis/AnalysisPage";
 import { useAnalysisStore } from "@/features/analysis/analysis";
 import { useAnalysisBoard } from "@/features/analysis/analysisBoard";
@@ -13,12 +15,13 @@ import { useBasicsStore } from "@/features/learn/basics/basicsStore";
 import { nativeOnline, setOnlineBackend } from "@/features/online/backend";
 import { useClassroom } from "@/features/sessions/classroom";
 import { useSettingsStore } from "@/features/settings/settingsStore";
-import { mockCommands } from "@/lib/bindings";
+import { type GameInput, type GameSummary_Serialize as GameSummary, mockCommands } from "@/lib/bindings";
 import { SUPPORT_URL, setLinkOpener } from "@/lib/links";
 import { LICHESS_00008, TWO_MATES } from "@/test/e2e/puzzleFixtures";
 import { renderWithMantine } from "@/test/render";
 import { AndroidApp } from "./AndroidApp";
 import { PhoneSettings, reminderOnLaunch } from "./PhoneSettings";
+import { PhoneUpdate } from "./PhoneUpdate";
 
 it("starts on an unsaved practice board and keeps it while switching tabs", async () => {
   const save = vi.fn(() => "game-id");
@@ -375,6 +378,64 @@ it("waits for the result to be saved before listing games that can be reopened o
   await waitFor(() => expect(list).toHaveBeenCalledOnce());
 });
 
+it("a deleted game does not come back with Retry save, also when its end was not saved", async () => {
+  const id = "01a2a2a2-0000-7000-8000-00000000ad01";
+  const saved: GameSummary = {
+    id,
+    status: "in_progress",
+    mode: "two_player",
+    white: "White",
+    black: "Black",
+    result: "*",
+    termination: null,
+    plyCount: 1,
+    createdAt: 1,
+    updatedAt: 1,
+    online: false,
+    onlineGameId: null,
+    name: null,
+  };
+  let row: GameInput | null = null;
+  let full = false;
+  mockCommands({
+    settingsGetAll: () => [],
+    enginesList: () => [],
+    gamesSave: ({ input }) => {
+      if (full) throw new Error("disk full");
+      row = input;
+      return id;
+    },
+    gamesList: () => (row ? [saved] : []),
+    gamesDelete: () => {
+      row = null;
+      return true;
+    },
+  });
+  renderWithMantine(<AndroidApp />);
+  await screen.findByText("White to move");
+  const store = useGameStore.getState();
+  act(() => {
+    store.startFriendGame({ timeControl: null, turnBoard: false });
+    store.tryMove("e2", "e4");
+  });
+  await waitFor(() => expect(useGameStore.getState().savedId).toBe(id));
+  full = true;
+  act(() => store.resign("black"));
+  await waitFor(() => expect(useAutosaveStore.getState().error).toContain("disk full"));
+  full = false;
+  const press = async (name: string) => fireEvent.click(await screen.findByRole("button", { name }));
+  await press("Close");
+  await press("Games");
+  await press("Local Friend");
+  await press("Saved game actions");
+  await press("Delete game");
+  await press("Delete");
+  await waitFor(() => expect(row).toBeNull());
+  await waitFor(() => expect(useGameStore.getState().savedId).toBeNull());
+  await act(async () => useAutosaveStore.getState().retryPrevious());
+  expect(row).toBeNull();
+});
+
 it("warns before Home discards a failed save, and lets the player stay", async () => {
   mockCommands({
     settingsGetAll: () => [],
@@ -400,6 +461,36 @@ it("warns before Home discards a failed save, and lets the player stay", async (
   await press("Leave without saving");
   expect(useGameStore.getState().game.moves).toHaveLength(0);
   expect(useAutosaveStore.getState().unsavedPrevious).toBe(0);
+  expect(screen.queryByText(/disk full/)).toBeNull();
+});
+
+it("a result that could not be saved can be saved from the Home warning, instead of thrown away", async () => {
+  const saved: GameInput[] = [];
+  let full = false;
+  mockCommands({
+    settingsGetAll: () => [],
+    enginesList: () => [],
+    gamesSave: ({ input }) => {
+      if (full) throw new Error("disk full");
+      saved.push(input);
+      return "game";
+    },
+  });
+  renderWithMantine(<AndroidApp />);
+  await screen.findByText("White to move");
+  act(() => {
+    useGameStore.getState().startFriendGame({ timeControl: null, turnBoard: false });
+    useGameStore.getState().tryMove("e2", "e4");
+  });
+  await waitFor(() => expect(saved).toHaveLength(1));
+  full = true;
+  act(() => useGameStore.getState().resign("black"));
+  await screen.findByText(/disk full/);
+  full = false;
+  fireEvent.click(await screen.findByRole("button", { name: "Home" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Retry save" }));
+  await waitFor(() => expect(screen.queryByText("Game not saved")).toBeNull());
+  expect(saved[1]).toMatchObject({ status: "finished", result: "1-0", plyCount: 1 });
   expect(screen.queryByText(/disk full/)).toBeNull();
 });
 
@@ -704,6 +795,192 @@ it("says time's up when the time limit ended the search before its first line: n
   expect(screen.getByText("White to move")).toBeVisible();
   expect(screen.getByRole("button", { name: "Hint" })).toBeEnabled();
 });
+it("a saved game against Maia: Continue asks Maia, and Stockfish gives the score and the hint", async () => {
+  const store = useGameStore.getState();
+  store.startGame({ color: "white", level: 3, maia: 1200 });
+  store.tryMove("e2", "e4");
+  const input = toGameInput(useGameStore.getState(), "Stockfish");
+  store.newBoard();
+  const started: FakeEngineTransport[] = [];
+  setTransportFactory(() => {
+    const engine = new FakeEngineTransport({ thinkMs: 5 });
+    started.push(engine);
+    return engine;
+  });
+  const { calls } = mockCommands({
+    settingsGetAll: () => [],
+    enginesList: () => [
+      { id: 1, name: "Stockfish 19", path: "bundled:stockfish", isBundled: true, optionsJson: "{}" },
+    ],
+    gamesList: () => [],
+    gamesSave: () => "existing",
+    gamesLatestUnfinished: () => ({
+      ...input,
+      id: "existing",
+      createdAt: 123,
+      updatedAt: 456,
+      engineSetupJson: input.engineSetupJson ?? null,
+      startFen: null,
+      termination: null,
+    }),
+    maiaAnswer: ({ moves }) => ({
+      moves: moves.map((m) => (m === "c7c5" ? 1 : 0)),
+      win: 0,
+      draw: 0,
+      loss: 1,
+    }),
+  });
+  renderWithMantine(<AndroidApp />);
+  await screen.findByText("White to move");
+  fireEvent.click(screen.getByRole("button", { name: "Computer" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Continue" }));
+  await waitFor(() => expect(useGameStore.getState().game.moves.map((m) => m.san)).toEqual(["e4", "c5"]), {
+    timeout: 5_000,
+  });
+  const asked = calls.filter((c) => c.command === "maiaAnswer");
+  expect(asked.map((c) => (c.args as { rating: number }).rating)).toEqual([1200]);
+  expect(screen.getByText("1200").textContent).toBe("Maia 1200");
+  await waitFor(() => expect(screen.getByTestId("play-score")).toHaveTextContent(/\d/));
+  fireEvent.click(await screen.findByRole("button", { name: "Hint" }));
+  await waitFor(() => expect(screen.getByRole("button", { name: "Show where" })).toBeEnabled());
+  // One Stockfish, which judges: none is started to move for Maia.
+  expect(started.filter((t) => !t.stopped)).toHaveLength(1);
+});
+it("a hint says there is none when Stockfish is not running", async () => {
+  mockCommands({ settingsGetAll: () => [], gamesList: () => [], gamesSave: () => "g" });
+  renderWithMantine(<AndroidApp />);
+  await screen.findByText("White to move");
+  act(() => useGameStore.getState().startGame({ color: "white", level: 3, maia: 1000 }));
+  act(() =>
+    useAnalysisStore.setState({ status: "error", error: "The analysis engine could not start: gone" }),
+  );
+  expect(screen.getByText("White to move")).toBeVisible();
+  fireEvent.click(screen.getByRole("button", { name: "Hint" }));
+  expect(screen.getByText("No hint: Stockfish is not running.")).toBeVisible();
+  expect(screen.queryByRole("button", { name: "Show where" })).toBeNull();
+});
+it("a hint says there is none when Stockfish cannot even be found, only for the position it was asked in", async () => {
+  mockCommands({
+    settingsGetAll: () => [],
+    gamesList: () => [],
+    gamesSave: () => "g",
+    enginesList: () => Promise.reject(new Error("the list cannot be read")),
+    maiaAnswer: ({ moves }) => ({
+      moves: moves.map((m) => (m === "c7c5" ? 1 : 0)),
+      win: 0,
+      draw: 0,
+      loss: 1,
+    }),
+  });
+  renderWithMantine(<AndroidApp />);
+  await screen.findByText("White to move");
+  act(() => useGameStore.getState().startGame({ color: "white", level: 3, maia: 1000 }));
+  await screen.findByText("Stockfish analysis could not start.");
+  fireEvent.click(screen.getByRole("button", { name: "Hint" }));
+  expect(screen.getByText("No hint: Stockfish is not running.")).toBeVisible();
+  expect(screen.queryByRole("button", { name: "Show where" })).toBeNull();
+  // Your next turn: nobody asked for a hint there.
+  act(() => void useGameStore.getState().tryMove("e2", "e4"));
+  expect(await screen.findByRole("button", { name: "Hint" }, { timeout: 5_000 })).toBeEnabled();
+  expect(useGameStore.getState().game.moves.map((m) => m.san)).toEqual(["e4", "c5"]);
+  expect(screen.queryByText("No hint: Stockfish is not running.")).toBeNull();
+});
+it.each([
+  ["Stockfish", undefined],
+  ["Maia", 1000],
+])(
+  "after Stockfish could not start, a new game against %s has its score and its hint again",
+  async (_, maia) => {
+    let broken = true;
+    setTransportFactory(() => {
+      if (broken) throw new Error("no such program");
+      return new FakeEngineTransport({ thinkMs: 5 });
+    });
+    mockCommands({
+      settingsGetAll: () => [],
+      enginesList: () => [
+        { id: 1, name: "Stockfish 19", path: "bundled:stockfish", isBundled: true, optionsJson: "{}" },
+      ],
+      gamesList: () => [],
+      gamesSave: () => "g",
+    });
+    renderWithMantine(<AndroidApp />);
+    await screen.findByText("White to move");
+    const start = () => act(() => useGameStore.getState().startGame({ color: "white", level: 1, maia }));
+    start();
+    await waitFor(() => expect(useAnalysisStore.getState().status).toBe("error"));
+    fireEvent.click(screen.getByRole("button", { name: "Hint" }));
+    expect(screen.getByText("No hint: Stockfish is not running.")).toBeVisible();
+    broken = false;
+    start();
+    await waitFor(() => expect(screen.getByTestId("play-score")).toHaveTextContent(/\d/));
+    fireEvent.click(await screen.findByRole("button", { name: "Hint" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Show where" })).toBeEnabled());
+    expect(screen.queryByText("No hint: Stockfish is not running.")).toBeNull();
+  },
+);
+it("a hint stays with its game: another saved game opens without one", async () => {
+  const store = useGameStore.getState();
+  store.startGame({ color: "white", level: 3, maia: 1000 });
+  for (const [from, to, answer] of [["d2", "d4", "d7d5"]] as const) {
+    store.tryMove(from, to);
+    store.applyComputerMove(answer, useGameStore.getState().generation);
+  }
+  const saved = toGameInput(useGameStore.getState(), "Stockfish");
+  store.newBoard();
+  setTransportFactory(() => new FakeEngineTransport({ thinkMs: 5 }));
+  const row = {
+    ...saved,
+    id: "saved",
+    createdAt: 123,
+    updatedAt: 456,
+    engineSetupJson: saved.engineSetupJson ?? null,
+    startFen: null,
+    termination: null,
+  };
+  mockCommands({
+    settingsGetAll: () => [],
+    enginesList: () => [
+      { id: 1, name: "Stockfish 19", path: "bundled:stockfish", isBundled: true, optionsJson: "{}" },
+    ],
+    gamesList: () => [{ ...row, moveCount: 2, online: false, source: null } as never],
+    gamesGet: () => row as never,
+    gamesSave: () => "g",
+  });
+  const { container } = renderWithMantine(<AndroidApp />);
+  await screen.findByText("White to move");
+  act(() => useGameStore.getState().startGame({ color: "white", level: 3 }));
+  fireEvent.click(await screen.findByRole("button", { name: "Hint" }));
+  await waitFor(() => expect(screen.getByRole("button", { name: "Show where" })).toBeEnabled());
+  fireEvent.click(screen.getByRole("button", { name: "Show where" }));
+  await waitFor(() => expect(useAnalysisStore.getState().hintStep).toBe(2));
+  fireEvent.click(screen.getByRole("button", { name: "Games" }));
+  fireEvent.click(await screen.findByRole("button", { name: /Maia 1000/ }));
+  await waitFor(() => expect(useGameStore.getState().game.moves.map((m) => m.san)).toEqual(["d4", "d5"]));
+  await waitFor(() => expect(screen.getByTestId("play-score")).toHaveTextContent(/\d/));
+  expect(await screen.findByRole("button", { name: "Hint" })).toBeEnabled();
+  expect(useAnalysisStore.getState().hintStep).toBe(0);
+  expect(container.querySelector("cg-board square.marked, svg.cg-shapes line")).toBeNull();
+});
+it("names the engines, their licences and their source in Help and about", async () => {
+  const open = vi.fn(async () => {});
+  setLinkOpener(open);
+  mockCommands({ settingsGetAll: () => [], gamesList: () => [] });
+  renderWithMantine(<AndroidApp />);
+  fireEvent.click(await screen.findByRole("button", { name: "Settings" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Help and about" }));
+  const entries = within(screen.getByRole("list", { name: "Engines" })).getAllByRole("listitem");
+  expect(entries).toHaveLength(2);
+  expect(entries[0]).toHaveTextContent(/Stockfish 19.*Licence: GPL-3.0/);
+  expect(entries[1]).toHaveTextContent(/Maia-3 5M.*Licence: AGPL-3.0.*University of Toronto/);
+  for (const [link, url] of [
+    ["github.com/CSSLab/maia3", "https://github.com/CSSLab/maia3"],
+    ["AGPL-3.0", "https://www.gnu.org/licenses/agpl-3.0.html"],
+  ] as const) {
+    fireEvent.click(within(entries[1] as HTMLElement).getByText(link));
+    expect(open).toHaveBeenLastCalledWith(url);
+  }
+});
 it("offers computer and same-device play without replacing a game on cancel", async () => {
   mockCommands({ settingsGetAll: () => [], gamesList: () => [], gamesSave: () => "g" });
   renderWithMantine(<AndroidApp />);
@@ -966,24 +1243,44 @@ it("links Android Settings to the published privacy policy", async () => {
   expect(open).toHaveBeenCalledWith("https://8thrank.app/privacy/");
 });
 
-it("rechecks before opening Update and recovers from an unavailable installer", async () => {
+it("Settings checks for an update, then rechecks before it installs one", async () => {
   const calls: boolean[] = [];
   mockIPC((command, args) => {
     if (command !== "android_update") return;
     const { install } = args as { install: boolean };
     calls.push(install);
-    if (install) throw new Error("No activity");
+    if (install) throw "Could not identify the installer.";
     return "available";
   });
-  renderWithMantine(<PhoneSettings available showChesscomGames={() => undefined} />);
+  renderWithMantine(
+    <>
+      <PhoneSettings available showChesscomGames={() => undefined} />
+      <PhoneUpdate />
+    </>,
+  );
   // The menu says an update is ready; Updates has the button.
   expect(screen.getByRole("button", { name: "Updates", description: "An update is ready" })).toBeVisible();
   fireEvent.click(screen.getByRole("button", { name: "Updates" }));
   expect(calls).toEqual([]);
   fireEvent.click(screen.getByRole("button", { name: "Update" }));
-  expect(await screen.findByText("Could not check or open the update. Try again.")).toBeVisible();
+  await waitFor(() => expect(screen.getByText("Could not identify the installer.")).toBeVisible());
   expect(calls).toEqual([false, true]);
+  fireEvent.click(screen.getByRole("button", { name: "Close" }));
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  // The button is still there to try again.
+  expect(screen.getByRole("button", { name: "Update" })).toBeEnabled();
+});
+
+it("Settings says when it could not check for an update, and checks again", async () => {
+  let fails = true;
+  mockIPC((command) => {
+    if (command === "android_update") return fails ? Promise.reject("offline") : "available";
+  });
+  renderWithMantine(<PhoneSettings showChesscomGames={() => undefined} />);
+  fireEvent.click(screen.getByRole("button", { name: "Updates" }));
+  fireEvent.click(screen.getByRole("button", { name: "Check for updates" }));
+  expect(await screen.findByText("Could not check for an update. Try again.")).toBeVisible();
+  fails = false;
   fireEvent.click(screen.getByRole("button", { name: "Check for updates" }));
   expect(await screen.findByRole("button", { name: "Update" })).toBeEnabled();
-  expect(calls).toEqual([false, true, false]);
 });

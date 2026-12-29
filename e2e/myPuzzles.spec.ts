@@ -161,7 +161,30 @@ test.describe("your mistakes become your puzzles", () => {
     await expect(page.getByTestId("my-puzzle-next")).toHaveText(
       /^Practice: it comes back in 3 days \(\w{3} \d{1,2} \w{3}\) all the same\.$/,
     );
+    // Nor does practising the learned one, which does not come back.
+    await list.nth(2).click();
+    await clickMove(page, "f1", "c4");
+    await expect(page.getByTestId("my-puzzle-next")).toHaveText("Practice: you have learned this one.");
     expect(await tries(page)).toHaveLength(1);
+  });
+
+  test("on a page left open since three days ago, the puzzle now due counts", async ({ page }) => {
+    await page.clock.install();
+    await page.goto("/?mypuzzles=sample");
+    await expect(page.getByTestId("engine-status")).toHaveText("Stockfish 19 ready");
+    await page.getByRole("navigation", { name: "Main" }).getByText("Puzzles").click();
+    await page.getByRole("tab", { name: /^My puzzles/ }).click();
+    const mate = page.getByRole("navigation", { name: "Your puzzles" }).getByRole("button").nth(1);
+    await expect(mate).toContainText("in 3 days");
+    await page.clock.fastForward(3 * 86_400_000);
+    await mate.click();
+    await expect(page.getByText("Due today", { exact: true })).toBeVisible();
+    await clickMove(page, "d1", "d8");
+    // Solved twice in a row: back in 3 days, from the day it was solved.
+    await expect(page.getByTestId("my-puzzle-next")).toHaveText(
+      /^It comes back in 3 days \(\w{3} \d{1,2} \w{3}\)\.$/,
+    );
+    expect((await tries(page)).map((t) => t.result)).toEqual(["first_try"]);
   });
 
   test("solved with a hint, it comes back tomorrow; the solution shown counts as missed", async ({

@@ -53,3 +53,15 @@ jobs:
         env:
           TAG: ${{ github.event.release.tag_name || inputs.tag }}
         run: node scripts/check-published-update.mjs --tag "$TAG" --config src-tauri/tauri.conf.json --changelog CHANGELOG.md
+      # Android refuses an update signed with another key than the installed app's.
+      - name: The phones' APK is this version, signed with 8th Rank's key
+        env:
+          TAG: ${{ github.event.release.tag_name || inputs.tag }}
+          CERTIFICATE: a54283a868a28581890e70e1bbd88c75d21bc14d048809254c5039603b43ba84
+        run: |
+          tools=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          curl -fsSL --retry 3 -o app.apk "https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG/8th.Rank_${TAG#v}_android.apk"
+          "$tools/apksigner" verify --print-certs app.apk | tee signer.txt
+          grep -q "$CERTIFICATE" signer.txt
+          "$tools/aapt2" dump badging app.apk > badging.txt
+          grep -F "versionName='${TAG#v}'" badging.txt

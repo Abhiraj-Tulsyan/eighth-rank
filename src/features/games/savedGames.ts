@@ -8,20 +8,22 @@ import { describeOutcome, INITIAL_FEN, outcomeOf, resultOf } from "@/features/ga
 import { type GameMode, type LoadedGame, useGameStore } from "@/features/game/gameStore";
 import { clocksFromPgn, gameFromPgn, gameToPgn, type PgnPlayers } from "@/features/game/pgn";
 import { computerLevel, DEFAULT_LEVEL } from "@/features/play/levels";
+import { DEFAULT_MAIA_RATING, isMaiaRating, maiaName } from "@/features/play/maia";
 import { commands, type GameInput, type GameRecord } from "@/lib/bindings";
 
 type Store = ReturnType<typeof useGameStore.getState>;
 type PlaySession = Pick<Store, "game" | "mode" | "playerColor" | "level" | "savedId" | "startedAt"> &
-  Partial<Pick<Store, "friend" | "clock">>;
+  Partial<Pick<Store, "friend" | "clock" | "maia">>;
 
 export function playerNames(
   mode: GameMode,
   playerColor: "white" | "black",
   level: number,
   engineName: string,
+  maia: number | null = null,
 ): PgnPlayers {
   if (mode !== "vs_engine") return { white: "White", black: "Black" };
-  const computer = `${engineName} · Level ${level}`;
+  const computer = maia === null ? `${engineName} · Level ${level}` : maiaName(maia);
   return playerColor === "white" ? { white: "You", black: computer } : { white: computer, black: "You" };
 }
 
@@ -33,7 +35,7 @@ export function playerNames(
  */
 export function toGameInput(s: PlaySession, engineName: string): GameInput {
   const outcome = outcomeOf(s.game);
-  const players = playerNames(s.mode, s.playerColor, s.level, engineName);
+  const players = playerNames(s.mode, s.playerColor, s.level, engineName, s.maia);
   const friend = s.mode === "vs_friend" ? (s.friend ?? { timeControl: null, turnBoard: false }) : null;
   return {
     id: s.savedId,
@@ -43,7 +45,11 @@ export function toGameInput(s: PlaySession, engineName: string): GameInput {
     black: players.black,
     engineSetupJson:
       s.mode === "vs_engine"
-        ? JSON.stringify({ engine: engineName, level: s.level, playerColor: s.playerColor })
+        ? JSON.stringify(
+            s.maia
+              ? { engine: "Maia-3 5M", maia: s.maia, playerColor: s.playerColor }
+              : { engine: engineName, level: s.level, playerColor: s.playerColor },
+          )
         : friend
           ? JSON.stringify({
               opponent: "friend",
@@ -68,6 +74,7 @@ export function toGameInput(s: PlaySession, engineName: string): GameInput {
 export function fromRecord(record: GameRecord): LoadedGame {
   let setup: {
     level?: unknown;
+    maia?: unknown;
     playerColor?: unknown;
     opponent?: unknown;
     timeControl?: unknown;
@@ -91,6 +98,8 @@ export function fromRecord(record: GameRecord): LoadedGame {
     mode: record.mode === "vs_engine" ? "vs_engine" : friendGame ? "vs_friend" : "two_player",
     playerColor: setup.playerColor === "black" ? "black" : "white",
     level,
+    // A game against Maia never goes on with Stockfish, whatever its rating says.
+    maia: setup.maia === undefined ? null : isMaiaRating(setup.maia) ? setup.maia : DEFAULT_MAIA_RATING,
     startedAt: record.createdAt,
     ...(friendGame && {
       friend: {
@@ -107,37 +116,54 @@ export const useAutosaveStore = create<{
   error: string | null;
   saving: boolean;
   unsavedPrevious: number;
+  /** Saves again every game whose last save failed, the one on the board too. */
   retryPrevious(): void;
   discardCurrent(): void;
+  discard(id: string): void;
 }>()(() => ({
   error: null,
   saving: false,
   unsavedPrevious: 0,
   retryPrevious() {},
   discardCurrent() {},
+  discard() {},
 }));
+
+/** The game with this id was deleted: neither its board nor Retry save may bring it back. */
+export function gameDeleted(id: string) {
+  useAutosaveStore.getState().discard(id);
+  const board = useGameStore.getState();
+  if (board.savedId === id) board.newBoard();
+}
 
 export interface AutosaveDeps {
   save?: (input: GameInput) => Promise<string>;
+  remove?: (id: string) => Promise<unknown>;
   engineName: () => string;
 }
 
 /**
  * Saves the game whenever it changes (a move, take-back, resignation or the
  * end). Saves run one at a time; changes made during a save are saved right
- * after it. A game with no moves is not saved until its first move, and moves
- * on the free board are not saved at all.
+ * after it. A game with no moves is not saved until its first move, nor a game
+ * taken back after its end until it goes on; moves on the free board are not
+ * saved at all.
  */
 export function startAutosave(deps: AutosaveDeps): () => void {
   const save = deps.save ?? ((input: GameInput) => commands.gamesSave(input));
+  const remove = deps.remove ?? ((id: string) => commands.gamesDelete(id));
   // Coalesce changes within a game, never across games. A rematch may
   // start while the first insert of the previous game is still in flight.
-  type Job = { state: PlaySession; engine: string };
+  type Job = { state: PlaySession; engine: string; deleted?: true };
   const pending = new Map<number, Job>();
   // Never put failures back into a running flush: Map iteration would retry forever.
   const failed = new Map<number, Job>();
   let saving = false;
+  /** The save on its way. */
+  let writing: Job | null = null;
   let active = true;
+  /** The last game that changed in a way to save. */
+  let begun: number | null = null;
 
   function previousCount() {
     return failed.size - Number(failed.has(useGameStore.getState().gameSerial));
@@ -146,14 +172,17 @@ export function startAutosave(deps: AutosaveDeps): () => void {
   useAutosaveStore.setState({
     retryPrevious() {
       if (!active || saving) return;
-      const current = useGameStore.getState().gameSerial;
-      for (const [serial, job] of failed) {
-        if (serial !== current) pending.set(serial, job);
-      }
+      for (const [serial, job] of failed) pending.set(serial, job);
       if (pending.size) void flush();
     },
     discardCurrent() {
       failed.delete(useGameStore.getState().gameSerial);
+    },
+    discard(id) {
+      for (const jobs of [pending, failed])
+        for (const [serial, job] of jobs) if (job.state.savedId === id) jobs.delete(serial);
+      if (writing?.state.savedId === id) writing.deleted = true;
+      useAutosaveStore.setState({ unsavedPrevious: previousCount() });
     },
   });
 
@@ -171,8 +200,14 @@ export function startAutosave(deps: AutosaveDeps): () => void {
             useAutosaveStore.setState({ error: null });
           continue;
         }
+        writing = job;
         try {
           const id = await save(toGameInput(job.state, job.engine));
+          // Deleted meanwhile: this save may have written it again after the deletion.
+          if (job.deleted) {
+            await remove(id);
+            continue;
+          }
           // Only a successful save can supersede an earlier failed copy.
           // The reopened position may itself fail and be discarded.
           for (const [other, previous] of failed) {
@@ -187,7 +222,7 @@ export function startAutosave(deps: AutosaveDeps): () => void {
             useAutosaveStore.setState({ error: null });
           }
         } catch (err) {
-          if (!active || pending.has(serial)) continue;
+          if (!active || job.deleted || pending.has(serial)) continue;
           failed.set(serial, job);
           const message =
             typeof err === "object" && err && "message" in err ? String(err.message) : String(err);
@@ -197,6 +232,7 @@ export function startAutosave(deps: AutosaveDeps): () => void {
       }
     } finally {
       saving = false;
+      writing = null;
       if (active) useAutosaveStore.setState({ saving: false, unsavedPrevious: previousCount() });
     }
   }
@@ -208,6 +244,10 @@ export function startAutosave(deps: AutosaveDeps): () => void {
     }
     if (state.game === previous.game) return;
     if (state.mode === "two_player" && state.savedId === null) return;
+    // Taking back more moves of a finished game only looks at it: nothing new to save yet.
+    const shorter = state.game.moves.length < previous.game.moves.length;
+    if (shorter && state.savedId === null && begun !== state.gameSerial) return;
+    begun = state.gameSerial;
     pending.set(state.gameSerial, { state, engine: deps.engineName() });
     void flush();
   });

@@ -2,7 +2,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { currentFen, type Game, newGame, outcomeOf, playUci } from "@/features/game/game";
 import { useGameStore } from "@/features/game/gameStore";
 import type { GameInput, GameRecord_Serialize } from "@/lib/bindings";
-import { fromRecord, playerNames, startAutosave, toGameInput, useAutosaveStore } from "./savedGames";
+import {
+  fromRecord,
+  gameDeleted,
+  playerNames,
+  startAutosave,
+  toGameInput,
+  useAutosaveStore,
+} from "./savedGames";
 
 const store = () => useGameStore.getState();
 const play = (ucis: string[], g: Game = newGame()) => ucis.reduce((x, u) => playUci(x, u) as Game, g);
@@ -81,6 +88,46 @@ describe("toGameInput / fromRecord", () => {
       startedAt: 1_765_000_000_000,
     });
     expect(currentFen(loaded.game)).toBe(currentFen(store().game));
+  });
+
+  it("round-trips a game against Maia: its name in the list and the PGN, its rating when opened", () => {
+    store().startGame({ color: "white", level: 6, maia: 1400 });
+    useGameStore.setState({ game: play(["e2e4", "c7c5"]), savedId: null });
+    const input = toGameInput(store(), "Stockfish 19");
+    expect(input).toMatchObject({ mode: "vs_engine", white: "You", black: "Maia 1400" });
+    expect(input.pgn).toContain('[Black "Maia 1400"]');
+    expect(JSON.stringify(input)).not.toContain("Stockfish");
+    expect(JSON.parse(input.engineSetupJson ?? "")).toEqual({
+      engine: "Maia-3 5M",
+      maia: 1400,
+      playerColor: "white",
+    });
+    const loaded = fromRecord(record(input));
+    expect(loaded).toMatchObject({ mode: "vs_engine", maia: 1400, playerColor: "white" });
+    store().loadGame(loaded);
+    expect(store().maia).toBe(1400);
+    // Saved again, it is the same game against the same opponent.
+    expect(toGameInput(store(), "Stockfish 19").engineSetupJson).toBe(input.engineSetupJson);
+  });
+
+  it("a Maia game whose rating cannot be read stays a Maia game; older games stay Stockfish's", () => {
+    store().startGame({ color: "white", level: 6, maia: 1400 });
+    useGameStore.setState({ game: play(["e2e4"]) });
+    const input = toGameInput(store(), "Stockfish 19");
+    const maia = (setup: string) => fromRecord(record({ ...input, engineSetupJson: setup })).maia;
+    expect(maia('{"maia":1450,"playerColor":"white"}')).toBe(1000);
+    expect(maia('{"maia":null,"playerColor":"white"}')).toBe(1000);
+    expect(maia('{"engine":"Stockfish 19","level":6,"playerColor":"white"}')).toBeNull();
+    expect(maia("not json")).toBeNull();
+  });
+
+  it("opening a Stockfish game after a Maia game brings Stockfish back", () => {
+    store().startGame({ color: "white", level: 6 });
+    useGameStore.setState({ game: play(["e2e4"]) });
+    const saved = fromRecord(record(toGameInput(store(), "Stockfish 19")));
+    store().startGame({ color: "white", level: 6, maia: 1400 });
+    store().loadGame(saved);
+    expect(store()).toMatchObject({ maia: null, level: 6 });
   });
 
   it("records the end of the game and a custom start position", () => {
@@ -316,6 +363,75 @@ describe("autosave", () => {
     expect(store().savedId).toBeNull();
   });
 
+  it("a take-back while the game's first save is still running is saved after it", async () => {
+    let release = () => {};
+    const first = new Promise<string>((resolve) => {
+      release = () => resolve("id");
+    });
+    const save = vi.fn(async (input: GameInput) => input.id ?? "id").mockImplementationOnce(() => first);
+    stop = startAutosave({ save, engineName: () => "x" });
+    computerGame();
+    store().tryMove("e2", "e4");
+    computerReplies("e7e5");
+    store().tryMove("g1", "f3");
+    computerReplies("b8c6");
+    store().takeBack();
+    release();
+    await vi.waitFor(() => expect(save).toHaveBeenCalledTimes(2));
+    expect(save.mock.calls[1]?.[0]).toMatchObject({ id: "id", status: "in_progress", plyCount: 2 });
+  });
+
+  it("take back in a finished game leaves it in Games; playing on is a new game, which then keeps its own row", async () => {
+    const save = vi.fn(async (input: GameInput) => input.id ?? "new");
+    computerGame();
+    // Scholar's mate, won and saved, opened again from Games.
+    const mate = ["e2e4", "e7e5", "f1c4", "b8c6", "d1h5", "g8f6", "h5f7"];
+    const won = { ...toGameInput({ ...store(), game: play(mate) }, "x"), id: "won" };
+    expect(won).toMatchObject({ status: "finished", result: "1-0", plyCount: 7 });
+    stop = startAutosave({ save, engineName: () => "x" });
+    store().loadGame(fromRecord(record(won, "won")));
+    // Going back, once and again, is only looking.
+    store().takeBack();
+    store().takeBack();
+    expect(store().game.moves.map((m) => m.san)).toEqual(["e4", "e5", "Bc4", "Nc6"]);
+    await vi.waitFor(() => expect(useAutosaveStore.getState().saving).toBe(false));
+    expect(save).not.toHaveBeenCalled();
+    store().tryMove("g1", "f3");
+    await vi.waitFor(() => expect(store().savedId).toBe("new"));
+    computerReplies("g8f6");
+    store().takeBack();
+    await vi.waitFor(() => expect(save).toHaveBeenCalledTimes(3));
+    // The new game has its own day, not the old game's (December 2025).
+    const day = expect.not.stringContaining('[Date "2025.12');
+    expect(save.mock.calls.map(([input]) => input)).toMatchObject([
+      { id: null, status: "in_progress", plyCount: 5, pgn: day },
+      { id: "new", status: "in_progress", plyCount: 6 },
+      { id: "new", status: "in_progress", plyCount: 4 },
+    ]);
+  });
+
+  it("a resignation by mistake, taken back before it is saved: the resigned game and the new one are both kept", async () => {
+    let release = () => {};
+    const first = new Promise<string>((resolve) => {
+      release = () => resolve("resigned");
+    });
+    const save = vi.fn(async (input: GameInput) => input.id ?? "new").mockImplementationOnce(() => first);
+    stop = startAutosave({ save, engineName: () => "x" });
+    computerGame();
+    store().tryMove("e2", "e4");
+    computerReplies("e7e5");
+    store().resign();
+    store().takeBack();
+    store().tryMove("d2", "d4");
+    release();
+    await vi.waitFor(() => expect(store().savedId).toBe("new"));
+    expect(save.mock.calls.map(([input]) => input)).toMatchObject([
+      { id: null, status: "in_progress", plyCount: 1 },
+      { id: "resigned", status: "finished", result: "0-1", plyCount: 2 },
+      { id: null, status: "in_progress", plyCount: 1, pgn: expect.stringContaining("1. d4") },
+    ]);
+  });
+
   it("does not flag a fresh board as unsaved when the previous game's save fails", async () => {
     let fail = () => {};
     const save = () =>
@@ -435,6 +551,95 @@ describe("autosave", () => {
       id: "saved",
       plyCount: 2,
       pgn: expect.stringContaining("e5"),
+    });
+  });
+
+  it("retries the game on the board too: its copy is saved after an older one of the same game", async () => {
+    const save = vi
+      .fn(async (_input: GameInput) => "saved")
+      .mockRejectedValueOnce(new Error("full"))
+      .mockRejectedValueOnce(new Error("full"));
+    computerGame();
+    store().tryMove("e2", "e4");
+    const loaded = fromRecord(record(toGameInput(store(), "x"), "saved"));
+    stop = startAutosave({ save, engineName: () => "x" });
+    store().loadGame(loaded);
+    computerReplies("c7c5");
+    await vi.waitFor(() => expect(useAutosaveStore.getState().error).toContain("full"));
+    store().loadGame(loaded);
+    store().resign();
+    await vi.waitFor(() => expect(useAutosaveStore.getState().error).toContain("full"));
+    useAutosaveStore.getState().retryPrevious();
+    await vi.waitFor(() => expect(useAutosaveStore.getState().saving).toBe(false));
+    expect(useAutosaveStore.getState()).toMatchObject({ error: null, unsavedPrevious: 0 });
+    expect(save).toHaveBeenCalledTimes(4);
+    expect(save.mock.calls[3]?.[0]).toMatchObject({ id: "saved", status: "finished", result: "0-1" });
+  });
+
+  describe("a game deleted while a save of it is on its way", () => {
+    /** The computer's game has its row "g"; a save of the next move runs until the test answers it. */
+    async function savingAgain() {
+      let answer = { done: () => {}, fail: () => {} };
+      const save = vi
+        .fn(async (input: GameInput) => input.id ?? "new")
+        .mockResolvedValueOnce("g")
+        .mockImplementationOnce(
+          () =>
+            new Promise<string>((resolve, reject) => {
+              answer = { done: () => resolve("g"), fail: () => reject(new Error("disk full")) };
+            }),
+        );
+      const remove = vi.fn(async (_id: string) => true);
+      stop = startAutosave({ save, remove, engineName: () => "x" });
+      computerGame();
+      store().tryMove("e2", "e4");
+      await vi.waitFor(() => expect(store().savedId).toBe("g"));
+      computerReplies("e7e5");
+      await vi.waitFor(() => expect(save).toHaveBeenCalledTimes(2));
+      return { save, remove, answer };
+    }
+    const settled = () => vi.waitFor(() => expect(useAutosaveStore.getState().saving).toBe(false));
+
+    it("is not saved again by the move that waits behind it", async () => {
+      const { save, answer } = await savingAgain();
+      store().tryMove("g1", "f3");
+      gameDeleted("g");
+      answer.done();
+      await settled();
+      expect(save).toHaveBeenCalledTimes(2);
+    });
+
+    it("is deleted again when that save came after the deletion", async () => {
+      const { remove, answer } = await savingAgain();
+      gameDeleted("g");
+      answer.done();
+      await settled();
+      expect(remove.mock.calls).toEqual([["g"]]);
+    });
+
+    it("is not offered by Retry save when that save fails", async () => {
+      const { save, answer } = await savingAgain();
+      gameDeleted("g");
+      answer.fail();
+      await settled();
+      expect(useAutosaveStore.getState()).toMatchObject({ error: null, unsavedPrevious: 0 });
+      useAutosaveStore.getState().retryPrevious();
+      expect(save).toHaveBeenCalledTimes(2);
+    });
+
+    it("another game's save is left alone, and the same game brought back by a backup is saved", async () => {
+      const { save, remove, answer } = await savingAgain();
+      const row = record(toGameInput(store(), "x"), "g");
+      gameDeleted("other");
+      answer.done();
+      await settled();
+      expect(remove).not.toHaveBeenCalled();
+      gameDeleted("g");
+      store().loadGame(fromRecord(row));
+      store().tryMove("g1", "f3");
+      await settled();
+      expect(save.mock.calls.at(-1)?.[0]).toMatchObject({ id: "g", plyCount: 3 });
+      expect(remove).not.toHaveBeenCalled();
     });
   });
 

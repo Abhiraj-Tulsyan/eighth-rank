@@ -16,20 +16,30 @@ val tauriProperties = Properties().apply {
 
 // Android expands .gz assets during packaging. Keep the original gzip bytes
 // under a neutral filename so the app can use the same hash as desktop.
-abstract class PuzzleAssets : DefaultTask() {
+// Maia (docs/maia.md) goes in once too, for every ABI, with its licence.
+abstract class SharedAssets : DefaultTask() {
     @get:InputFile abstract val archive: RegularFileProperty
+    @get:InputFiles abstract val maia: ConfigurableFileCollection
     @get:OutputDirectory abstract val output: DirectoryProperty
 
     @TaskAction fun copyArchive() {
         archive.get().asFile.copyTo(output.file("puzzles.bin").get().asFile, overwrite = true)
+        maia.forEach { it.copyTo(output.file(it.name).get().asFile, overwrite = true) }
     }
 }
 
 androidComponents.onVariants { variant ->
-    val assetsTask = tasks.register<PuzzleAssets>("prepare${variant.name.replaceFirstChar { it.uppercase() }}Puzzles") {
+    val assetsTask = tasks.register<SharedAssets>("prepare${variant.name.replaceFirstChar { it.uppercase() }}Assets") {
         archive.set(layout.projectDirectory.file("../../../resources/puzzles.tsv.gz"))
+        maia.from("../../../resources/maia3-5m.onnx", "../../../resources/maia3-5m-LICENSE.txt")
     }
-    variant.sources.assets?.addGeneratedSourceDirectory(assetsTask, PuzzleAssets::output)
+    variant.sources.assets?.addGeneratedSourceDirectory(assetsTask, SharedAssets::output)
+}
+
+// The APK (assemble…) updates itself. The Google Play bundle (bundle…) must not even be able to:
+// without the two permissions, and R8 drops the code. Anything unclear counts as Google Play.
+val selfUpdate = gradle.startParameter.taskNames.let { tasks ->
+    tasks.isNotEmpty() && tasks.all { it.substringAfterLast(":").startsWith("assemble") }
 }
 
 android {
@@ -43,7 +53,10 @@ android {
         targetSdk = 37
         versionCode = tauriProperties.getProperty("tauri.android.versionCode", "1").toInt()
         versionName = tauriProperties.getProperty("tauri.android.versionName", "1.0")
+        buildConfigField("boolean", "SELF_UPDATE", "$selfUpdate")
     }
+    if (selfUpdate) for (type in listOf("debug", "release"))
+        sourceSets.getByName(type).manifest.srcFile("src/selfUpdate/AndroidManifest.xml")
     sourceSets.getByName("main").jniLibs.srcDir("../../../target/android-stockfish/19-universal/jniLibs")
     packaging {
         // Android must install the UCI executable into nativeLibraryDir.

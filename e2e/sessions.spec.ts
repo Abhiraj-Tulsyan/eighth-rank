@@ -228,7 +228,8 @@ test("keeps a copied round and its timer preset when the original is deleted", a
   await page.getByTestId("round-start").click();
   await expect(page.getByTestId("round-clock")).toBeVisible();
   await expect(page.getByTestId("board-footer").getByRole("button", { name: "End round" })).toBeVisible();
-  await page.clock.fastForward(180_000);
+  // The round ends a second after zero: an answer on its way still counts.
+  await page.clock.fastForward(181_000);
   await expect(page.getByTestId("round-reveal")).toBeVisible();
   await page.getByRole("button", { name: "View results" }).click();
   const title = page.getByRole("columnheader", { name: "Session total" });
@@ -866,6 +867,23 @@ test("the two colour buttons fit the participants panel and transfer access, eve
   await expect(page.getByTestId("session-status")).toHaveText("Black to move");
   await page.getByRole("button", { name: "Reset board" }).click();
   await expect(people.getByRole("button", { pressed: true })).toHaveCount(0);
+});
+test("tells two students with the same name apart where the teacher gives White and Black", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 900, height: 600 });
+  await startSession(page, "/?class=same-name");
+  await mode(page).getByText("Proper mode").click();
+  const people = page.getByTestId("session-people");
+  for (const id of [1, 2]) {
+    await expect(page.getByTestId(`session-control-${id}-white`)).toHaveAccessibleName(
+      `Play White · Ravi (${id})`,
+    );
+    // The number is not cut off beside the buttons, even at minimum size.
+    const name = people.getByText(`Ravi (${id})`, { exact: true });
+    await expect(name).toBeVisible();
+    expect(await name.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+  }
 });
 test("lets a teacher publish a skipped round mid-puzzle and revisit earlier solutions", async ({ page }) => {
   await page.setViewportSize({ width: 900, height: 600 });

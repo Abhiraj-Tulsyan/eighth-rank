@@ -1642,6 +1642,27 @@ describe("judging your moves", () => {
     await vi.waitFor(() => expect(analysis().judgements).toEqual({}));
   });
 
+  it("keeps the marks of the moves that stay when a take-back goes on after the end", async () => {
+    start();
+    leave = addAnalysisViewer();
+    game().startGame({ color: "white", level: 3 });
+    await vi.waitFor(() => expect(analysis().finished).toBe(true));
+    game().tryMove("e2", "e4");
+    const mark = moveKey(INITIAL_FEN, "e2e4");
+    await vi.waitFor(() => expect(analysis().judgements).toHaveProperty([mark]));
+    game().applyComputerMove("e7e5", game().generation);
+    game().tryMove("g1", "f3");
+    game().resign();
+    game().takeBack();
+    expect(game().game.moves.map((m) => m.san)).toEqual(["e4", "e5"]);
+    expect(analysis().judgements).toHaveProperty([mark]);
+    // Taken back to the start there is nothing left of it.
+    game().resign();
+    game().takeBack();
+    expect(game().game.moves).toEqual([]);
+    expect(analysis().judgements).toEqual({});
+  });
+
   const sentToEngines = (start: string) =>
     transports.flatMap((t) => t.sent).filter((line) => line.startsWith(start));
 

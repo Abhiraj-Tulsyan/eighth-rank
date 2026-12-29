@@ -50,7 +50,10 @@ const NO_FRIEND_GAME: FriendGameSettings = { timeControl: null, turnBoard: false
 /** Choices for a game against the computer. */
 export interface ComputerGameSettings {
   color: ColorChoice;
+  /** Stockfish's level. */
   level: number;
+  /** Maia's rating, when Maia plays instead of Stockfish. */
+  maia?: number | null;
 }
 
 /** A game loaded from the database (to continue or look at). */
@@ -60,6 +63,7 @@ export interface LoadedGame {
   mode: GameMode;
   playerColor: Color;
   level: number;
+  maia?: number | null;
   startedAt: number;
   /** A game between two people: its settings and the clock after each move (from the PGN). */
   friend?: FriendGameSettings & { clocks: (number | null)[] };
@@ -74,7 +78,10 @@ interface GameStore {
   mode: GameMode;
   /** The human's colour against the computer (white on the free board). */
   playerColor: Color;
+  /** Stockfish's level (when `maia` is null). */
   level: number;
+  /** The computer is Maia, playing like people of this rating; null: Stockfish. */
+  maia: number | null;
   /**
    * The choices the last computer game was started with ("random" stays
    * random), for Play again. Null for a game loaded from the database: Play
@@ -117,6 +124,7 @@ interface GameStore {
   /** Another game with the same choices as this one (against the computer or a friend). */
   playAgain(random?: () => number): void;
   loadGame(loaded: LoadedGame): void;
+  /** Takes back your last move. After the end of a game, a new game goes on from there. */
   takeBack(): void;
   /**
    * Ends the game: `color` resigns (by default the person against the computer, or
@@ -168,6 +176,7 @@ export const useGameStore = create<GameStore>()((set, get) => ({
   mode: "two_player",
   playerColor: "white",
   level: DEFAULT_LEVEL,
+  maia: null,
   lastSettings: null,
   savedId: null,
   startedAt: Date.now(),
@@ -245,7 +254,8 @@ export const useGameStore = create<GameStore>()((set, get) => ({
       mode: "vs_engine",
       playerColor,
       level: settings.level,
-      lastSettings: { color: settings.color, level: settings.level },
+      maia: settings.maia ?? null,
+      lastSettings: { ...settings },
       savedId: null,
       startedAt: Date.now(),
       orientation: playerColor,
@@ -279,7 +289,7 @@ export const useGameStore = create<GameStore>()((set, get) => ({
       get().startFriendGame(s.friend);
       return;
     }
-    get().startGame(s.lastSettings ?? { color: s.playerColor, level: s.level }, random);
+    get().startGame(s.lastSettings ?? { color: s.playerColor, level: s.level, maia: s.maia }, random);
   },
 
   loadGame(loaded) {
@@ -313,6 +323,7 @@ export const useGameStore = create<GameStore>()((set, get) => ({
       mode: loaded.mode,
       playerColor: loaded.playerColor,
       level: loaded.level,
+      maia: loaded.maia ?? null,
       lastSettings: null,
       friend: friend ? { timeControl: control, turnBoard: friend.turnBoard } : NO_FRIEND_GAME,
       clock,
@@ -334,6 +345,8 @@ export const useGameStore = create<GameStore>()((set, get) => ({
     if (mode === "vs_engine" && back.moves.length > 0 && currentPosition(back).turn !== playerColor) {
       back = takeBack(back, 1);
     }
+    // A finished game keeps its result in Games: going on from an earlier move is a new game.
+    const over = outcomeOf(game) !== null;
     set((s) => ({
       game: back,
       pendingPromotion: null,
@@ -341,6 +354,7 @@ export const useGameStore = create<GameStore>()((set, get) => ({
       generation: s.generation + 1,
       thinking: false,
       engineError: null,
+      ...(over && { savedId: null, startedAt: Date.now(), gameSerial: s.gameSerial + 1 }),
     }));
   },
 

@@ -7,6 +7,7 @@ pub mod error;
 pub mod error_reports;
 pub mod install;
 pub mod links;
+pub mod maia;
 pub mod online;
 pub mod puzzles;
 #[cfg(not(target_os = "android"))]
@@ -123,6 +124,7 @@ pub fn specta_builder<R: tauri::Runtime>() -> tauri_specta::Builder<R> {
             commands::engine_send,
             commands::engine_stop,
             system::system_resources,
+            commands::maia_answer,
             commands::speech_say,
             commands::puzzles_next,
             commands::puzzles_round,

@@ -25,8 +25,10 @@ assert.notEqual(child, adult);
 const snap = (p, name) => capture(child, p, name);
 const open = async (serial, reset = true) => {
   assert.equal(adb(serial, "emu", "avd", "name").split(/\r?\n/)[0], "Eighth_Rank_UI_Tests");
-  if (reset) assert.equal(adb(serial, "shell", "pm", "clear", pkg).trim(), "Success");
-  else {
+  if (reset) {
+    assert.equal(adb(serial, "shell", "pm", "clear", pkg).trim(), "Success");
+    adb(serial, "shell", "sleep", "2"); // Android's late clean-up kills an app opened sooner.
+  } else {
     adb(serial, "shell", "am", "force-stop", pkg);
     await expect
       .poll(() =>

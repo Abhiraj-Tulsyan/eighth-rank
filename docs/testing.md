@@ -138,7 +138,7 @@ app, unchanged.
 - **What it covers** (`e2e-mac/app.test.ts`): the app opens (window, sidebar,
   engine ready, version); a game against the computer at level 1, a move made
   with two clicks and Stockfish's answer read from the move list (checked as
-  legal with chessops); a bundled lichess puzzle solved with its first move
+  legal with chessops); the same against Maia; a bundled lichess puzzle solved with its first move
   (read from the puzzle set by the id the app shows); Learn → Basics, the first
   step done on the board; Settings and its tabs (About shows the test's own
   data folder); ⌘Q quits the app and its Stockfish stops with it.
@@ -813,7 +813,9 @@ In-app updates are tested at every layer:
   `critical` or `required` flag that disagrees with the CHANGELOG, a missing `required`, a
   required release not marked critical, a missing platform, an entry pointing at another version's,
   repository's or platform's file, changed bytes, another key, a signature for another
-  version; and the command's exit codes.
+  version; the phones' APK or `Android-SHA256SUMS.txt` missing, or the APK not the one listed there
+  (the workflow then checks its version and who signed it);
+  and the command's exit codes.
 - **End to end** (`scripts/update-test.mjs`, in CI on all three systems): builds an "old" and a
   "new" app (the repository's version and the next patch version) with the test-only cargo
   feature `update-test` and a throwaway key pair, serves the new one and `latest.json` from

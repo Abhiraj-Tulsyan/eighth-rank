@@ -2,14 +2,21 @@ import { Button, MantineProvider, Stack } from "@mantine/core";
 import { Notifications, notifications } from "@mantine/notifications";
 import { type ReactNode, useEffect, useState } from "react";
 import { useAutosaveStore } from "@/features/games/savedGames";
+import { useOnlineSaves } from "@/features/online/onlineService";
 import { ColorSchemeSync } from "./ColorSchemeSync";
 import { memoryColorSchemeManager, theme } from "./theme";
 
-function RetrySave() {
+/** Under the message that a game was not saved, here and on its own board. */
+export function RetrySave() {
   const saving = useAutosaveStore((s) => s.saving);
-  const retry = useAutosaveStore((s) => s.retryPrevious);
+  const retryLocal = useAutosaveStore((s) => s.retryPrevious);
+  const retryOnline = useOnlineSaves((s) => s.retry);
+  const retry = () => {
+    retryLocal();
+    retryOnline();
+  };
   return (
-    <Stack gap="xs">
+    <Stack gap="xs" fz="sm">
       Retry before closing 8th Rank to keep your moves.
       <Button size="xs" variant="light" disabled={saving} onClick={retry}>
         Retry save
@@ -19,7 +26,8 @@ function RetrySave() {
 }
 
 function PreviousSaveWarning() {
-  const count = useAutosaveStore((s) => s.unsavedPrevious);
+  const local = useAutosaveStore((s) => s.unsavedPrevious);
+  const count = local + useOnlineSaves((s) => s.unsaved);
   useEffect(() => {
     if (!count) return;
     const id = notifications.show({

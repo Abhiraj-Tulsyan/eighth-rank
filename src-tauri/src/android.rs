@@ -1,6 +1,7 @@
 //! Android app, with an optional loopback relay for debug builds.
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use tauri::Manager;
 use tokio::sync::{Mutex, OwnedMutexGuard};
@@ -47,39 +48,83 @@ fn resolve_engine_program(state: &AppState, engine_id: i64) -> Result<PathBuf, C
     Ok(PathBuf::from(dir).join("libstockfish.so"))
 }
 
-struct AndroidUpdates(tauri::plugin::PluginHandle<tauri::Wry>);
+struct AndroidUpdates {
+    plugin: tauri::plugin::PluginHandle<tauri::Wry>,
+    /// How often an update was cancelled: Android can only stop a download that has begun.
+    cancels: AtomicU64,
+}
 
 #[tauri::command]
 async fn android_update(
     app: tauri::AppHandle,
     updates: tauri::State<'_, AndroidUpdates>,
     install: bool,
+    on_progress: tauri::ipc::Channel<u8>,
 ) -> Result<String, String> {
-    use crate::online::android_release;
+    use crate::online::android_release::{self, Update};
+    use tauri::plugin::mobile::PluginInvokeError;
     use tauri_plugin_opener::OpenerExt;
-    if cfg!(debug_assertions) {
+    if cfg!(all(debug_assertions, not(feature = "online-test"))) {
         return Ok("preview".into());
     }
+    let cancels = updates.cancels.load(Ordering::SeqCst);
+    let latest = local::latest_version(&app).await?;
+    if !android_release::update_available(&app.package_info().version, &latest) {
+        return Ok("current".into());
+    }
     if !install {
-        let latest = local::latest_version(&app).await?;
-        return Ok(
-            if android_release::update_available(&app.package_info().version, &latest) {
-                "available"
-            } else {
-                "current"
-            }
-            .into(),
-        );
+        return Ok("available".into());
     }
     let installer: String = updates
-        .0
+        .plugin
         .run_mobile_plugin_async("installer", ())
         .await
         .map_err(|_| "Could not identify the installer.")?;
-    app.opener()
-        .open_url(android_release::update_page(&installer), None::<&str>)
-        .map_err(|_| "Could not open the update page.")?;
+    if updates.cancels.load(Ordering::SeqCst) != cancels {
+        return Err("cancelled".into());
+    }
+    match android_release::update_from(&installer, &latest) {
+        Update::Page(url) => app
+            .opener()
+            .open_url(url, None::<&str>)
+            .map_err(|_| "Could not open the update page.")?,
+        // Its errors are codes: network, space, blocked, cancelled or failed (UpdatesPlugin.kt).
+        Update::Apk(url) => updates
+            .plugin
+            .run_mobile_plugin_async(
+                "install",
+                serde_json::json!({"url": url, "onProgress": on_progress}),
+            )
+            .await
+            .map_err(|error| {
+                match error {
+                    PluginInvokeError::InvokeRejected(answer) => answer.code,
+                    _ => None,
+                }
+                .unwrap_or_else(|| "failed".into())
+            })?,
+    }
     Ok("available".into())
+}
+
+#[tauri::command]
+async fn android_update_cancel(updates: tauri::State<'_, AndroidUpdates>) -> Result<(), String> {
+    updates.cancels.fetch_add(1, Ordering::SeqCst);
+    updates
+        .plugin
+        .run_mobile_plugin_async("cancel", ())
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// Shows Android's own question about the update again.
+#[tauri::command]
+async fn android_update_ask(updates: tauri::State<'_, AndroidUpdates>) -> Result<(), String> {
+    updates
+        .plugin
+        .run_mobile_plugin_async("ask", ())
+        .await
+        .map_err(|e| e.to_string())
 }
 
 struct Documents(tauri::plugin::PluginHandle<tauri::Wry>);
@@ -148,6 +193,7 @@ pub struct AppState {
     voice: crate::voice::VoiceState,
     online: crate::online::manager::Online,
     classroom: crate::online::classroom::Classroom,
+    maia: crate::maia::Maia,
     db: Result<Db, CommandError>,
     puzzle_path: PathBuf,
     puzzle_store: Arc<Mutex<Option<PuzzleStore>>>,
@@ -156,6 +202,15 @@ pub struct AppState {
 impl AppState {
     fn db(&self) -> Result<&Db, CommandError> {
         self.db.as_ref().map_err(Clone::clone)
+    }
+
+    /// Reads Maia's network from the APK, as the puzzle set is.
+    fn maia_file(&self) -> impl FnOnce() -> crate::error::AppResult<Vec<u8>> + Send + use<> {
+        || {
+            let apk = std::env::var_os("EIGHTH_RANK_BASE_APK")
+                .ok_or_else(|| AppError::NotFound("Android package".into()))?;
+            crate::maia::from_apk(&PathBuf::from(apk))
+        }
     }
 
     async fn puzzles(&self) -> Result<OwnedMutexGuard<Option<PuzzleStore>>, CommandError> {
@@ -186,10 +241,11 @@ pub fn run() {
         .plugin(
             tauri::plugin::Builder::<tauri::Wry>::new("androidupdates")
                 .setup(|app, api| {
-                    app.manage(AndroidUpdates(api.register_android_plugin(
-                        "org.eighthrank.chess",
-                        "UpdatesPlugin",
-                    )?));
+                    app.manage(AndroidUpdates {
+                        plugin: api
+                            .register_android_plugin("org.eighthrank.chess", "UpdatesPlugin")?,
+                        cancels: AtomicU64::new(0),
+                    });
                     Ok(())
                 })
                 .build(),
@@ -262,6 +318,7 @@ pub fn run() {
                 voice: Default::default(),
                 online: Default::default(),
                 classroom: Default::default(),
+                maia: Default::default(),
                 db,
                 puzzle_path: app.path().app_cache_dir()?.join(STORE_FILE_NAME),
                 puzzle_store: Default::default(),
@@ -279,6 +336,8 @@ pub fn run() {
                     user_report_about,
                     open_link,
                     android_update,
+                    android_update_cancel,
+                    android_update_ask,
                     import_pgn,
                     export_pgn,
                     speak_move,
@@ -290,6 +349,7 @@ pub fn run() {
                     engine_send,
                     engine_stop,
                     crate::system::system_resources,
+                    maia_answer,
                     settings_get_all,
                     settings_set,
                     games_save,

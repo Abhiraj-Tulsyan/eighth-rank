@@ -82,6 +82,30 @@ function bundledPuzzle(id: string): { fen: string; moves: string[] } {
   return { fen, moves: moves.split(" ") };
 }
 
+/** Plays 1. e4 with two clicks and checks that `who` answers with a legal move. */
+async function e4AndAnAnswer(who: "Stockfish" | "Maia"): Promise<void> {
+  await clickSquares(app, "white", "e2", "e4");
+  const shown = await waitFor(
+    app,
+    `1. e4 and ${who}'s answer in the move list`,
+    (root) => {
+      const list = movesIn(root);
+      return list.length >= 2 ? list : undefined;
+    },
+    30_000,
+  );
+  expect(shown).toHaveLength(2);
+  expect(shown[0]).toBe("e4");
+  // The answer is a legal move for Black after 1. e4, written in standard notation.
+  const pos = Chess.default();
+  const e4 = parseSan(pos, "e4");
+  if (!e4) throw new Error("e4 is not legal at the start");
+  pos.play(e4);
+  const reply = parseSan(pos, shown[1] ?? "");
+  expect(reply, `"${shown[1]}" is not a legal move for Black after 1. e4`).toBeDefined();
+  if (reply) expect(makeSan(pos, reply)).toBe(shown[1]);
+}
+
 describe("the real app on macOS", () => {
   it("opens: the window, the sidebar (Play, Online, Sessions, Games, Analysis, Puzzles, Learn), the version", async () => {
     const root = await waitFor(app, "the sidebar", (r) => {
@@ -125,26 +149,18 @@ describe("the real app on macOS", () => {
     await click(app, '"Start game"', (root) => named(root, "Start game"));
     await waitFor(app, "the dialog to close", (root) => !named(root, "Start game"));
 
-    await clickSquares(app, "white", "e2", "e4");
-    const shown = await waitFor(
-      app,
-      "1. e4 and Stockfish's answer in the move list",
-      (root) => {
-        const list = movesIn(root);
-        return list.length >= 2 ? list : undefined;
-      },
-      30_000,
-    );
-    expect(shown).toHaveLength(2);
-    expect(shown[0]).toBe("e4");
-    // The answer is a legal move for Black after 1. e4, written in standard notation.
-    const pos = Chess.default();
-    const e4 = parseSan(pos, "e4");
-    if (!e4) throw new Error("e4 is not legal at the start");
-    pos.play(e4);
-    const reply = parseSan(pos, shown[1] ?? "");
-    expect(reply, `"${shown[1]}" is not a legal move for Black after 1. e4`).toBeDefined();
-    if (reply) expect(makeSan(pos, reply)).toBe(shown[1]);
+    await e4AndAnAnswer("Stockfish");
+  });
+
+  it("Play: a game against Maia, whose own network answers", async () => {
+    await click(app, '"Play the computer"', (root) => named(root, "Play the computer"));
+    await clickIn(app, "You play", "White");
+    await clickIn(app, "Opponent", "Maia");
+    await waitFor(app, "Maia's first rating", (root) => lines(root).some((l) => sameText(l, "1000")));
+    await click(app, '"Start game"', (root) => named(root, "Start game"));
+    await waitFor(app, "the dialog to close", (root) => !named(root, "Start game"));
+    await waitFor(app, "its name", (root) => lines(root).some((l) => sameText(l, "Maia 1000")));
+    await e4AndAnAnswer("Maia");
   });
 
   it("Puzzles: a puzzle from the bundled lichess set; its first move played on the board is taken", async () => {

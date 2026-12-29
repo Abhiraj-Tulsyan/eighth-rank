@@ -10,6 +10,7 @@ import type { ReactNode } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import handshake from "@/engine/__fixtures__/stockfish-19-handshake.txt?raw";
 import { setTransportFactory } from "@/engine/engineStore";
+import { FakeEngineTransport } from "@/engine/testing/fakeEngine";
 import { ScriptedTransport, scriptFromHandshake } from "@/engine/testing/scriptedTransport";
 import { useAnalysisBoard } from "@/features/analysis/analysisBoard";
 import { movesTo } from "@/features/analysis/tree";
@@ -48,12 +49,14 @@ const board = vi.hoisted(() => ({
   onMove: null as null | ((from: string, to: string) => void),
   marked: [] as readonly string[],
   arrows: [] as readonly { from: string; to: string; brush: string }[],
+  syncToken: 0,
 }));
 vi.mock("@/features/board/Board", () => ({
   Board: (p: {
     fen: string;
     orientation: string;
     onMove(from: string, to: string): void;
+    syncToken?: number;
     marked?: readonly string[];
     arrows?: readonly { from: string; to: string; brush: string }[];
     overlay?: ReactNode;
@@ -63,6 +66,7 @@ vi.mock("@/features/board/Board", () => ({
     board.onMove = p.onMove;
     board.marked = p.marked ?? [];
     board.arrows = p.arrows ?? [];
+    board.syncToken = p.syncToken ?? 0;
     return (
       <div data-testid="board" data-orientation={p.orientation} data-fen={p.fen}>
         {p.aside}
@@ -166,10 +170,10 @@ beforeEach(() => {
 });
 
 /** You are White in the position where the queen is attacked; you leave it (3.Nc3??), 3...a5, and resign. */
-async function blunderAndResign() {
+async function blunderAndResign(maia: number | null = null) {
   await screen.findByTestId("board");
   act(() => {
-    useGameStore.getState().startGame({ color: "white", level: 1 });
+    useGameStore.getState().startGame({ color: "white", level: 1, maia });
     useGameStore.setState((s) => ({ game: newGame(QUEEN_ATTACKED), boardSync: s.boardSync + 1 }));
   });
   act(() => {
@@ -222,6 +226,16 @@ describe("the game review", () => {
     );
     expect(screen.getByRole("tab", { name: /^My puzzles/ })).toHaveAttribute("aria-selected", "true");
     expect(screen.queryByRole("dialog", { name: "Review of your game" })).toBeNull();
+  });
+
+  it("after a game against Maia: the puzzle says so, and Stockfish judged", async () => {
+    const calls = backend();
+    renderApp("/");
+    await blunderAndResign(1400);
+    const review = await screen.findByRole("dialog", { name: "Review of your game" });
+    await userEvent.click(await within(review).findByRole("button", { name: "Save 1 puzzle" }));
+    const save = calls.calls.find((c) => c.command === "myPuzzlesSave");
+    expect(save?.args).toMatchObject({ puzzles: [{ opponent: "Maia 1400", engine: "Stockfish 19" }] });
   });
 
   it("switched off, it waits for 'Review this game' on the card; the switch is stored", async () => {
@@ -313,6 +327,9 @@ describe("Puzzles → My puzzles", () => {
     renderApp("/puzzles");
     await userEvent.click(await screen.findByRole("tab", { name: /^My puzzles/ }));
   }
+
+  /** The rows of the list of your puzzles, in its order. */
+  const rows = () => within(screen.getByRole("navigation", { name: "Your puzzles" })).getAllByRole("button");
 
   it("with none yet, says how to get some", async () => {
     backend();
@@ -463,6 +480,124 @@ describe("Puzzles → My puzzles", () => {
     expect(screen.getByTestId("my-puzzle-feedback")).toHaveTextContent("Solved at the first try!");
     expect(screen.getByTestId("my-puzzle-next")).toHaveTextContent(/^Practice: it comes back in \d+ days/);
     expect(calls.calls.filter((c) => c.command === "myPuzzlesRecord")).toEqual([]);
+  });
+
+  it("a learned puzzle can be practised, and the page does not say that it comes back", async () => {
+    backend([personalPuzzle({ dueOn: null, learned: true, stage: 6 })]);
+    await openMine();
+    await screen.findByTestId("my-puzzles-summary");
+    await userEvent.click(rows()[0] as HTMLElement);
+    playOnBoard("f1", "c4");
+    expect(screen.getByTestId("my-puzzle-next")).toHaveTextContent("Practice: you have learned this one.");
+  });
+
+  // "Due today" follows the learner's own clock (docs/database.md), also on a page left open.
+  describe("left open past midnight", () => {
+    const records = (calls: ReturnType<typeof backend>) =>
+      calls.calls.filter((c) => c.command === "myPuzzlesRecord").map((c) => c.args);
+
+    it("a puzzle due this morning is recorded, not practised", async () => {
+      vi.useFakeTimers({ toFake: ["Date"], now: new Date(2026, 11, 28, 22, 0) });
+      const calls = backend([personalPuzzle({ dueOn: "2026-12-29", stage: 2 })]);
+      await openMine();
+      expect(await screen.findByTestId("my-puzzles-summary")).toHaveTextContent("Nothing due today");
+      vi.setSystemTime(new Date(2026, 11, 29, 9, 0));
+      await userEvent.click(rows()[0] as HTMLElement);
+      expect(screen.getByText("Due today")).toBeInTheDocument();
+      playOnBoard("f1", "c4");
+      await waitFor(() =>
+        expect(screen.getByTestId("my-puzzle-next")).toHaveTextContent(/^It comes back in 7 days/),
+      );
+      expect(records(calls)).toMatchObject([{ result: "first_try", today: "2026-12-29" }]);
+    });
+
+    it("a puzzle left on the board is recorded on the day it is solved", async () => {
+      vi.useFakeTimers({ toFake: ["Date"], now: new Date(2026, 11, 28, 22, 0) });
+      const calls = backend([personalPuzzle({ dueOn: "2026-12-28", stage: 0 })]);
+      await openMine();
+      await screen.findByTestId("my-puzzle-feedback");
+      vi.setSystemTime(new Date(2026, 11, 29, 9, 0));
+      playOnBoard("f1", "c4");
+      // Solved for the first time: back the next day, not on the day it was solved.
+      await waitFor(() =>
+        expect(screen.getByTestId("my-puzzle-next")).toHaveTextContent("It comes back tomorrow."),
+      );
+      expect(records(calls)).toMatchObject([{ result: "first_try", today: "2026-12-29" }]);
+    });
+
+    it("a puzzle opened as practice stays practice", async () => {
+      vi.useFakeTimers({ toFake: ["Date"], now: new Date(2026, 11, 28, 23, 58) });
+      const calls = backend([personalPuzzle({ dueOn: "2026-12-29", stage: 3 })]);
+      await openMine();
+      await screen.findByTestId("my-puzzles-summary");
+      await userEvent.click(rows()[0] as HTMLElement);
+      vi.setSystemTime(new Date(2026, 11, 29, 0, 2));
+      await userEvent.click(screen.getByRole("button", { name: "Solution" }));
+      expect(screen.getByTestId("my-puzzle-next")).toHaveTextContent(/^Practice/);
+      expect(records(calls)).toEqual([]);
+    });
+  });
+
+  it("a move the engine could not check goes back and does not count as wrong", async () => {
+    /** Its process ends as soon as it is asked to think. */
+    class CrashingEngine extends FakeEngineTransport {
+      override async send(line: string): Promise<void> {
+        if (line.startsWith("go")) return this.exit(1);
+        return super.send(line);
+      }
+    }
+    setAnalyserFactory(
+      () => new EngineAnalyser({ engine: () => ({ id: 1 }), createTransport: () => new CrashingEngine() }),
+    );
+    const calls = backend([personalPuzzle({ dueOn: today, stage: 3 })]);
+    await openMine();
+    await screen.findByTestId("my-puzzle-feedback");
+    const { syncToken } = board;
+    playOnBoard("h5", "e2"); // not on the puzzle's list: the engine is asked
+    expect(await screen.findByText(/^The engine could not check this move/)).toBeInTheDocument();
+    await waitFor(() =>
+      expect(screen.getByTestId("my-puzzle-feedback")).toHaveTextContent("Your turn: find a safe move"),
+    );
+    expect(board.syncToken).not.toBe(syncToken); // the board puts the queen back on h5
+    playOnBoard("f1", "c4"); // the solution: solved a fourth time in a row
+    await waitFor(() =>
+      expect(screen.getByTestId("my-puzzle-next")).toHaveTextContent(/^It comes back in 16 days/),
+    );
+    expect(calls.calls.find((c) => c.command === "myPuzzlesRecord")?.args).toMatchObject({
+      result: "first_try",
+    });
+  });
+
+  it("says that a try was not saved, instead of saving for ever", async () => {
+    backend([personalPuzzle({ dueOn: today })], {
+      myPuzzlesRecord: () => {
+        throw { kind: "database", message: "database error: database or disk is full" };
+      },
+    });
+    await openMine();
+    await screen.findByTestId("my-puzzle-feedback");
+    playOnBoard("f1", "c4");
+    expect(await screen.findByText(/^This try could not be saved/)).toBeInTheDocument();
+    expect(screen.getByTestId("my-puzzle-next")).toHaveTextContent("This try was not saved.");
+  });
+
+  it("a slow save of one puzzle does not change what the next one says", async () => {
+    const solved = personalPuzzle({ dueOn: today, stage: 5 }); // solved now: learned
+    let save = (_: PersonalPuzzle_Serialize) => {};
+    backend([solved, forkPuzzle({ dueOn: "2999-01-01", stage: 1 })], {
+      myPuzzlesRecord: () =>
+        new Promise<PersonalPuzzle_Serialize>((resolve) => {
+          save = resolve;
+        }),
+    });
+    await openMine();
+    await screen.findByTestId("my-puzzle-feedback");
+    playOnBoard("f1", "c4");
+    expect(screen.getByTestId("my-puzzle-next")).toHaveTextContent("Saving…");
+    await userEvent.click(rows()[1] as HTMLElement);
+    await userEvent.click(screen.getByRole("button", { name: "Solution" }));
+    await act(async () => save({ ...solved, stage: 6, learned: true, dueOn: null }));
+    expect(screen.getByTestId("my-puzzle-next")).toHaveTextContent(/^Practice: it comes back in \d+ days/);
   });
 
   it("See the game opens the game on the analysis board at the move played; a puzzle can be removed", async () => {

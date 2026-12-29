@@ -453,6 +453,29 @@ test.describe("playing the computer", () => {
     await expectMoves(page, ["e4", "a5", "d4", "a4"]);
   });
 
+  test("a game deleted in Games while it is on the board leaves the board, and does not come back", async ({
+    page,
+  }) => {
+    await openApp(page);
+    await newComputerGame(page, "White");
+    await clickMove(page, "e2", "e4");
+    await expectMoves(page, ["e4", "a5"]);
+    const menu = page.getByRole("navigation", { name: "Main" });
+    await menu.getByText("Games").click();
+    await page.getByRole("button", { name: /^Delete the game/ }).click();
+    await page
+      .getByRole("dialog", { name: "Delete this game?" })
+      .getByRole("button", { name: "Delete" })
+      .click();
+    await expect(page.getByTestId("games-none")).toBeVisible();
+    await menu.getByText("Play", { exact: true }).click();
+    await expect(page.getByText("No moves yet")).toBeVisible();
+    await clickMove(page, "d2", "d4");
+    await expectMoves(page, ["d4"]);
+    await menu.getByText("Games").click();
+    await expect(page.getByTestId("games-none")).toBeVisible();
+  });
+
   test("the buttons under the moves stay put when the first move appears", async ({ page }) => {
     // They used to sit right under "No moves yet" and jump to the bottom with
     // the first move: a click on New game during the computer's reply was lost.
@@ -790,6 +813,27 @@ test.describe("the end of a game", () => {
     await expectMoves(page, []);
   });
 
+  test("taking back a move after the end keeps the finished game in Games; playing on is a new game", async ({
+    page,
+  }) => {
+    await openApp(page);
+    await page.evaluate(() =>
+      window.__eighthRankE2e?.startComputerGameFrom("6k1/5ppp/8/8/8/8/5PPP/R5K1 w - - 0 1", "white"),
+    );
+    await playMoves(page, [["a1", "a8"]]); // mate
+    await closeReview(page);
+    await expect(card(page).getByRole("heading")).toHaveText("You won!");
+    await page.getByRole("button", { name: "Take back" }).click();
+    await expect(card(page)).toHaveCount(0);
+    await expect(page.getByTestId("game-status")).toContainText("Your move");
+    await playMoves(page, [["h2", "h3"]]);
+    await page.getByRole("navigation", { name: "Main" }).getByText("Games").click();
+    const rows = page.getByRole("table", { name: "Saved games" }).getByRole("row");
+    await expect(rows).toHaveCount(3); // the headings, then the newest game first
+    await expect(rows.nth(1)).toContainText("In progress");
+    await expect(rows.nth(2)).toContainText("1-0");
+  });
+
   test("a failed result can be saved after starting a rematch", async ({ page }) => {
     await openApp(page, "/?save=fail-first-result");
     await page.evaluate(() =>
@@ -801,6 +845,24 @@ test.describe("the end of a game", () => {
     await retry.click();
     await expect(retry).toBeHidden();
     await expectMoves(page, []);
+    await page.getByRole("navigation", { name: "Main" }).getByText("Games").click();
+    const rows = page.getByRole("table", { name: "Saved games" }).getByRole("row");
+    await expect(rows).toHaveCount(2);
+    await expect(rows.nth(1)).toContainText("0-1");
+  });
+
+  test("a failed result can be saved while its game is still on the board", async ({ page }) => {
+    await openApp(page, "/?save=fail-first-result");
+    await page.evaluate(() =>
+      window.__eighthRankE2e?.startComputerGameFrom("k7/8/8/8/8/8/r5PP/7K b - - 0 1", "white"),
+    );
+    await card(page).getByRole("button", { name: "Close" }).click();
+    await expect(page.getByText("The game could not be saved: disk full")).toBeVisible();
+    const retry = page.getByRole("button", { name: "Retry save" });
+    await retry.click();
+    await expect(retry).toBeHidden();
+    await expect(page.getByText("The game could not be saved: disk full")).toBeHidden();
+    await expectMoves(page, ["Ra1#"]);
     await page.getByRole("navigation", { name: "Main" }).getByText("Games").click();
     const rows = page.getByRole("table", { name: "Saved games" }).getByRole("row");
     await expect(rows).toHaveCount(2);

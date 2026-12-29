@@ -17,7 +17,7 @@ no account, and play a friend online when you want to.
 2. **Private online play.** No accounts. Games and chat with a friend go through a small relay
    that only passes them on; calls go through Cloudflare Realtime. All of it is encrypted end
    to end, so neither can read or hear it, and nothing is recorded.
-3. **Any engine.** Stockfish ships with the app, and any UCI engine can be added.
+3. **Any engine.** Stockfish and Maia ship with the app; adding any UCI engine is planned.
 4. **Your data is never lost.** Upgrades, migrations and crashes must not destroy games or
    progress; a backup is made before every update. See [database.md](database.md).
 5. **Free.** Nothing is ever paid; donations help the project and unlock nothing.
@@ -56,8 +56,7 @@ details are in the [CHANGELOG](../CHANGELOG.md).
 - **Voice for live teaching sessions.** Sessions currently use text chat.
   One-to-one voice calls are already available in Online games.
 - **Your games from Chess.com and Lichess**, imported to review and turn into puzzles.
-- **Human-like opponents** (Maia, 1100 to 1900) and **Leela** at full strength, as optional
-  downloads.
+- **Leela** at full strength, as an optional download.
 - **Progress**: a rating estimate, accuracy over time, your strong and weak themes, a puzzle
   rating.
 - **Openings by idea**, and practising your own repertoire with spaced repetition.
@@ -89,4 +88,5 @@ details are in the [CHANGELOG](../CHANGELOG.md).
 | Stockfish.js lite (WASM) | about 1.7 MB | GPL-3.0 | Weaker. A possible fallback for web and Android. |
 | Lc0 v0.32.1 | 23–32 MB (Windows CPU), up to 581 MB with CUDA DLLs. Android APK 39 MB. | GPL-3.0 | No official Linux build. v0.32.0 and v0.33.0-rc0 have a universal macOS binary (5.2 MB) |
 | Maia 1 (1100–1900) | about 1.3 MB per level | GPL-3.0 | Needs Lc0 |
-| Maia-2 / Maia-3 | – | MIT / AGPL-3.0 | Python. Maia-3 has a UCI wrapper but needs PyTorch. |
+| Maia-3 5M | 10.4 MB, about 32 MB of memory | AGPL-3.0 | Bundled. Runs in the app itself, see [maia.md](maia.md). |
+| Maia-2 | – | MIT | Python, needs PyTorch. |

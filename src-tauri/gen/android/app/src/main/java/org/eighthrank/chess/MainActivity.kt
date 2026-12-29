@@ -11,6 +11,8 @@ class MainActivity : TauriActivity() {
         android.system.Os.setenv("EIGHTH_RANK_BASE_APK", applicationInfo.sourceDir, true)
         android.system.Os.setenv("EIGHTH_RANK_NATIVE_LIBRARY_DIR", applicationInfo.nativeLibraryDir, true)
         android.system.Os.setenv("EIGHTH_RANK_ANDROID_VERSION", android.os.Build.VERSION.RELEASE, true)
+        // Maia uses one thread: its library would keep one per core (startup_env.rs).
+        android.system.Os.setenv("RTEN_NUM_THREADS", "1", true)
         if (BuildConfig.DEBUG) {
             androidx.appcompat.app.AppCompatDelegate.setDefaultNightMode(
                 androidx.appcompat.app.AppCompatDelegate.MODE_NIGHT_NO

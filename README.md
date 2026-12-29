@@ -51,9 +51,9 @@
 - **Study offline.** Your saved games, puzzles and progress stay on your device.
   Online games and Sessions use a relay for encrypted messages. Both require the latest
   version. You can turn off the startup update check in Settings.
-- **Strong engines.** Stockfish 19 is included today. More engines are planned, such as Leela
-  Chess Zero and Maia (which plays like a human at your level), and adding any UCI engine of
-  your own.
+- **Two opponents.** Play Stockfish 19 at eight levels, or Maia, which plays like people with a
+  rating you choose, from 600 to 2600. Both work offline. More engines are planned, such as Leela
+  Chess Zero, and adding any UCI engine of your own.
 - **Open source for good.** GPL-3.0-or-later, so it stays open source.
 
 The logo is half a pawn and half a queen: every learner starts as a pawn.
@@ -116,8 +116,8 @@ Talk in Settings. [Android installation and build guide](docs/android.md).
 
 ## Features
 
-- **Play the computer:** Stockfish 19 at eight levels, as White, Black or a random colour. Take
-  back, resign, and draws by repetition and the 50-move rule. A card over the board tells you who
+- **Play the computer:** Stockfish 19 at eight levels, or Maia at a rating from 600 to 2600, as
+  White, Black or a random colour. Take back, resign, and draws by repetition and the 50-move rule. A card over the board tells you who
   won.
 - **Learn while you play:**
   - a two-step **hint** (first which piece, then where it goes);
@@ -235,8 +235,8 @@ Stockfish 19 is included; nothing else to install.
 - **macOS 14 and earlier:** Control-click the app → **Open** → **Open**.
 - **Linux:** no warning.
 
-**Check your download (optional).** The desktop release includes `SHA256SUMS.txt`. For the APK and Stockfish
-source archive, use `Android-SHA256SUMS.txt`. Compare it with `sha256sum <file>` (Linux), `shasum -a 256 <file>` (macOS) or
+**Check your download (optional).** The desktop release includes `SHA256SUMS.txt`. For the APK and the
+Stockfish and Maia source archives, use `Android-SHA256SUMS.txt`. Compare it with `sha256sum <file>` (Linux), `shasum -a 256 <file>` (macOS) or
 `Get-FileHash <file>` (Windows PowerShell). With the [GitHub CLI](https://cli.github.com) you
 can also confirm that a desktop file was built by this repository's release workflow:
 
@@ -266,6 +266,9 @@ now** opens it. On Windows the app closes and reopens by itself. Installed with 
   release page: download the new package and open it.
 - **macOS:** move 8th Rank to Applications first; a copy opened from the disk image or straight
   from Downloads cannot replace itself (the app tells you).
+- **Android:** the app from GitHub updates itself from version 0.9.9: press **Update**, and Android
+  installs it (the first time it asks for your permission). The app from Google Play is updated by
+  Google Play.
 - **Coming from 0.1.0:** download the latest version once (above); after that, updates come
   from inside the app.
 - **Privacy:** the check fetches one file, `latest.json`, from GitHub's release page. Nothing
@@ -384,7 +387,8 @@ To report a security problem, see [SECURITY.md](SECURITY.md).
 ## Licence
 
 [GPL-3.0-or-later](LICENSE). Stockfish, chessground and chessops are GPL-3.0 as well. The
-bundled data has its own licences: the lichess puzzles and opening names are CC0; the championship
+Maia-3 network is [AGPL-3.0](src-tauri/resources/maia3-5m-LICENSE.txt)
+([how it was made](docs/maia.md)). The bundled data has its own licences: the lichess puzzles and opening names are CC0; the championship
 games from the lichess broadcasts (the 2026 World Championship match, World Rapid and World Blitz
 2024 and 2025) are [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/), and so is our
 adapted copy of them ([src/features/learn/data/README.md](src/features/learn/data/README.md)). The

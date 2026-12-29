@@ -149,6 +149,16 @@ describe("settingsFromEntries", () => {
     expect(read("play.online.color", '"green"').onlineColor).toBe("random");
   });
 
+  it("the opponent: Stockfish until Maia is chosen; Maia's rating is one it offers", () => {
+    const read = (key: string, valueJson: string) => settingsFromEntries([{ key, valueJson }]);
+    expect(DEFAULT_SETTINGS).toMatchObject({ newGameOpponent: "stockfish", newGameMaiaRating: 1000 });
+    expect(read("play.opponent", '"maia"').newGameOpponent).toBe("maia");
+    expect(read("play.opponent", '"leela"').newGameOpponent).toBe("stockfish");
+    expect(read("play.maiaRating", "2600").newGameMaiaRating).toBe(2600);
+    for (const bad of ["1100", "3000", '"1200"', "null"])
+      expect(read("play.maiaRating", bad).newGameMaiaRating).toBe(1000);
+  });
+
   it("keeps database keys stable", () => {
     // Changing a key would silently reset users' settings after an update.
     expect(Object.fromEntries(Object.entries(SETTING_DEFINITIONS).map(([k, d]) => [k, d.key]))).toEqual({
@@ -159,6 +169,8 @@ describe("settingsFromEntries", () => {
       gamesKeepYears: "games.keepYears",
       newGameColor: "play.color",
       newGameLevel: "play.level",
+      newGameOpponent: "play.opponent",
+      newGameMaiaRating: "play.maiaRating",
       friendTimeControl: "play.friend.timeControl",
       friendTurnBoard: "play.friend.turnBoard",
       onlineTimeControl: "play.online.timeControl",
@@ -311,6 +323,53 @@ describe("settings store", () => {
     expect(await useSettingsStore.getState().update("boardCoordinates", false)).toBe(false);
     expect(useSettingsStore.getState().settings.boardCoordinates).toBe(true);
     expect(useSettingsStore.getState().saveError).toBe("database error: disk full");
+  });
+
+  it.each([
+    ["the older save first", [0, 1]],
+    ["the newer save first", [1, 0]],
+  ])("a save that fails leaves a newer value alone (answered: %s)", async (_order, order) => {
+    // The database is locked for a moment: the first save fails, the next one is kept.
+    const answers: (() => void)[] = [];
+    mockCommands({
+      settingsSet: ({ valueJson }) =>
+        new Promise<null>((resolve, reject) => {
+          answers.push(() =>
+            valueJson === "5" ? reject({ kind: "database", message: "database is locked" }) : resolve(null),
+          );
+        }),
+    });
+    const { update } = useSettingsStore.getState();
+    const saves = [update("newGameLevel", 5), update("newGameLevel", 6)];
+    for (const i of order) {
+      answers[i]?.();
+      await saves[i];
+    }
+    expect(useSettingsStore.getState().settings.newGameLevel).toBe(6);
+  });
+
+  it.each([
+    ["on, off, on: the first save fails last", [true, false, true], [1, 2, 0], [0], true],
+    ["on, off, on: the last save fails", [true, false, true], [0, 1, 2], [2], false],
+    ["both fail", [true, false], [0, 1], [0, 1], false],
+    ["the newer one fails before the older one is kept", [true, false], [1, 0], [1], true],
+  ])("shows what the database holds after quick changes (%s)", async (_, values, order, failing, held) => {
+    const answers: (() => void)[] = [];
+    mockCommands({
+      settingsSet: () =>
+        new Promise<null>((resolve, reject) => {
+          const fails = failing.includes(answers.length);
+          answers.push(() => (fails ? reject({ kind: "database", message: "locked" }) : resolve(null)));
+        }),
+    });
+    expect(useSettingsStore.getState().settings.showSafetyView).toBe(false);
+    const { update } = useSettingsStore.getState();
+    const saves = values.map((value) => update("showSafetyView", value));
+    for (const i of order) {
+      answers[i]?.();
+      await saves[i];
+    }
+    expect(useSettingsStore.getState().settings.showSafetyView).toBe(held);
   });
 
   it("reports non-object errors too", async () => {

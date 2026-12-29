@@ -70,6 +70,10 @@ export function voiceElsewhere(
   return null;
 }
 
+/** A call is open in some game, one still ringing or with a voice off too: an update waits for it. */
+export const callOpen = (s: Pick<CallStore, "calls">): boolean =>
+  Object.values(s.calls).some(({ view }) => !!view && view.phase !== "idle");
+
 export const useCallStore = create<CallStore>()((set, get) => {
   const patch = (game: string, change: Partial<Call>) =>
     set({ calls: { ...get().calls, [game]: { ...callOf(get(), game), ...change } } });

@@ -318,6 +318,9 @@ pub struct Session {
     /// which stays true (held frames never go), so the horizon never moves
     /// back when a connection drops.
     horizon_given: BTreeMap<u32, u64>,
+    /// Games in which a flag may have fallen (we claimed one, or the friend's app asked for fresh
+    /// stamps as a claim does): from then on the horizon given is saved each time it moves.
+    flag_claimed: BTreeSet<u32>,
     attempt: u32,
     reconnect_at: Option<u64>,
     /// When the current connection was seated (this computer's time): the
@@ -458,6 +461,7 @@ impl Session {
             relay_time: None,
             seated_at: None,
             horizon_given: BTreeMap::new(),
+            flag_claimed: BTreeSet::new(),
             attempt: 0,
             reconnect_at: None,
             seated_since: None,
@@ -605,13 +609,14 @@ impl Session {
             }
             _ => {}
         }
+        // Before the logs: the window saves the game with each log, under the friend's name.
+        if let Some(name) = s.friend_name() {
+            s.emit(OnlineEvent::FriendName { name: Some(name) });
+        }
         for game in s.logs.keys().copied().collect::<Vec<_>>() {
             if game <= s.game {
                 s.emit_log(game);
             }
-        }
-        if let Some(name) = s.friend_name() {
-            s.emit(OnlineEvent::FriendName { name: Some(name) });
         }
         // Our Leave was saved (and maybe sent) before the app stopped: the
         // game goes on leaving, as `leave` does while the line is away; it
@@ -853,6 +858,7 @@ impl Session {
             // Not logged (online-testing.md, 3): a sync that asks for fresh
             // stamps, so the horizon moves past the deadline.
             self.ask_back.insert(game);
+            self.flag_claimed.insert(game);
             self.queue(Out::Sync { game });
             self.note(
                 now,
@@ -2071,6 +2077,12 @@ impl Session {
         if seq == 0 {
             self.receipt_due = None;
             self.measured(now, seq, stamp, probe);
+            // The relay's time moved the horizon, which decides the friend's flag. A friend who
+            // is there answers with a sync of its own, which brings the window the log; for one
+            // who is gone (or whose line died without a word) nothing else would (H3).
+            if !here || self.friend_quiet {
+                self.emit_log(game);
+            }
             return;
         }
         self.receipt_due = None;
@@ -2381,6 +2393,7 @@ impl Session {
             self.prompt(now);
         }
         if plain.flags & FLAG_ASK != 0 {
+            self.flag_claimed.insert(game);
             self.prompt(now);
         }
         if plain.flags & FLAG_GAP != 0 {
@@ -2843,11 +2856,14 @@ impl Session {
                 .logs
                 .values()
                 .map(|l| {
-                    if l.game > self.game {
+                    let mut log = if l.game > self.game {
                         l.save_unshown()
                     } else {
                         l.save()
-                    }
+                    };
+                    let given = self.horizon_given.get(&l.game).copied();
+                    log.sync_horizon = log.sync_horizon.max(given);
+                    log
                 })
                 .collect(),
             diary: self.diary.clone(),
@@ -3120,8 +3136,13 @@ impl Session {
         if game > self.game {
             return;
         }
-        if let Some(h) = self.horizon(game) {
-            self.horizon_given.insert(game, h);
+        if let Some(h) = self.horizon(game)
+            && self.horizon_given.insert(game, h) != Some(h)
+            && self.flag_claimed.contains(&game)
+        {
+            // A flag that has fallen has fallen for good, also for an app opened again while its
+            // friend is away. (Only then: else every sync of every game would write the file.)
+            self.dirty = true;
         }
         if let Some(view) = self.view(game) {
             // Only the latest view of a game matters.

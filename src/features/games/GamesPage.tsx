@@ -24,9 +24,11 @@ import { ChesscomSyncBar } from "@/features/imports/ChesscomSyncBar";
 import { chesscomDetails, outcomeFor } from "@/features/imports/chesscomGames";
 import { timeControlLabel, useChesscomStore } from "@/features/imports/chesscomStore";
 import { OutcomeMark } from "@/features/imports/OutcomeMark";
+import { onlineGameDeleted } from "@/features/online/onlineService";
+import { useOnlineStore } from "@/features/online/onlineStore";
 import { commands, type GameOpponent, type GameSummary } from "@/lib/bindings";
 import { copyText } from "@/lib/clipboard";
-import { fromRecord } from "./savedGames";
+import { fromRecord, gameDeleted } from "./savedGames";
 
 export const PAGE_SIZE = 50;
 
@@ -213,11 +215,19 @@ function GamesList({
     if (!target) return;
     try {
       await commands.gamesDelete(target.id);
+      gameDeleted(target.id);
+      onlineGameDeleted(target.onlineGameId);
       setGames((prev) => prev.filter((g) => g.id !== target.id));
     } catch (err) {
       setError(`The game could not be deleted: ${message(err)}`);
     }
   };
+
+  // An online game is saved again whenever its board changes (a move, a new name): while the board
+  // is open the game cannot be deleted.
+  const boards = useOnlineStore((s) => s.boards);
+  const boardOpen = (g: GameSummary) =>
+    !!g.onlineGameId && Object.values(boards).some((b) => b.session?.onlineGameId === g.onlineGameId);
 
   const chesscom = filter === "chesscom";
   return (
@@ -435,6 +445,12 @@ function GamesList({
                             size="compact-xs"
                             variant="subtle"
                             color="red"
+                            disabled={boardOpen(g)}
+                            title={
+                              boardOpen(g)
+                                ? "This game's online board is still open. Finish the game and leave its board first."
+                                : undefined
+                            }
                             onClick={() => setToDelete(g)}
                             aria-label={`Delete the game ${g.white} vs ${g.black}`}
                           >

@@ -56,7 +56,6 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   APP_BINARY,
   type App,
-  appDataDir,
   clickButton,
   closeApp,
   launchApp,
@@ -66,6 +65,7 @@ import {
   treeMoves,
   waitUntilStill,
 } from "./driver";
+import { appPid, processIds, tryRead } from "./proc";
 
 /** The Stockfish the build bundles: Tauri puts it next to the app (scripts/lib/smoke.mjs). */
 const ENGINE = join(dirname(APP_BINARY), "stockfish");
@@ -121,36 +121,6 @@ const niceOf = (file: string) => Number(statFields(file)[16]); // field 19, nice
 /** The nice value of each thread of `pid`. */
 function threadNices(pid: number): number[] {
   return readdirSync(`/proc/${pid}/task`).map((tid) => niceOf(`/proc/${pid}/task/${tid}/stat`));
-}
-
-/** Every running process's id (those that end while being read are left out by the callers). */
-function processIds(): number[] {
-  return readdirSync("/proc")
-    .filter((name) => /^\d+$/.test(name))
-    .map(Number);
-}
-
-/** `read`'s answer, or undefined for a process that has ended or is not this user's. */
-function tryRead<T>(read: () => T): T | undefined {
-  try {
-    return read();
-  } catch {
-    return undefined;
-  }
-}
-
-/** The running app: the one program "eighth-rank" whose data folder is this test's. */
-function appPid(): number {
-  const wanted = `EIGHTH_RANK_DATA_DIR=${appDataDir()}`;
-  const found = processIds().filter((pid) =>
-    tryRead(
-      () =>
-        readFileSync(`/proc/${pid}/comm`, "utf8").trim() === "eighth-rank" &&
-        readFileSync(`/proc/${pid}/environ`, "utf8").split("\0").includes(wanted),
-    ),
-  );
-  expect(found, `the app with ${wanted}`).toHaveLength(1);
-  return found[0] as number;
 }
 
 /** The engines the app runs: its children whose program is the bundled Stockfish. */

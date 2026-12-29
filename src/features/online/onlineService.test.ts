@@ -7,7 +7,13 @@ import { installOnlineMock, type OnlineHooks } from "@/test/e2e/onlineMock";
 import { oneBoard } from "@/test/onlineOneBoard";
 import { setOnlineBackend } from "./backend";
 import { boardOfFen } from "./board";
-import { ONLINE_PLAYERS, onlineGameInput, startOnlineService } from "./onlineService";
+import {
+  ONLINE_PLAYERS,
+  onlineGameDeleted,
+  onlineGameInput,
+  startOnlineService,
+  useOnlineSaves,
+} from "./onlineService";
 import { type Session, setMonotonicClock, stampedState, useOnlineStore } from "./onlineStore";
 
 /** The store as one game sees it (the main board): only the calls are mapped (src/test/onlineOneBoard.ts). */
@@ -131,12 +137,43 @@ describe("the Games row (§12)", () => {
     vi.setSystemTime(Date.now() + 400_000);
     store().claimFlag();
     await settle();
+    // Nothing in the log shows it yet; a draw offer stamped after the deadline does.
+    expect(stampedState(session()).end).toBeNull();
+    store().offerDraw();
+    await settle();
     expect(stampedState(session()).end).toMatchObject({ kind: "over" });
     const input = onlineGameInput(session()) as GameInput;
     expect(input.status).toBe("in_progress");
     expect(input.result).toBe("*");
     expect(input.pgn).not.toContain("time forfeit");
   });
+
+  it.each([
+    ["a checkmate", "1-0", () => void store().tryMove("h5", "f7")],
+    ["a resignation", "0-1", () => store().resign()],
+  ])(
+    "%s waiting for confirmation is unfinished in the row and in its PGN alike",
+    async (_what, result, finish) => {
+      await createdGame();
+      await play(["e2e4", "e7e5", "f1c4", "b8c6", "d1h5", "g8f6"]);
+      // What is known of the friend's messages stops before the end.
+      hooks.holdHorizon();
+      finish();
+      await settle();
+      expect(stampedState(session()).end).toMatchObject({ kind: "over" });
+      const waiting = onlineGameInput(session()) as GameInput;
+      expect(waiting).toMatchObject({ status: "in_progress", result: "*", termination: null });
+      expect(waiting.pgn).toContain('[Result "*"]');
+      expect(waiting.pgn).not.toContain("[Termination ");
+      expect(waiting.pgn.trimEnd()).toMatch(/ \*$/);
+      hooks.releaseHorizon();
+      await settle();
+      const over = onlineGameInput(session()) as GameInput;
+      expect(over).toMatchObject({ status: "finished", result });
+      expect(over.pgn).toContain(`[Result "${result}"]`);
+      expect(over.pgn).toContain('[Termination "normal"]');
+    },
+  );
 
   it("is kept unfinished, marked abandoned, after a move that is not legal or when the room ended", async () => {
     await createdGame();
@@ -392,6 +429,194 @@ describe("saving", () => {
     expect(saved.map((g) => g.plyCount)).toEqual([2, 3]);
   });
 
+  describe("a game's end that could not be saved", () => {
+    /** What Games holds, by online game id (only the saves that worked). */
+    let rows: Map<string, GameInput>;
+    let names: Map<string, string>;
+    /** The game no save of which works. */
+    let failing: string | null;
+    const first = { status: "finished", result: "1-0", plyCount: 2 };
+
+    // 1. e4 e5, then Black resigns while nothing can be written.
+    beforeEach(async () => {
+      vi.spyOn(console, "warn").mockImplementation(() => undefined);
+      rows = new Map();
+      names = new Map();
+      failing = null;
+      stops.push(
+        startOnlineService({
+          save: async (input, onlineGameId, _board, name) => {
+            if (failing === onlineGameId) throw new Error("disk full");
+            rows.set(onlineGameId, input);
+            names.set(onlineGameId, name);
+            return "row";
+          },
+        }),
+      );
+      await createdGame();
+      await play(["e2e4", "e7e5"]);
+      failing = session().onlineGameId;
+      hooks.friendResigns();
+      await settle();
+      expect([...rows.values()]).toMatchObject([{ status: "in_progress", result: "*", plyCount: 2 }]);
+    });
+
+    const rematch = async () => {
+      hooks.friendOffersRematch();
+      await settle();
+      store().answerRematch(true);
+      await settle();
+      expect(session().game).toBe(2);
+    };
+
+    it("is saved when its board is left", async () => {
+      failing = null;
+      await store().leave();
+      await settle();
+      expect(useOnlineStore.getState().order).toEqual([]);
+      expect([...rows.values()]).toMatchObject([first]);
+    });
+
+    it("is saved with the first move of a rematch", async () => {
+      await rematch();
+      failing = null;
+      await play(["e2e4"]);
+      expect([...rows.values()]).toMatchObject([first]);
+    });
+
+    it("is saved under the board's new name, also when the board is then left", async () => {
+      await rematch();
+      await useOnlineStore.getState().rename(store().gameId as string, "Tuesday");
+      await settle();
+      failing = null;
+      hooks.friendLeaves();
+      await store().leave();
+      await settle();
+      expect([...names.values()]).toEqual(["Tuesday"]);
+    });
+
+    it("does not hold up the rematch's saves, and is saved with its next change", async () => {
+      await rematch();
+      await play(["d2d4", "d7d5"]);
+      expect([...rows.values()]).toMatchObject([{ status: "in_progress" }, { plyCount: 2 }]);
+      failing = null;
+      await play(["c2c4"]);
+      expect([...rows.values()]).toMatchObject([first, { status: "in_progress", plyCount: 3 }]);
+    });
+  });
+
+  describe("a board left while its last save is on its way", () => {
+    let rows: Map<string, GameInput>;
+    let answers: { done: () => void; fail: () => void }[];
+    const remove = vi.fn(async (_row: string) => true);
+    const answer = async (how: "done" | "fail") => {
+      answers.shift()?.[how]();
+      await settle();
+    };
+
+    // 1. e4 e5, Black resigns, and the board is left before the end is written.
+    beforeEach(async () => {
+      vi.spyOn(console, "warn").mockImplementation(() => undefined);
+      remove.mockClear();
+      rows = new Map();
+      answers = [];
+      stops.push(
+        startOnlineService({
+          save: (input, onlineGameId) =>
+            new Promise((resolve, reject) => {
+              answers.push({
+                done: () => {
+                  rows.set(onlineGameId, input);
+                  resolve(`row-${onlineGameId}`);
+                },
+                fail: () => reject(new Error("disk full")),
+              });
+            }),
+          remove,
+        }),
+      );
+      await createdGame();
+      await play(["e2e4", "e7e5"]);
+      await answer("done");
+      hooks.friendResigns();
+      await settle();
+    });
+    const leave = async () => {
+      await store().leave();
+      await settle();
+      expect(useOnlineStore.getState().order).toEqual([]);
+    };
+    const end = { status: "finished", result: "1-0" };
+
+    it("is tried once more when that save fails", async () => {
+      await leave();
+      await answer("fail");
+      await answer("done");
+      expect([...rows.values()]).toMatchObject([end]);
+      expect(useOnlineSaves.getState().unsaved).toBe(0);
+    });
+
+    it("stays unsaved, and Retry save writes it, when the disk is still full", async () => {
+      await leave();
+      // It is tried a few times, not for ever.
+      for (let i = 0; i < 5; i++) await answer("fail");
+      expect(answers).toEqual([]);
+      expect(useOnlineSaves.getState().unsaved).toBe(1);
+      useOnlineSaves.getState().retry();
+      await answer("done");
+      expect([...rows.values()]).toMatchObject([end]);
+      expect(useOnlineSaves.getState().unsaved).toBe(0);
+      useOnlineSaves.getState().retry();
+      expect(answers).toEqual([]);
+    });
+
+    it("a rematch deleted in Games before its save began does not come back", async () => {
+      hooks.friendOffersRematch();
+      await settle();
+      store().answerRematch(true);
+      await settle();
+      await play(["d2d4", "d7d5"]);
+      const rematch = session().onlineGameId;
+      hooks.friendLeaves();
+      await settle();
+      await leave();
+      onlineGameDeleted(rematch);
+      while (answers.length) await answer("done");
+      expect([...rows.values()]).toMatchObject([end]);
+      expect(remove).not.toHaveBeenCalled();
+    });
+
+    it("deleted while its own save runs, it is deleted again after it, or no longer tried", async () => {
+      const id = session().onlineGameId;
+      await leave();
+      onlineGameDeleted(id);
+      await answer("done");
+      expect(remove.mock.calls).toEqual([[`row-${id}`]]);
+      expect(answers).toEqual([]);
+    });
+
+    it("deleted while its own save runs, a failure of that save is no unsaved game", async () => {
+      const id = session().onlineGameId;
+      await leave();
+      onlineGameDeleted(id);
+      await answer("fail");
+      expect(answers).toEqual([]);
+      expect(useOnlineSaves.getState().unsaved).toBe(0);
+    });
+  });
+
+  it("a game going on is not counted as unsaved: its next move saves it", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    stops.push(startOnlineService({ save: () => Promise.reject(new Error("disk full")) }));
+    await createdGame();
+    await play(["e2e4", "e7e5"]);
+    await settle();
+    expect(useOnlineSaves.getState().unsaved).toBe(0);
+    hooks.friendResigns();
+    await settle();
+    expect(useOnlineSaves.getState().unsaved).toBe(1);
+  });
+
   it("saves each game under the id Rust gave it, never a row's id; a rematch under its own", async () => {
     const saved: [string, GameInput][] = [];
     stops.push(
@@ -448,6 +673,39 @@ describe("saving", () => {
     expect(saved.length).toBeGreaterThan(0);
     expect(saved.every(([id, g]) => id === kept && g.id === null)).toBe(true);
     expect(saved.at(-1)?.[1].plyCount).toBe(3);
+  });
+
+  it("a game opened again on a later day is saved as it was: under the friend's name and the day it was played", async () => {
+    fakeTimers();
+    vi.setSystemTime(new Date(2026, 4, 1, 23, 59, 30)); // 1 May, by this computer's clock
+    let saved: GameInput[] = [];
+    const save = async (input: GameInput) => {
+      saved.push(input);
+      return "row";
+    };
+    const close = startOnlineService({ save });
+    await createdGame();
+    hooks.friendNamed("Asha");
+    await play(["e2e4", "e7e5"]);
+    const evening = saved.at(-1) as GameInput;
+    expect(evening).toMatchObject({ status: "in_progress", white: "You", black: "Asha", plyCount: 2 });
+    expect(evening.pgn).toContain('[Date "2026.05.01"]');
+
+    // The app is closed and opened again after midnight; Rust brings the game back from its file.
+    close();
+    useOnlineStore.setState(useOnlineStore.getInitialState(), true);
+    vi.setSystemTime(new Date(2026, 4, 2, 0, 0, 30));
+    saved = [];
+    stops.push(startOnlineService({ save }));
+    await settle();
+    await store().returnToGame();
+    await settle(40);
+    // Not as "Friend" first, nor as a game of today: a changed PGN moves its row to the top of Games.
+    expect(saved).toEqual([evening]);
+    hooks.friendResigns();
+    await settle();
+    expect(saved.at(-1)).toMatchObject({ status: "finished", result: "1-0", black: "Asha" });
+    expect(saved.at(-1)?.pgn).toContain('[Date "2026.05.01"]');
   });
 
   it("never saves chat: not in the Games row or its PGN, and a chat message alone saves nothing", async () => {
@@ -569,6 +827,52 @@ describe("flag claims (§6)", () => {
     });
     await vi.advanceTimersByTimeAsync(5_000);
     expect(claims()).toBe(3);
+  });
+
+  it("claims the friend's next flag too after a claim that a move in time had crossed", async () => {
+    fakeTimers();
+    stops.push(startOnlineService({ save: async () => "row" }));
+    await createdGame();
+    store().tryMove("e2", "e4");
+    await settle();
+    const claims = () => hooks.sent().filter((m) => m.type === "flagClaim").length;
+    // Black's deadline: since + 300 s + 0.5 s. Its move is on its way: the horizon waits for it.
+    const due = (stampedState(session()).clock.since ?? 0) + 300_500;
+    hooks.holdHorizon();
+    await settle(due + 10 - Date.now());
+    expect(claims()).toBe(1);
+    hooks.friendMove("e7e5", 299_000, due - 100);
+    hooks.releaseHorizon();
+    await settle();
+    expect(stampedState(session()).end).toBeNull();
+    store().tryMove("g1", "f3");
+    await settle();
+    expect(stampedState(session()).game.moves).toHaveLength(3);
+    // Black's move took 300.4 s, less 0.5 s for the network: 0.1 s left, and 3 s more for the move.
+    const next = (stampedState(session()).clock.since ?? 0) + 3_100 + 500;
+    await settle(next - 1 - Date.now());
+    expect(claims()).toBe(1);
+    await settle(11);
+    expect(claims()).toBe(2);
+    expect(stampedState(session()).end).toEqual({
+      kind: "over",
+      outcome: { kind: "timeout", winner: "white" },
+    });
+  });
+
+  it("does not go on claiming a flag that nobody answers", async () => {
+    fakeTimers();
+    stops.push(startOnlineService({ save: async () => "row" }));
+    await createdGame();
+    store().tryMove("e2", "e4");
+    await settle();
+    // The friend is away and the relay is silent: the horizon stays where it is.
+    hooks.holdHorizon();
+    const due = (stampedState(session()).clock.since ?? 0) + 300_500;
+    await settle(due + 60_000 - Date.now());
+    const claims = hooks.sent().filter((m) => m.type === "flagClaim").length;
+    expect(claims).toBeGreaterThan(0);
+    expect(claims).toBeLessThan(3);
   });
 
   it("claims nothing while disconnected or on your own turn", async () => {

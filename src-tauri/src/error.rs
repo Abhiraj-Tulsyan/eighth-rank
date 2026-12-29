@@ -34,6 +34,10 @@ pub enum AppError {
     #[error("engine error: {0}")]
     Engine(String),
 
+    /// Maia could not answer; the text is for the person.
+    #[error("{0}")]
+    Maia(String),
+
     #[error("speech error: {0}")]
     Speech(String),
 
@@ -90,7 +94,7 @@ impl From<AppError> for CommandError {
             AppError::Io(_) => ErrorKind::Io,
             AppError::InvalidInput(_) => ErrorKind::InvalidInput,
             AppError::NotFound(_) => ErrorKind::NotFound,
-            AppError::Engine(_) => ErrorKind::Engine,
+            AppError::Engine(_) | AppError::Maia(_) => ErrorKind::Engine,
             AppError::Speech(_) => ErrorKind::Speech,
             AppError::Update(_) => ErrorKind::Update,
             AppError::ErrorReport(_) => ErrorKind::ErrorReport,

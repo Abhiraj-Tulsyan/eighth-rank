@@ -20,6 +20,7 @@ import { pgnTimeControl, type TimeControl } from "./clock";
 import {
   currentPosition,
   type Game,
+  type GameOutcome,
   INITIAL_FEN,
   newGame,
   outcomeOf,
@@ -49,7 +50,9 @@ export interface PgnClock {
 /**
  * The game as PGN. `unfinished`: a game that stopped before its end (an online
  * game whose friend left, or whose friend's app sent a move that is not
- * legal): Termination "abandoned" (§9.8.1), the result "*".
+ * legal): Termination "abandoned" (§9.8.1), the result "*". `outcome`: the
+ * result to write, when it is not the game's own (null: none yet, an online
+ * game whose end still waits to be confirmed).
  */
 export function gameToPgn(
   game: Game,
@@ -57,9 +60,9 @@ export function gameToPgn(
   at: Date = new Date(),
   clock?: PgnClock,
   unfinished = false,
+  outcome: GameOutcome | null = outcomeOf(game),
 ): string {
   const pgn = defaultGame<PgnNodeData>();
-  const outcome = outcomeOf(game);
   pgn.headers.set("Event", "8th Rank game");
   pgn.headers.set("Site", "8th Rank");
   pgn.headers.set("Date", pgnDate(at));

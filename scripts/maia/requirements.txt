@@ -1,0 +1,6 @@
+chess==1.11.2
+numpy==2.5.5
+onnx==1.24.0
+onnxscript==0.7.2
+onnx-ir==1.2.0
+torch==2.16.0

@@ -7,9 +7,13 @@ import { commands } from "@/lib/bindings";
 
 /** Only search while Play is visible. The desktop opponent guards against stale replies. */
 export function usePhoneOpponent(enabled: boolean) {
+  const maia = useGameStore((s) => s.maia !== null);
   useEffect(() => {
     if (!enabled) return;
     let stop: (() => void) | undefined;
+    /** A new game, a take-back and a move start a Stockfish that is gone again: they clear the reason. */
+    const again = (gone: () => boolean) =>
+      useGameStore.subscribe((s) => s.engineError === null && gone() && sync());
     function sync() {
       stop?.();
       stop = undefined;
@@ -17,6 +21,12 @@ export function usePhoneOpponent(enabled: boolean) {
       let active = true;
       let stopMoves: (() => void) | undefined;
       const start = async () => {
+        if (maia) {
+          // Maia needs no engine: Stockfish starts only to judge (PhoneAnalysis.tsx).
+          useGameStore.getState().setEngineError(null);
+          stopMoves = startComputerOpponent({ getConnection: () => null, subscribeEngine: () => () => {} });
+          return;
+        }
         const cached = useAppStore.getState().engines;
         const engines = cached.length ? cached : await commands.enginesList();
         useAppStore.setState({ engines });
@@ -28,13 +38,22 @@ export function usePhoneOpponent(enabled: boolean) {
         const { connection } = useEngineStore.getState();
         if (!connection) throw new Error("Stockfish unavailable");
         useGameStore.getState().setEngineError(null);
-        stopMoves = startComputerOpponent({
+        // It can also end by itself during the game. First, so that this one never gets the next move.
+        const stopWatching = again(() => useEngineStore.getState().connection !== connection);
+        const stopPlaying = startComputerOpponent({
           getConnection: () => connection,
           subscribeEngine: () => () => {},
+          stockfishOnly: true,
         });
+        stopMoves = () => {
+          stopWatching();
+          stopPlaying();
+        };
       };
       void start().catch(() => {
-        if (active) useGameStore.getState().setEngineError("Reopen Play to restart Stockfish.");
+        if (!active) return;
+        useGameStore.getState().setEngineError("Reopen Play to restart Stockfish.");
+        stopMoves = again(() => true);
       });
       stop = () => {
         active = false;
@@ -48,5 +67,5 @@ export function usePhoneOpponent(enabled: boolean) {
       document.removeEventListener("visibilitychange", sync);
       stop?.();
     };
-  }, [enabled]);
+  }, [enabled, maia]);
 }

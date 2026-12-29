@@ -70,13 +70,73 @@ describe("private session puzzles", () => {
     expect(teacher().deadline).toBe(performance.now() + seconds * 1000);
     expect(a().deadline).toBe(teacher().deadline);
     expect(b().deadline).toBe(teacher().deadline);
-    vi.advanceTimersByTime(seconds * 1000 - 1);
+    vi.advanceTimersByTime(seconds * 1000 + 999);
     expect(teacher().phase).toBe("playing");
     vi.advanceTimersByTime(1);
     deliver();
     expect(teacher().phase).toBe("ended");
     expect(a().local?.locked).toBe(true);
     expect(b().local?.locked).toBe(true);
+  });
+  /** A round of a minute on a line that takes 0.15 s each way, up to when the students' clocks show 0.2 s. */
+  function lastMoment(hints = false) {
+    const room = setup();
+    room.teacher().prepare(scholar);
+    room.teacher().start(1, 60, 2);
+    room.teacher().allow(hints);
+    vi.advanceTimersByTime(150);
+    room.deliver();
+    vi.advanceTimersByTime(59800);
+    expect(required(room.a().deadline) - performance.now()).toBe(200);
+    return room;
+  }
+  it("counts an answer that was on its way when the teacher's clock reached zero", () => {
+    const { teacher, a, roster, answer, deliver } = lastMoment();
+    a().request("h5f7");
+    vi.advanceTimersByTime(100);
+    roster([1]); // a classmate leaving in the extra second does not end the round
+    vi.advanceTimersByTime(50);
+    answer();
+    expect(a().local?.feedback).toBe("solved");
+    vi.advanceTimersByTime(1000);
+    deliver();
+    expect(teacher().phase).toBe("ended");
+    expect(teacher().rounds[1]?.scores).toEqual([
+      [1, 10],
+      [2, 0],
+    ]);
+    // Solved within the round's minute, as the student's clock showed.
+    expect(teacher().rounds[1]?.details?.[1]).toMatchObject({ result: "Solved", elapsed: 60000 });
+    expect(resultOf(a().local)).toBe("Solved");
+  });
+  it("does not charge for a hint that arrives after zero, when the board is locked", () => {
+    const { teacher, a, answer, deliver } = lastMoment(true);
+    a().request();
+    vi.advanceTimersByTime(150);
+    answer();
+    vi.advanceTimersByTime(1000);
+    deliver();
+    expect(teacher().rounds[1]?.scores?.[0]).toEqual([1, 0]);
+    expect(resultOf(teacher().players[1])).toBe("No attempt");
+    expect(resultOf(a().local)).toBe("No attempt");
+  });
+  it("ends the extra second at once on End round and leaves the next round alone", () => {
+    const { teacher, a, attempts, deliver, start } = lastMoment();
+    a().request("h5f7");
+    vi.advanceTimersByTime(100);
+    expect(teacher().phase).toBe("playing");
+    teacher().finish();
+    expect(teacher().phase).toBe("ended");
+    start(scholar);
+    // The late answer to the round before, then the moment that round would have ended by itself.
+    teacher().handle(1, required(attempts[0]).attempt);
+    vi.advanceTimersByTime(1000);
+    deliver();
+    expect(teacher().rounds[1]?.scores?.[0]).toEqual([1, 0]);
+    expect(teacher().phase).toBe("playing");
+    expect(teacher().players[1]?.play.step).toBe(0);
+    expect(a().phase).toBe("playing");
+    expect(a().local?.pending).toBeNull();
   });
   it("records the time a move arrived even if grading crosses the ten-minute deadline", () => {
     const { teacher, start, a, answer, deliver } = setup(1);
@@ -451,7 +511,7 @@ describe("private session puzzles", () => {
     expect(sent[0]?.notice.data).toMatchObject({ kind: "start", remaining: 18000, allowed: true });
     deliver();
     a().request("h5f7");
-    vi.advanceTimersByTime(18000);
+    vi.advanceTimersByTime(19000);
     teacher().handle(1, required(attempts[0]).attempt);
     expect(teacher().phase).toBe("ended");
     deliver();
@@ -654,7 +714,7 @@ describe("private session puzzles", () => {
     expect(b().rounds[b().round]?.published).toBeFalsy();
     expect(a().local?.allowed).toBe(false);
     play("h5f7", 1);
-    vi.advanceTimersByTime(60000);
+    vi.advanceTimersByTime(61000);
     deliver();
     expect(a().rounds[a().round]?.published).toBeFalsy();
     // A private round counts towards the teacher’s total only.

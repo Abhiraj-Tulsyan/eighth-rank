@@ -26,7 +26,8 @@ Design, data-safety and testing details live in `docs/` (start with
    GitHub's runner is elevated, and an elevated app ignores the settings
    msedgedriver starts WebView2 with. macOS is covered by Playwright's WebKit
    and by a real-app suite through Appium Mac2 (`e2e-mac/`, in
-   `real-app-macos.yml`: release branches and by hand); Android is not built yet.
+   `real-app-macos.yml`: release branches and by hand). The Android app is driven
+   on emulators by `scripts/android-ui.mjs` (`android.yml`; `docs/android.md`).
 4. **Look at the real app after any visual change.** Take a screenshot of the
    running desktop app (see "Headless checks" below) and look at it before
    handing over.
@@ -80,12 +81,14 @@ Design, data-safety and testing details live in `docs/` (start with
 4. Check every file is there: Windows `-setup.exe` and `.msi`, macOS
    Apple-silicon and Intel `.dmg` and `.app.tar.gz`, Linux `.deb`, `.rpm` and
    `.AppImage`, a `.sig` next to each update file (`-setup.exe`, `.msi`,
-   `.app.tar.gz`, `.AppImage`), `latest.json` and `SHA256SUMS.txt`. Then
+   `.app.tar.gz`, `.AppImage`), `latest.json` and `SHA256SUMS.txt`, and with them the Android APK,
+   Stockfish's and Maia's source archives (`docs/maia.md`) and their checksums. Then
    publish it as a full release marked Latest: the README links to
    `/releases/latest`, and every installed copy checks its `latest.json`.
 5. After publishing, the Published update check workflow must pass: it reads
    `latest.json` from `/releases/latest` as installed copies do and checks
-   every file against its signature. If it fails, installed copies cannot
+   every file against its signature, and the phones' APK against
+   `Android-SHA256SUMS.txt`. If it fails, installed copies cannot
    update: fix it at once.
 
 ## Processes

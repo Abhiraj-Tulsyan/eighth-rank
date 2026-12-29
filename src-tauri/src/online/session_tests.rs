@@ -14,6 +14,7 @@ use crate::online::diary::{DiaryEvent, Problem};
 use crate::online::events::{OnlineEnd, OnlineEvent};
 use crate::online::message::OnlineMessage;
 use crate::online::relay::Endpoint;
+use crate::online::sim::impolite::Ending;
 use crate::online::sim::{self, Faults, Net, play_room, play_room_with};
 
 /// The fault mix of a seed: mostly rough, some calm, some with one kind of
@@ -622,6 +623,128 @@ fn after_a_rematch_the_friends_silence_still_counts_on_a_line_open_since_before_
     net.run_for(2_000);
     let h = net.apps[1].session.as_ref().unwrap().horizon(2);
     assert!(h.is_some_and(|h| h > deadline), "{h:?} vs {deadline}");
+}
+
+/// White has moved (5+3, game 1) and Black's app has said it holds the move; then Black's line
+/// dies. `relay_notices`: after how many ms the relay sees it close. `back`: when Black's app is
+/// there again, in ms from its deadline (None: never). Returns the room and Black's deadline.
+fn black_goes_away_on_its_turn(relay_notices: u64, back: Option<i64>) -> (Net, u64) {
+    let mut net = Net::started(12, (40, 40));
+    for ply in 0..3 {
+        net.send_now(ply as usize % 2, mv(ply)).unwrap();
+        net.run_for(2_000);
+    }
+    net.run_for(10_000);
+    let white = net.apps[0].session.as_ref().unwrap();
+    assert_eq!(
+        white.log(1).unwrap().unacked_count(),
+        0,
+        "nothing of White's goes again, so nothing but its syncs asks the relay"
+    );
+    let due = net.judged(0, 1).unwrap().deadline().unwrap();
+    let away = back.map_or(10_000_000, |b| {
+        (due as i64 + b - net.true_offset() - net.now as i64) as u64
+    });
+    net.cut_now(1, relay_notices, 100);
+    net.sleep_now(1, away);
+    (net, due)
+}
+
+/// Runs until relay time `t`.
+fn run_to(net: &mut Net, t: u64) {
+    net.run_for((t as i64 - net.true_offset() - net.now as i64) as u64);
+}
+
+/// H3 (docs/online-testing.md): "A friend who closed the laptop and never came back still loses
+/// on time, provided I stayed connected." The receipt of our claim proves that no move came in
+/// time, but the window hears it only in a `log` event, and a friend who is gone sends nothing
+/// that brings one.
+fn a_friend_gone_for_good_loses_on_time(relay_notices: u64) {
+    let (mut net, due) = black_goes_away_on_its_turn(relay_notices, None);
+    run_to(&mut net, due - 1_000);
+    assert_eq!(net.judged(0, 1).unwrap().end, None, "a second is left");
+    run_to(&mut net, due + 100);
+    net.send_now(0, OnlineMessage::FlagClaim).unwrap();
+    net.run_for(1_000);
+    let known = net.apps[0].session.as_ref().unwrap().horizon(1);
+    assert!(known.is_some_and(|h| h > due), "{known:?} vs {due}");
+    let white = |net: &Net| net.judged(0, 1).map(|j| (j.end, j.final_)).unwrap();
+    let won = (Some(Ending::Flag(Color::Black)), true);
+    assert_eq!(
+        white(&net),
+        won,
+        "a second after the claim White's window shows the win, confirmed"
+    );
+    net.crash_now(0);
+    net.run_for(30_000); // It comes back within 20 s.
+    assert_eq!(white(&net), won, "and still does after a restart");
+}
+
+#[test]
+fn a_friend_gone_for_good_loses_on_time_when_the_relay_saw_the_line_close() {
+    a_friend_gone_for_good_loses_on_time(10);
+}
+
+/// A closed lid or no signal: the line dies without a word, and the relay goes on saying `here`
+/// for many minutes (R8, F2).
+#[test]
+fn a_friend_gone_for_good_loses_on_time_while_the_relay_still_says_here() {
+    a_friend_gone_for_good_loses_on_time(10_000_000);
+}
+
+/// Both saw the result on time and closed the app. Opened again while the friend is away, the app
+/// still shows it: nothing but the friend could tell it again, and until then the game would stand
+/// there as going on (and hold up an update).
+#[test]
+fn a_result_on_time_stays_after_a_restart_while_the_friend_is_away() {
+    let flag = (Some(Ending::Flag(Color::Black)), true);
+    for who in [0, 1] {
+        let mut net = Net::started(12, (40, 40));
+        for ply in 0..3 {
+            net.send_now(ply as usize % 2, mv(ply)).unwrap();
+            net.run_for(2_000);
+        }
+        let due = net.judged(0, 1).unwrap().deadline().unwrap();
+        run_to(&mut net, due + 100);
+        net.send_now(0, OnlineMessage::FlagClaim).unwrap();
+        net.run_for(20_000);
+        let shown = |net: &Net| net.judged(who, 1).map(|j| (j.end, j.final_)).unwrap();
+        assert_eq!(shown(&net), flag, "app {who} shows the result");
+        net.cut_now(1 - who, 10, 100);
+        net.sleep_now(1 - who, 1_000_000_000);
+        net.crash_now(who);
+        net.run_for(30_000); // It comes back within 20 s.
+        assert_eq!(shown(&net), flag, "app {who} still shows it, opened again");
+    }
+}
+
+/// The friend comes back around its deadline with a move it made on the dead line. The relay's
+/// stamp decides (docs/online-play.md §6): there before the deadline, the game goes on; after it,
+/// the win White's window has shown already stands, and the friend's own app shows it too.
+#[test]
+fn a_friend_back_with_a_move_plays_on_before_its_deadline_and_has_lost_after_it() {
+    let flag = Some(Ending::Flag(Color::Black));
+    for (back, plies, end) in [(-3_000, 4, None), (3_000, 3, flag)] {
+        let (mut net, due) = black_goes_away_on_its_turn(10, Some(back));
+        net.send_now(1, mv(3)).unwrap();
+        run_to(&mut net, due + 100);
+        net.send_now(0, OnlineMessage::FlagClaim).unwrap();
+        net.run_for(1_000);
+        let shown = |app: usize, net: &Net| {
+            let j = net.judged(app, 1).unwrap();
+            (j.plies, j.end, j.final_, j.left)
+        };
+        let told = shown(0, &net);
+        assert_eq!(
+            (told.0, told.1, told.2),
+            (plies, end, end.is_some()),
+            "{back} ms"
+        );
+        net.run_for(30_000);
+        assert_eq!(shown(0, &net), told, "{back} ms: White's window");
+        assert_eq!(shown(1, &net), told, "{back} ms: Black's window");
+        agree(&net, 1);
+    }
 }
 
 #[test]
@@ -3130,4 +3253,29 @@ fn after_a_restart_the_window_is_told_the_friends_name_again_and_no_name_is_sent
     assert_eq!(net.apps[1].friend_name_told, told("Asha"));
     assert_eq!(names_sent(&net, 1), ["Ravi"]);
     agree(&net, 1);
+}
+
+/// The window saves a game with each log. A log before the name would write a finished game's row
+/// in Games as "Friend" and then again as "Asha", and so move it to the top of the list
+/// (docs/database.md, "Online games").
+#[test]
+fn a_restored_game_names_the_friend_before_its_log() {
+    let net = Net::started_named(
+        51,
+        (30, 30),
+        [None, None],
+        [sim::APP_VERSION; 2],
+        [Some("Asha"), Some("Ravi")],
+    );
+    let saved = net.apps[1].saved.clone().unwrap();
+    let (_, actions) = Session::restore(net.now, &saved, sim::APP_VERSION, 7).unwrap();
+    let order: Vec<_> = actions
+        .iter()
+        .filter_map(|a| match a {
+            Action::Emit(OnlineEvent::FriendName { name }) => Some(name.clone()),
+            Action::Emit(OnlineEvent::Log { .. }) => Some(None),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(order, [Some("Asha".to_owned()), None], "the name, the log");
 }

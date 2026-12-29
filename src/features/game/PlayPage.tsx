@@ -32,6 +32,7 @@ import {
 } from "@tabler/icons-react";
 import { useNavigate } from "@tanstack/react-router";
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import { RetrySave } from "@/app/AppProviders";
 import { useAppStore } from "@/app/appStore";
 import { engineDisplayName, useEngineStore } from "@/engine/engineStore";
 import { addAnalysisViewer, hintReady, useAnalysisStore } from "@/features/analysis/analysis";
@@ -61,6 +62,7 @@ import { OnlineButton, ReturnToOnlineGame } from "@/features/online/OnlineStart"
 import { ComputerGameDialog } from "@/features/play/ComputerGameDialog";
 import { FriendGameDialog } from "@/features/play/FriendGameDialog";
 import { computerLevel } from "@/features/play/levels";
+import { maiaName } from "@/features/play/maia";
 import { useSettingsStore } from "@/features/settings/settingsStore";
 import { useGameEndSound } from "@/features/sound/useGameEndSound";
 import { useMoveSounds } from "@/features/sound/useMoveSounds";
@@ -166,13 +168,24 @@ function Side({ color, children }: { color: Color; children: ReactNode }) {
 
 export function PlayPage() {
   const store = useGameStore();
-  const { game, mode, playerColor, level, orientation, pendingPromotion, boardSync, thinking, engineError } =
-    store;
+  const {
+    game,
+    mode,
+    playerColor,
+    level,
+    maia,
+    orientation,
+    pendingPromotion,
+    boardSync,
+    thinking,
+    engineError,
+  } = store;
   const showMoveFeedback = useMoveFeedback();
   const settings = useSettingsStore((s) => s.settings);
   const status = useEngineStore((s) => s.status);
   const registered = useAppStore((s) => s.engines.find((e) => e.isBundled)?.name ?? s.engines[0]?.name);
-  const engineName = engineDisplayName(status, registered);
+  // The opponent: Stockfish's name, or Maia and its rating.
+  const engineName = maia === null ? engineDisplayName(status, registered) : maiaName(maia);
   const saveError = useAutosaveStore((s) => s.error);
   const analysis = useAnalysisStore();
   const view = useBoardView();
@@ -248,9 +261,11 @@ export function PlayPage() {
   );
   const hintWords = hintMove
     ? hintText(live.fen, hintMove, hintStep)
-    : analysis.fen === live.fen && analysis.timeUp
-      ? "Time's up: no move found."
-      : "Looking for a good move…";
+    : analysis.status === "error"
+      ? analysis.error // no engine, no hint: a game against Maia goes on without it
+      : analysis.fen === live.fen && analysis.timeUp
+        ? "Time's up: no move found."
+        : "Looking for a good move…";
 
   // Eval bar, engine lines and hints belong to games; the free board stays a plain board.
   const evalBar =
@@ -316,7 +331,7 @@ export function PlayPage() {
     (_, i) => (i % 2 === 0) === (positionFromFen(game.startFen).turn === playerColor),
   ).length;
   const canReview = vsComputer && yourMoves > 0;
-  const computerName = `${engineName} · Level ${level}`;
+  const computerName = maia === null ? `${engineName} · Level ${level}` : engineName;
   const review = () =>
     useReviewStore.getState().open(game, playerColor, {
       gameId: store.savedId,
@@ -382,7 +397,11 @@ export function PlayPage() {
   const levelName = computerLevel(level);
   const computer = computerName;
   const header = vsComputer ? (
-    <div className={classes.players} data-testid="players" title={`${levelName.name} (${levelName.rating})`}>
+    <div
+      className={classes.players}
+      data-testid="players"
+      title={maia === null ? `${levelName.name} (${levelName.rating})` : undefined}
+    >
       <Side color={playerColor}>You</Side>
       <span className={classes.vs}>vs</span>
       <Side color={playerColor === "white" ? "black" : "white"}>{computer}</Side>
@@ -633,6 +652,7 @@ export function PlayPage() {
             {saveError && (
               <Alert color="orange" variant="light" mt="xs" py="xs">
                 {saveError}
+                <RetrySave />
               </Alert>
             )}
           </div>

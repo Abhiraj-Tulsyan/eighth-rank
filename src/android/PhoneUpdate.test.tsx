@@ -1,0 +1,385 @@
+import type { Channel } from "@tauri-apps/api/core";
+import { mockIPC } from "@tauri-apps/api/mocks";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { describe, expect, it, vi } from "vitest";
+import { useAutosaveStore } from "@/features/games/savedGames";
+import { nativeOnline, type OnlineBackend, setOnlineBackend } from "@/features/online/backend";
+import { useCallStore } from "@/features/online/callStore";
+import { OnlineDialog } from "@/features/online/OnlineDialog";
+import { useOnlineSaves } from "@/features/online/onlineService";
+import { useOnlineStore } from "@/features/online/onlineStore";
+import { useClassroom } from "@/features/sessions/classroom";
+import { SessionsPage } from "@/features/sessions/SessionsPage";
+import { setLinkOpener } from "@/lib/links";
+import { installOnlineMock } from "@/test/e2e/onlineMock";
+import { renderWithMantine } from "@/test/render";
+import { PhoneUpdate, UNSAVED, UPDATE_BLOCKED, updatePhone } from "./PhoneUpdate";
+
+type Install = { percent: (n: number) => void; fail: (code: string) => void; done: () => void };
+
+/** Android and Rust: a newer version is there, and each install waits for the test. */
+function android(others: Record<string, () => unknown> = {}) {
+  const calls: string[] = [];
+  const installs: Install[] = [];
+  mockIPC((command, args) => {
+    if (command === "android_update_cancel") return void calls.push("cancel");
+    if (command === "android_update_ask") return void calls.push("ask");
+    if (command !== "android_update") return others[command]?.();
+    const { install, onProgress } = args as { install: boolean; onProgress: Channel<number> };
+    calls.push(install ? "install" : "check");
+    if (!install) return others.check?.() ?? "available";
+    return new Promise((resolve, reject) => {
+      installs.push({
+        percent: (n) => onProgress.onmessage(n),
+        fail: reject,
+        done: () => resolve("available"),
+      });
+    });
+  });
+  return { calls, installs };
+}
+const update = () => screen.findByRole("dialog", { name: "Update 8th Rank" });
+/** The dialog fades in. */
+const sees = (text: string | RegExp) => waitFor(() => expect(screen.getByText(text)).toBeVisible());
+const closed = () => waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+
+describe("updating the GitHub copy", () => {
+  it("shows the download, then that Android installs it and closes the app", async () => {
+    const { calls, installs } = android();
+    renderWithMantine(<PhoneUpdate />);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    act(() => void updatePhone());
+    const dialog = await update();
+    await sees("Looking for the newest version…");
+    await waitFor(() => expect(installs).toHaveLength(1));
+    expect(calls).toEqual(["check", "install"]);
+    act(() => installs[0]?.percent(42));
+    expect(within(dialog).getByRole("status")).toHaveTextContent(
+      "Downloading, 42%. It is about 200 MB, so Wi-Fi is best. Keep 8th Rank open.",
+    );
+    expect(within(dialog).getByRole("progressbar")).toHaveAttribute("aria-valuenow", "42");
+    act(() => installs[0]?.percent(100));
+    expect(within(dialog).getByRole("status")).toHaveTextContent(
+      "Android is installing it, and may ask you first. 8th Rank closes when it is done: open it again.",
+    );
+    // Too late to cancel: Android has the file.
+    expect(within(dialog).queryByRole("button", { name: "Cancel" })).toBeNull();
+    // Android does not ask each time. When it does, its question can be shown again.
+    expect(within(dialog).queryByRole("button", { name: "Show Android's question" })).toBeNull();
+    act(() => installs[0]?.percent(101));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Show Android's question" }));
+    expect(calls).toEqual(["check", "install", "ask"]);
+    fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
+    await closed();
+    expect(calls).toEqual(["check", "install", "ask"]);
+  });
+
+  it("Android's refusal stays, also when it comes before the end of the download is told", async () => {
+    const { installs } = android();
+    renderWithMantine(<PhoneUpdate />);
+    act(() => void updatePhone());
+    await waitFor(() => expect(installs).toHaveLength(1));
+    act(() => installs[0]?.percent(99));
+    act(() => installs[0]?.fail("failed"));
+    await sees("Android did not install the update.");
+    act(() => installs[0]?.percent(100));
+    expect(screen.getByRole("alert")).toHaveTextContent("Android did not install the update.");
+    expect(screen.queryByText(/^Android is installing it/)).toBeNull();
+  });
+
+  it("Cancel stops the download, and what still comes of it shows nothing", async () => {
+    const { calls, installs } = android();
+    renderWithMantine(<PhoneUpdate />);
+    act(() => void updatePhone());
+    await waitFor(() => expect(installs).toHaveLength(1));
+    act(() => installs[0]?.percent(7));
+    fireEvent.click(await screen.findByRole("button", { name: "Cancel" }));
+    await closed();
+    expect(calls).toEqual(["check", "install", "cancel"]);
+    // A second update is running when the first one's last messages arrive.
+    act(() => void updatePhone());
+    await waitFor(() => expect(installs).toHaveLength(2));
+    const asked = calls.length;
+    act(() => installs[1]?.percent(3));
+    act(() => installs[0]?.percent(9));
+    await act(async () => installs[0]?.fail("cancelled"));
+    await sees(/^Downloading, 3%/);
+    expect(calls).toHaveLength(asked);
+  });
+
+  it("Cancel while it still looks for the version: nothing is downloaded, now or a moment later", async () => {
+    let answer = (_: string) => {};
+    const checked = new Promise<string>((resolve) => {
+      answer = resolve;
+    });
+    const { calls, installs } = android({ check: () => checked });
+    renderWithMantine(<PhoneUpdate />);
+    act(() => void updatePhone());
+    fireEvent.click(await screen.findByRole("button", { name: "Cancel" }));
+    await closed();
+    await act(async () => answer("available"));
+    expect(calls).toEqual(["check", "cancel"]);
+    // Pressed just after the download was asked for: Android has nothing to cancel yet.
+    act(() => void updatePhone());
+    await waitFor(() => expect(installs).toHaveLength(1));
+    fireEvent.click(await screen.findByRole("button", { name: "Cancel" }));
+    act(() => installs[0]?.percent(0));
+    expect(calls).toEqual(["check", "cancel", "check", "install", "cancel", "cancel"]);
+    await closed();
+  });
+
+  it("a call that comes just before the download begins stops it once Android has it", async () => {
+    const { calls, installs } = android();
+    renderWithMantine(<PhoneUpdate />);
+    act(() => void updatePhone());
+    await waitFor(() => expect(installs).toHaveLength(1));
+    // Android has nothing to cancel yet: the cancel is told again with the download's first word.
+    act(() => useClassroom.setState({ phase: "live" }));
+    await sees(UPDATE_BLOCKED);
+    act(() => installs[0]?.percent(0));
+    expect(calls).toEqual(["check", "install", "cancel", "cancel"]);
+    await sees(UPDATE_BLOCKED);
+    // Another update began since: what comes late of the first one does not stop it.
+    act(() => useClassroom.setState({ phase: "idle" }));
+    act(() => void updatePhone());
+    await waitFor(() => expect(installs).toHaveLength(2));
+    const asked = calls.length;
+    act(() => installs[0]?.percent(0));
+    act(() => installs[1]?.percent(4));
+    await sees(/^Downloading, 4%/);
+    expect(calls).toHaveLength(asked);
+  });
+
+  it("a friend who joins a waiting code during the download keeps the game: the update stops", async () => {
+    const { calls, installs } = android();
+    const { backend, hooks } = installOnlineMock(new URLSearchParams());
+    setOnlineBackend(backend);
+    renderWithMantine(<PhoneUpdate />);
+    const online = useOnlineStore.getState();
+    await act(() => online.createGame({ timeControl: { minutes: 5, increment: 3 }, color: "white" }));
+    await waitFor(() => expect(useOnlineStore.getState().create.step).toBe("waiting"));
+    act(() => online.keepWaiting());
+    act(() => void updatePhone());
+    await waitFor(() => expect(installs).toHaveLength(1));
+    act(() => installs[0]?.percent(30));
+    await sees(/^Downloading, 30%/);
+    await act(async () => hooks.friendJoins());
+    await sees(UPDATE_BLOCKED); // At once: a slow download may say nothing for a while.
+    act(() => installs[0]?.percent(31));
+    await act(async () => installs[0]?.fail("cancelled"));
+    await sees(UPDATE_BLOCKED);
+    expect(calls).toEqual(["check", "install", "cancel"]);
+  });
+
+  it.each([
+    ["network", "The download stopped. Check your connection."],
+    ["space", "There is not enough free space on this phone for the update."],
+    ["blocked", "This phone's protection or settings stopped the update."],
+    ["failed", "Android did not install the update."],
+  ])("%s: says why, and Try again starts over", async (code, reason) => {
+    const { installs } = android();
+    const open = vi.fn(async () => {});
+    setLinkOpener(open);
+    renderWithMantine(<PhoneUpdate />);
+    act(() => void updatePhone());
+    await waitFor(() => expect(installs).toHaveLength(1));
+    await act(async () => installs[0]?.fail(code));
+    await sees(reason);
+    fireEvent.click(screen.getByText("Download it from GitHub instead"));
+    expect(open).toHaveBeenCalledWith("https://github.com/Abhiraj-Tulsyan/eighth-rank/releases");
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(installs).toHaveLength(2));
+    expect(screen.queryByText(reason)).toBeNull();
+  });
+
+  it("before Android's part has begun it may be a Google Play copy: no link to GitHub's APK", async () => {
+    // Android would refuse that APK over it: Google Play signs with another key.
+    const reason = "Could not check the latest 8th Rank release. Check your connection and try again.";
+    mockIPC((command) => (command === "android_update" ? Promise.reject(reason) : undefined));
+    renderWithMantine(<PhoneUpdate />);
+    act(() => void updatePhone());
+    await sees(reason);
+    expect(screen.getByRole("button", { name: "Try again" })).toBeVisible();
+    expect(screen.queryByText("Download it from GitHub instead")).toBeNull();
+  });
+
+  it.each(["cancelled", "done"])(
+    "Android's question answered No, or Google Play opened: %s closes it",
+    async (end) => {
+      const { installs } = android();
+      renderWithMantine(<PhoneUpdate />);
+      act(() => void updatePhone());
+      await update();
+      await waitFor(() => expect(installs).toHaveLength(1));
+      await act(async () => (end === "done" ? installs[0]?.done() : installs[0]?.fail(end)));
+      await closed();
+    },
+  );
+
+  const inTheWay: [string, () => void][] = [
+    ["a session", () => useClassroom.setState({ phase: "live" })],
+    ["the Online window", () => useOnlineStore.setState({ dialogOpen: true })],
+    [
+      "a call",
+      () => useCallStore.setState({ calls: { g: { view: { phase: "inCall", paused: false } } as never } }),
+    ],
+    [
+      "a call with my voice off",
+      () => useCallStore.setState({ calls: { g: { view: { phase: "inCall", paused: true } } as never } }),
+    ],
+    [
+      "a call that rings",
+      () => useCallStore.setState({ calls: { g: { view: { phase: "ringing", paused: false } } as never } }),
+    ],
+  ];
+  it.each(inTheWay)("%s that begins during the download stops it", async (_, begin) => {
+    const { calls, installs } = android();
+    renderWithMantine(<PhoneUpdate />);
+    act(() => void updatePhone());
+    await waitFor(() => expect(installs).toHaveLength(1));
+    act(() => installs[0]?.percent(99));
+    act(begin);
+    await sees(UPDATE_BLOCKED);
+    expect(calls).toEqual(["check", "install", "cancel"]);
+  });
+
+  it.each(inTheWay)("never interrupts %s: it says what to finish first", async (_, begin) => {
+    const { calls } = android();
+    begin();
+    renderWithMantine(<PhoneUpdate />);
+    act(() => void updatePhone());
+    await sees(UPDATE_BLOCKED);
+    expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+    expect(calls).toEqual([]);
+    fireEvent.click(screen.getByRole("button", { name: "Close" }));
+    await closed();
+  });
+});
+
+describe("a game that is not saved", () => {
+  const notSaved: [string, () => void, () => void][] = [
+    [
+      "the game on the board",
+      () => useAutosaveStore.setState({ error: "The game could not be saved: disk full" }),
+      () => useAutosaveStore.setState({ error: null }),
+    ],
+    [
+      "an earlier game",
+      () => useAutosaveStore.setState({ unsavedPrevious: 1 }),
+      () => useAutosaveStore.setState({ unsavedPrevious: 0 }),
+    ],
+    [
+      "an online game",
+      () => useOnlineSaves.setState({ unsaved: 1 }),
+      () => useOnlineSaves.setState({ unsaved: 0 }),
+    ],
+  ];
+  it.each(notSaved)("%s: nothing is downloaded before it is saved", async (_, fails, works) => {
+    const { calls, installs } = android();
+    const retry = vi.fn(works);
+    useAutosaveStore.setState({ retryPrevious: retry });
+    fails();
+    renderWithMantine(<PhoneUpdate />);
+    act(() => void updatePhone());
+    const dialog = await update();
+    await sees(UNSAVED);
+    expect(calls).toEqual([]);
+    expect(within(dialog).queryByRole("button", { name: "Update" })).toBeNull();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Retry save" }));
+    expect(retry).toHaveBeenCalledTimes(1);
+    fireEvent.click(await within(dialog).findByRole("button", { name: "Update" }));
+    await waitFor(() => expect(installs).toHaveLength(1));
+  });
+
+  it.each(notSaved)("%s: a save that fails during the download stops it", async (_, fails) => {
+    const { calls, installs } = android();
+    renderWithMantine(<PhoneUpdate />);
+    act(() => void updatePhone());
+    await waitFor(() => expect(installs).toHaveLength(1));
+    act(() => installs[0]?.percent(60));
+    act(fails);
+    await sees(UNSAVED);
+    expect(calls).toEqual(["check", "install", "cancel"]);
+  });
+});
+
+describe("an old copy that wants to go online", () => {
+  function openDialog(gate: () => Promise<object>, backend: OnlineBackend = nativeOnline) {
+    setOnlineBackend({ ...backend, gate: gate as never });
+    renderWithMantine(
+      <>
+        <OnlineDialog phone onUpdate={updatePhone} />
+        <PhoneUpdate />
+      </>,
+    );
+    act(() => useOnlineStore.getState().openDialog());
+  }
+
+  it("Online: Update closes the question and starts the update", async () => {
+    const { calls } = android();
+    openDialog(async () => ({
+      kind: "updateNeeded",
+      update: { version: "0.9.9", currentVersion: "0.9.8" },
+    }));
+    await sees("Online play needs the newest 8th Rank (0.9.9). You have 0.9.8.");
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Update" }));
+    await update();
+    expect(useOnlineStore.getState().dialogOpen).toBe(false);
+    await waitFor(() => expect(calls).toEqual(["check", "install"]));
+  });
+
+  it("Online: a check that failed has Retry, which asks again, and no Update", async () => {
+    const reason = "Could not check the latest 8th Rank release. Check your connection and try again.";
+    const gate = vi
+      .fn<() => Promise<object>>()
+      .mockResolvedValueOnce({ kind: "checkFailed", reason })
+      .mockResolvedValueOnce({ kind: "ok", version: "0.9.8" });
+    openDialog(gate);
+    await sees(reason);
+    expect(screen.queryByRole("button", { name: "Update" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await sees("Create a game");
+    expect(gate).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(["Create game", "Join game"])("Online, open since before the release: %s", async (choice) => {
+    const { calls } = android();
+    const { backend } = installOnlineMock(new URLSearchParams());
+    let current = true;
+    const refused = async () => {
+      current = false;
+      throw { kind: "update", message: "Going online needs the newest 8th Rank (0.9.9). You have 0.9.8." };
+    };
+    const update = { version: "0.9.9", currentVersion: "0.9.8" };
+    openDialog(async () => (current ? { kind: "ok", version: "0.9.8" } : { kind: "updateNeeded", update }), {
+      ...backend,
+      create: refused,
+      join: refused,
+    });
+    if (choice === "Join game") await act(() => useOnlineStore.getState().joinGame("7KQ2-M9XA-3FD8"));
+    else fireEvent.click(await screen.findByRole("button", { name: choice }));
+    fireEvent.click(await screen.findByRole("button", { name: "Update" }));
+    await waitFor(() => expect(calls).toEqual(["check", "install"]));
+  });
+
+  it.each([
+    ["update", "Going online needs the newest 8th Rank (0.9.9). You have 0.9.8."],
+    ["online", "Could not check the latest 8th Rank release. Check your connection and try again."],
+  ])("Sessions: a refusal of the kind %s", async (kind, message) => {
+    const { calls } = android({ classroom_open: () => Promise.reject({ kind, message }) });
+    renderWithMantine(
+      <>
+        <SessionsPage studentOnly onUpdate={updatePhone} />
+        <PhoneUpdate />
+      </>,
+    );
+    fireEvent.change(screen.getByTestId("session-code-input"), { target: { value: "7KQ2-M9XA-3FD8" } });
+    fireEvent.click(screen.getByTestId("session-join"));
+    expect(await screen.findByTestId("session-error")).toHaveTextContent(message);
+    if (kind !== "update") return void expect(screen.queryByRole("button", { name: "Update" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Update" }));
+    await update();
+    await waitFor(() => expect(calls).toEqual(["check", "install"]));
+  });
+});
