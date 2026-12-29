@@ -12,7 +12,7 @@ for which system runs what).
 | App flows | Playwright in Chromium **and** WebKit, against the Vite build with Tauri calls mocked; the phone app in Chromium (see [The phone app in the browser tests](#the-phone-app-in-the-browser-tests)) | Real clicks and drags in a real browser. **Any page error or `console.error` fails the test.** The game review's engine there counts material two plies ahead (`src/test/e2e/materialEngine.ts`), so a piece left to be taken is seen the same way every time. | `pnpm e2e` |
 | Rust backend | `cargo test` | Migrations, upgrade fixtures, backups, settings, engine registry, engine sessions (fake and real Stockfish), blindfold voice (with the models and virtual sound: see [Voice](#voice)) | `pnpm test:rust` |
 | IPC commands | `cargo test` on Tauri's mock runtime | Each command called through real IPC: argument names, JSON shapes, error kinds | part of `pnpm test:rust` |
-| Built app | `scripts/smoke-test.mjs` (Linux, Windows and macOS; on Linux it needs a display such as `xvfb-run`) | Starts the real binary: database created, engine handshake done in the UI, neither a crash nor a quit leaves an engine running (Stockfish is found by its path, and must be found while the app runs), a second start changes nothing. See [Smoke test](#smoke-test). | `pnpm smoke` |
+| Built app | `scripts/smoke-test.mjs` (Linux, Windows and macOS; on Linux it needs a display such as `xvfb-run`) | Starts the real binary: database created, engine handshake done in the UI, neither a crash nor a quit leaves an engine running (Stockfish is found by its path, and must be found while the app runs), a second start changes nothing, a second copy on the same data does not open. See [Smoke test](#smoke-test). | `pnpm smoke` |
 | Real app | Vitest + WebdriverIO through `tauri-driver` (`e2e-app/`) | The built app in its real webview (WebKitGTK on Linux, WebView2 on Windows) with the real Stockfish and a real database in a temporary folder. On Linux, also the window opening wholly on small and scaled screens (`window.test.ts`: a virtual screen of its own per test, no window manager), and the engines' threads, memory and priority read from `/proc` (`engineSizes.test.ts`: see item 10 of [Engine and UCI test plan](#engine-and-uci-test-plan)). macOS has no WebDriver for its webview. See [Real app on Windows](#real-app-on-windows). | `pnpm e2e:app` |
 | Real app on macOS | Vitest + WebdriverIO through Appium's Mac2 driver (`e2e-mac/`) | The bundled `.app` in WKWebView, driven with real macOS clicks and keys through Apple's XCTest: the main flows. See [Real app on macOS](#real-app-on-macos). | `pnpm e2e:mac` (macOS) |
 | Updates, end to end | `scripts/update-test.mjs` (two release builds with the `update-test` cargo feature) | A real old build, installed from one of several installers made by one build, knows its install type and updates itself to a real new one from a local server while Stockfish runs, signed with a throwaway key: only its own installer's file is fetched, the new version starts, the data and a verified backup are there, and a changed file, another key's signature or a re-labelled older file are refused; a required update is confirmed (by its verified download, or for the .deb by its signed version and a HEAD request) before it would block, a forged one is not, and it installs from the verified download. See [Update test](#update-test). | `pnpm update-test` (Linux: `xvfb-run -a pnpm update-test`) |
@@ -92,9 +92,10 @@ app as the failed test left it, `failed-<test name>.png`), as artefacts of the r
 
 ### Smoke test
 
-`pnpm smoke <app>` starts the built app twice on a new folder, then removes
-it. Linux keeps the data under `XDG_DATA_HOME`, so the app's normal way of
-finding its folder is tested too; Windows and macOS use the app's own switch
+`pnpm smoke <app>` starts the built app on a new folder, kills it, starts it
+again, starts a second copy beside it (which must not open), and closes and
+opens it at once. Then it removes the folder. Linux keeps the data under
+`XDG_DATA_HOME`, so the app's normal way of finding its folder is tested too; Windows and macOS use the app's own switch
 `EIGHTH_RANK_DATA_DIR` (Windows finds its folder through a system call that
 ignores `APPDATA`), and on Windows `WEBVIEW2_USER_DATA_FOLDER` moves WebView2's
 own files into the test folder too (WebView2 ignores it when the app runs as

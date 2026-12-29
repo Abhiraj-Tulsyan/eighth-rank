@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // Smoke test for a BUILT app: starts the real binary and checks the whole chain
-// works end to end, then checks that a second start changes nothing and that
-// a crash or a quit leaves no engine running. Linux, Windows and macOS (what
+// works end to end, then checks that a second start changes nothing, that a
+// second copy on the same data does not open beside the first, and that a crash
+// or a quit leaves no engine running. Linux, Windows and macOS (what
 // differs per system is in scripts/lib/smoke.mjs). Needs a display: on Linux
 // e.g. `xvfb-run -a`. Run it with no other copy of this build open: it looks
 // for Stockfish by its path.
@@ -167,7 +168,21 @@ try {
   ]);
   console.log("✔ second start: database reopened unchanged");
   console.log(`  (${second.took})`);
-  await quit(second.child);
+
+  // 4. A second copy on the same data says so and touches nothing (src-tauri/src/one_copy.rs).
+  const extra = await run(["8th Rank is already open on this data folder"]);
+  if (/database ready|starting engine/.test(extra.output))
+    throw new Error(`a second copy used the data of the open one\n${extra.output}`);
+  await quit(extra.child);
+  console.log("✔ second copy on the same data: it only says that 8th Rank is already open");
+
+  // 5. Closed and opened again at once: the new copy waits for the closing one, then opens.
+  const [, third] = await Promise.all([
+    quit(second.child),
+    run([`database ready: schema ${SCHEMA} (migrated from None, backup None)`, "engine ready: Stockfish 19"]),
+  ]);
+  console.log("✔ closed and opened again at once: it opened");
+  await quit(third.child);
   if (!(await within(10_000, () => !engineRunning())))
     throw new Error("the engine kept running after the app quit");
   console.log("✔ normal quit: the engine stopped");

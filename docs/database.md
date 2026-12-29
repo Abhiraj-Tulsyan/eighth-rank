@@ -36,6 +36,7 @@ resolves from the app identifier:
 ├── backups/          default location; the user can choose another folder
 │                     (pre-migration-… and pre-update-… safety copies)
 ├── engines/          engines the user adds (Stockfish ships inside the app)
+├── app.lock          locked while 8th Rank is open (architecture.md, "One copy at a time")
 └── logs/
 ```
 
