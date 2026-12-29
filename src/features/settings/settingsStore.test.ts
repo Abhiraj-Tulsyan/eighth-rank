@@ -348,6 +348,30 @@ describe("settings store", () => {
     expect(useSettingsStore.getState().settings.newGameLevel).toBe(6);
   });
 
+  it.each([
+    ["on, off, on: the first save fails last", [true, false, true], [1, 2, 0], [0], true],
+    ["on, off, on: the last save fails", [true, false, true], [0, 1, 2], [2], false],
+    ["both fail", [true, false], [0, 1], [0, 1], false],
+    ["the newer one fails before the older one is kept", [true, false], [1, 0], [1], true],
+  ])("shows what the database holds after quick changes (%s)", async (_, values, order, failing, held) => {
+    const answers: (() => void)[] = [];
+    mockCommands({
+      settingsSet: () =>
+        new Promise<null>((resolve, reject) => {
+          const fails = failing.includes(answers.length);
+          answers.push(() => (fails ? reject({ kind: "database", message: "locked" }) : resolve(null)));
+        }),
+    });
+    expect(useSettingsStore.getState().settings.showSafetyView).toBe(false);
+    const { update } = useSettingsStore.getState();
+    const saves = values.map((value) => update("showSafetyView", value));
+    for (const i of order) {
+      answers[i]?.();
+      await saves[i];
+    }
+    expect(useSettingsStore.getState().settings.showSafetyView).toBe(held);
+  });
+
   it("reports non-object errors too", async () => {
     mockCommands({
       settingsSet: () => {

@@ -21,7 +21,7 @@ import { CreditEntry } from "@/features/credits/CreditsPage";
 import { ENGINE_CREDITS } from "@/features/credits/credits";
 import { ChesscomAccount } from "@/features/imports/ChesscomAccount";
 import { online } from "@/features/online/backend";
-import { useCallStore, voiceElsewhere } from "@/features/online/callStore";
+import { callOpen, useCallStore } from "@/features/online/callStore";
 import { useOnlineStore } from "@/features/online/onlineStore";
 import { useReportIssueStore, useRequestFeatureStore } from "@/features/report/userReportStore";
 import { useSessionInProgress } from "@/features/sessions/classroom";
@@ -207,12 +207,9 @@ export function PhoneSettings({
   const child = useFamily((s) => s.age === "child");
   const playing = useOnlineStore(onlineBusy);
   const session = useSessionInProgress();
-  const inCall = useCallStore((s) => !!voiceElsewhere(s.calls, ""));
-  const blocked = playing || session || inCall;
   // Calls and chats can survive the last move, even with the local microphone paused.
-  const callOpen = useCallStore(
-    (s) => child && Object.values(s.calls).some(({ view }) => view && view.phase !== "idle"),
-  );
+  const inCall = useCallStore(callOpen);
+  const blocked = playing || session || inCall;
   const chatOpen = useOnlineStore(
     (s) =>
       child &&
@@ -384,7 +381,7 @@ export function PhoneSettings({
           <>
             <Title order={2}>Settings</Title>
             {saveError && <Alert color="red">{saveError}</Alert>}
-            {child && <ParentControls busy={blocked || callOpen || chatOpen} />}
+            {child && <ParentControls busy={blocked || chatOpen} />}
             <nav aria-label="Settings" className={classes.settingsMenu}>
               {shown.map((key) => {
                 const { title, about, Icon } = sections[key];

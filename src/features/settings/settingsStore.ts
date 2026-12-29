@@ -10,6 +10,7 @@ import {
 import { DEFAULT_MAIA_RATING, isMaiaRating } from "@/features/play/maia";
 import { cleanName } from "@/features/settings/playerName";
 import { commands, type SettingEntry } from "@/lib/bindings";
+import { onTestReset } from "@/lib/resettable";
 
 export type ColorSchemeSetting = "auto" | "light" | "dark";
 
@@ -350,6 +351,16 @@ interface SettingsStore {
   update<K extends keyof Settings>(name: K, value: Settings[K]): Promise<boolean>;
 }
 
+/**
+ * Each setting with saves on their way: how many, which change is the newest and which failed last,
+ * and the value the database holds, with the change that wrote it.
+ */
+const saves = new Map<
+  keyof Settings,
+  { open: number; newest: number; failed: number; stored: unknown; storedBy: number }
+>();
+onTestReset(() => saves.clear());
+
 export const useSettingsStore = create<SettingsStore>()((set, get) => ({
   settings: { ...DEFAULT_SETTINGS },
   loaded: false,
@@ -361,20 +372,26 @@ export const useSettingsStore = create<SettingsStore>()((set, get) => ({
   },
 
   async update(name, value) {
-    const previous = get().settings;
-    set({ settings: { ...previous, [name]: value }, saveError: null });
+    const { settings } = get();
+    const own = saves.get(name) ?? { open: 0, newest: 0, failed: 0, stored: settings[name], storedBy: 0 };
+    saves.set(name, own);
+    own.open++;
+    const change = ++own.newest;
+    set({ settings: { ...settings, [name]: value }, saveError: null });
+    let saved = true;
     try {
       await commands.settingsSet(SETTING_DEFINITIONS[name].key, JSON.stringify(value));
-      return true;
+      if (change > own.storedBy) Object.assign(own, { stored: value, storedBy: change });
     } catch (err) {
       const message = typeof err === "object" && err && "message" in err ? String(err.message) : String(err);
-      // Revert only this setting; others may have changed meanwhile. A newer value of this one
-      // stays too: it has a save of its own.
-      set((s) => ({
-        settings: s.settings[name] === value ? { ...s.settings, [name]: previous[name] } : s.settings,
-        saveError: message,
-      }));
-      return false;
+      own.failed = Math.max(own.failed, change);
+      set({ saveError: message });
+      saved = false;
     }
+    if (!--own.open) saves.delete(name);
+    // Back to what the database holds, for this setting only, and only when its newest change is
+    // the one that failed: an older one that fails leaves the newer value alone.
+    if (own.failed === own.newest) set((s) => ({ settings: { ...s.settings, [name]: own.stored } }));
+    return saved;
   },
 }));

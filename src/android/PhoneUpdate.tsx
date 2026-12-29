@@ -2,8 +2,11 @@ import { Alert, Button, Group, Loader, Modal, Progress, Stack, Text } from "@man
 import { IconBrandGithub, IconRefresh } from "@tabler/icons-react";
 import { invoke } from "@tauri-apps/api/core";
 import { create } from "zustand";
+import { RetrySave } from "@/app/AppProviders";
 import { ExternalLink } from "@/app/ExternalLink";
-import { useCallStore, voiceElsewhere } from "@/features/online/callStore";
+import { useAutosaveStore } from "@/features/games/savedGames";
+import { callOpen, useCallStore } from "@/features/online/callStore";
+import { useOnlineSaves } from "@/features/online/onlineService";
 import { onlineGameInProgress, useOnlineStore } from "@/features/online/onlineStore";
 import { useClassroom } from "@/features/sessions/classroom";
 import { RELEASES_URL } from "@/lib/links";
@@ -15,6 +18,8 @@ type Step =
   | { kind: "downloading"; percent: number }
   /** Android has the file: it may ask first, then it closes the app. */
   | { kind: "installing"; asks: boolean }
+  /** A game waits to be saved: Retry first, as an update closes the app. */
+  | { kind: "unsaved" }
   | { kind: "failed"; reason: string; busy?: boolean; github?: boolean };
 
 export const usePhoneUpdate = create<{ step: Step | null }>()(() => ({ step: null }));
@@ -35,32 +40,49 @@ export function onlineBusy(s: ReturnType<typeof useOnlineStore.getState>) {
 export const updateBlocked = () =>
   onlineBusy(useOnlineStore.getState()) ||
   useClassroom.getState().phase !== "idle" ||
-  !!voiceElsewhere(useCallStore.getState().calls, "");
+  callOpen(useCallStore.getState());
 export const UPDATE_BLOCKED = "Finish your online game, call or session before updating.";
+export const UNSAVED = "A game is not saved yet, and an update closes 8th Rank.";
+const localUnsaved = (s: ReturnType<typeof useAutosaveStore.getState>) => !!s.error || s.unsavedPrevious > 0;
+
+/** What an update must wait for now, if anything. */
+function inTheWay(): Step | null {
+  if (updateBlocked()) return { kind: "failed", reason: UPDATE_BLOCKED, busy: true };
+  const unsaved = localUnsaved(useAutosaveStore.getState()) || useOnlineSaves.getState().unsaved > 0;
+  return unsaved ? { kind: "unsaved" } : null;
+}
 
 /** The update whose messages count: none once it is over, closed or cancelled. */
 let run = 0;
+/** The update that began last. */
+let latest = 0;
 /** Update, from Settings, Online and Sessions. Google Play copies get their page, others the APK from GitHub. */
 export async function updatePhone() {
   const mine = ++run;
+  latest = mine;
   const show = (step: Step | null) => {
     if (mine === run) usePhoneUpdate.setState({ step });
   };
-  const busy = { kind: "failed", reason: UPDATE_BLOCKED, busy: true } as const;
-  if (updateBlocked()) return show(busy);
+  const first = inTheWay();
+  if (first) return show(first);
   show({ kind: "checking" });
   // A friend who joins a waiting code keeps the game, as long as Android does not have the file.
   const watch = () => {
     const at = usePhoneUpdate.getState().step?.kind;
-    if (mine !== run || (at !== "checking" && at !== "downloading") || !updateBlocked()) return;
+    if (mine !== run || (at !== "checking" && at !== "downloading")) return;
+    const step = inTheWay();
+    if (!step) return;
     cancel();
-    usePhoneUpdate.setState({ step: busy });
+    usePhoneUpdate.setState({ step });
   };
-  const unwatch = [useOnlineStore, useClassroom, useCallStore].map((store) => store.subscribe(watch));
+  const unwatch = [useOnlineStore, useClassroom, useCallStore, useAutosaveStore, useOnlineSaves].map(
+    (store) => store.subscribe(watch),
+  );
   try {
     const query = androidUpdate((percent) => {
-      // Cancelled in the instant before the download began: no window, no download.
-      if (percent === 0 && mine !== run && !usePhoneUpdate.getState().step) stopDownload();
+      // Cancelled in the instant before the download began, when Android had nothing to stop yet:
+      // told again, unless another update has begun since (Android stops the older one itself).
+      if (percent === 0 && mine !== run && mine === latest) stopDownload();
       show(percent < 100 ? { kind: "downloading", percent } : { kind: "installing", asks: percent > 100 });
     });
     await requestUpdate(true, () => mine !== run, query);
@@ -106,7 +128,34 @@ export function PhoneUpdate() {
   );
 }
 
+/** Goes on to Update once the game is saved. */
+function Unsaved() {
+  const local = useAutosaveStore(localUnsaved);
+  const online = useOnlineSaves((s) => s.unsaved > 0);
+  return (
+    <Stack>
+      {local || online ? (
+        <>
+          <Alert color="yellow">{UNSAVED}</Alert>
+          <RetrySave />
+        </>
+      ) : (
+        <>
+          <Text size="sm" role="status">
+            Your game is saved.
+          </Text>
+          <Button onClick={() => void updatePhone()}>Update</Button>
+        </>
+      )}
+      <Button variant="default" onClick={close}>
+        Close
+      </Button>
+    </Stack>
+  );
+}
+
 function Steps({ step }: { step: Step }) {
+  if (step.kind === "unsaved") return <Unsaved />;
   if (step.kind === "checking")
     return (
       <Stack>

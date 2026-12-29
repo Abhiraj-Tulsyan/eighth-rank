@@ -7,7 +7,13 @@ import { installOnlineMock, type OnlineHooks } from "@/test/e2e/onlineMock";
 import { oneBoard } from "@/test/onlineOneBoard";
 import { setOnlineBackend } from "./backend";
 import { boardOfFen } from "./board";
-import { ONLINE_PLAYERS, onlineGameInput, startOnlineService } from "./onlineService";
+import {
+  ONLINE_PLAYERS,
+  onlineGameDeleted,
+  onlineGameInput,
+  startOnlineService,
+  useOnlineSaves,
+} from "./onlineService";
 import { type Session, setMonotonicClock, stampedState, useOnlineStore } from "./onlineStore";
 
 /** The store as one game sees it (the main board): only the calls are mapped (src/test/onlineOneBoard.ts). */
@@ -497,6 +503,118 @@ describe("saving", () => {
       await play(["c2c4"]);
       expect([...rows.values()]).toMatchObject([first, { status: "in_progress", plyCount: 3 }]);
     });
+  });
+
+  describe("a board left while its last save is on its way", () => {
+    let rows: Map<string, GameInput>;
+    let answers: { done: () => void; fail: () => void }[];
+    const remove = vi.fn(async (_row: string) => true);
+    const answer = async (how: "done" | "fail") => {
+      answers.shift()?.[how]();
+      await settle();
+    };
+
+    // 1. e4 e5, Black resigns, and the board is left before the end is written.
+    beforeEach(async () => {
+      vi.spyOn(console, "warn").mockImplementation(() => undefined);
+      remove.mockClear();
+      rows = new Map();
+      answers = [];
+      stops.push(
+        startOnlineService({
+          save: (input, onlineGameId) =>
+            new Promise((resolve, reject) => {
+              answers.push({
+                done: () => {
+                  rows.set(onlineGameId, input);
+                  resolve(`row-${onlineGameId}`);
+                },
+                fail: () => reject(new Error("disk full")),
+              });
+            }),
+          remove,
+        }),
+      );
+      await createdGame();
+      await play(["e2e4", "e7e5"]);
+      await answer("done");
+      hooks.friendResigns();
+      await settle();
+    });
+    const leave = async () => {
+      await store().leave();
+      await settle();
+      expect(useOnlineStore.getState().order).toEqual([]);
+    };
+    const end = { status: "finished", result: "1-0" };
+
+    it("is tried once more when that save fails", async () => {
+      await leave();
+      await answer("fail");
+      await answer("done");
+      expect([...rows.values()]).toMatchObject([end]);
+      expect(useOnlineSaves.getState().unsaved).toBe(0);
+    });
+
+    it("stays unsaved, and Retry save writes it, when the disk is still full", async () => {
+      await leave();
+      // It is tried a few times, not for ever.
+      for (let i = 0; i < 5; i++) await answer("fail");
+      expect(answers).toEqual([]);
+      expect(useOnlineSaves.getState().unsaved).toBe(1);
+      useOnlineSaves.getState().retry();
+      await answer("done");
+      expect([...rows.values()]).toMatchObject([end]);
+      expect(useOnlineSaves.getState().unsaved).toBe(0);
+      useOnlineSaves.getState().retry();
+      expect(answers).toEqual([]);
+    });
+
+    it("a rematch deleted in Games before its save began does not come back", async () => {
+      hooks.friendOffersRematch();
+      await settle();
+      store().answerRematch(true);
+      await settle();
+      await play(["d2d4", "d7d5"]);
+      const rematch = session().onlineGameId;
+      hooks.friendLeaves();
+      await settle();
+      await leave();
+      onlineGameDeleted(rematch);
+      while (answers.length) await answer("done");
+      expect([...rows.values()]).toMatchObject([end]);
+      expect(remove).not.toHaveBeenCalled();
+    });
+
+    it("deleted while its own save runs, it is deleted again after it, or no longer tried", async () => {
+      const id = session().onlineGameId;
+      await leave();
+      onlineGameDeleted(id);
+      await answer("done");
+      expect(remove.mock.calls).toEqual([[`row-${id}`]]);
+      expect(answers).toEqual([]);
+    });
+
+    it("deleted while its own save runs, a failure of that save is no unsaved game", async () => {
+      const id = session().onlineGameId;
+      await leave();
+      onlineGameDeleted(id);
+      await answer("fail");
+      expect(answers).toEqual([]);
+      expect(useOnlineSaves.getState().unsaved).toBe(0);
+    });
+  });
+
+  it("a game going on is not counted as unsaved: its next move saves it", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    stops.push(startOnlineService({ save: () => Promise.reject(new Error("disk full")) }));
+    await createdGame();
+    await play(["e2e4", "e7e5"]);
+    await settle();
+    expect(useOnlineSaves.getState().unsaved).toBe(0);
+    hooks.friendResigns();
+    await settle();
+    expect(useOnlineSaves.getState().unsaved).toBe(1);
   });
 
   it("saves each game under the id Rust gave it, never a row's id; a rematch under its own", async () => {

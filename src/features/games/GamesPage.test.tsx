@@ -346,6 +346,32 @@ describe("deleting a game", () => {
     expect(rust.saved).toBeNull();
   });
 
+  it("an online result that could not be saved is shown once its board is left, and Retry save keeps it", async () => {
+    const { backend, hooks } = installOnlineMock(new URLSearchParams());
+    setOnlineBackend(backend);
+    const rust = startWithOneRow();
+    await screen.findByText(/^No games yet/);
+    await act(() => oneBoard().createGame({ timeControl: { minutes: 5, increment: 3 }, color: "white" }));
+    await settle();
+    act(() => hooks.friendJoins());
+    await settle();
+    act(() => void oneBoard().tryMove("e2", "e4"));
+    await settle();
+    act(() => void hooks.friendMove("e7e5"));
+    await waitFor(() => expect(rust.saved?.plyCount).toBe(2));
+    rust.full = true;
+    vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    act(() => hooks.friendResigns());
+    await settle();
+    await act(() => oneBoard().leave());
+    expect(await screen.findByText("Previous game not saved")).toBeInTheDocument();
+    expect(rust.saved).toMatchObject({ status: "in_progress", result: "*" });
+    rust.full = false;
+    await userEvent.click(screen.getByRole("button", { name: "Retry save" }));
+    await waitFor(() => expect(screen.queryByText("Previous game not saved")).toBeNull());
+    expect(rust.saved).toMatchObject({ status: "finished", result: "1-0" });
+  });
+
   it("an online game can be deleted once its board is left, not before", async () => {
     const { backend, hooks } = installOnlineMock(new URLSearchParams());
     setOnlineBackend(backend);

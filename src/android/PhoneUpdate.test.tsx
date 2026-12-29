@@ -2,16 +2,18 @@ import type { Channel } from "@tauri-apps/api/core";
 import { mockIPC } from "@tauri-apps/api/mocks";
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
+import { useAutosaveStore } from "@/features/games/savedGames";
 import { nativeOnline, type OnlineBackend, setOnlineBackend } from "@/features/online/backend";
 import { useCallStore } from "@/features/online/callStore";
 import { OnlineDialog } from "@/features/online/OnlineDialog";
+import { useOnlineSaves } from "@/features/online/onlineService";
 import { useOnlineStore } from "@/features/online/onlineStore";
 import { useClassroom } from "@/features/sessions/classroom";
 import { SessionsPage } from "@/features/sessions/SessionsPage";
 import { setLinkOpener } from "@/lib/links";
 import { installOnlineMock } from "@/test/e2e/onlineMock";
 import { renderWithMantine } from "@/test/render";
-import { PhoneUpdate, UPDATE_BLOCKED, updatePhone } from "./PhoneUpdate";
+import { PhoneUpdate, UNSAVED, UPDATE_BLOCKED, updatePhone } from "./PhoneUpdate";
 
 type Install = { percent: (n: number) => void; fail: (code: string) => void; done: () => void };
 
@@ -126,6 +128,28 @@ describe("updating the GitHub copy", () => {
     await closed();
   });
 
+  it("a call that comes just before the download begins stops it once Android has it", async () => {
+    const { calls, installs } = android();
+    renderWithMantine(<PhoneUpdate />);
+    act(() => void updatePhone());
+    await waitFor(() => expect(installs).toHaveLength(1));
+    // Android has nothing to cancel yet: the cancel is told again with the download's first word.
+    act(() => useClassroom.setState({ phase: "live" }));
+    await sees(UPDATE_BLOCKED);
+    act(() => installs[0]?.percent(0));
+    expect(calls).toEqual(["check", "install", "cancel", "cancel"]);
+    await sees(UPDATE_BLOCKED);
+    // Another update began since: what comes late of the first one does not stop it.
+    act(() => useClassroom.setState({ phase: "idle" }));
+    act(() => void updatePhone());
+    await waitFor(() => expect(installs).toHaveLength(2));
+    const asked = calls.length;
+    act(() => installs[0]?.percent(0));
+    act(() => installs[1]?.percent(4));
+    await sees(/^Downloading, 4%/);
+    expect(calls).toHaveLength(asked);
+  });
+
   it("a friend who joins a waiting code during the download keeps the game: the update stops", async () => {
     const { calls, installs } = android();
     const { backend, hooks } = installOnlineMock(new URLSearchParams());
@@ -199,6 +223,14 @@ describe("updating the GitHub copy", () => {
       "a call",
       () => useCallStore.setState({ calls: { g: { view: { phase: "inCall", paused: false } } as never } }),
     ],
+    [
+      "a call with my voice off",
+      () => useCallStore.setState({ calls: { g: { view: { phase: "inCall", paused: true } } as never } }),
+    ],
+    [
+      "a call that rings",
+      () => useCallStore.setState({ calls: { g: { view: { phase: "ringing", paused: false } } as never } }),
+    ],
   ];
   it.each(inTheWay)("%s that begins during the download stops it", async (_, begin) => {
     const { calls, installs } = android();
@@ -221,6 +253,53 @@ describe("updating the GitHub copy", () => {
     expect(calls).toEqual([]);
     fireEvent.click(screen.getByRole("button", { name: "Close" }));
     await closed();
+  });
+});
+
+describe("a game that is not saved", () => {
+  const notSaved: [string, () => void, () => void][] = [
+    [
+      "the game on the board",
+      () => useAutosaveStore.setState({ error: "The game could not be saved: disk full" }),
+      () => useAutosaveStore.setState({ error: null }),
+    ],
+    [
+      "an earlier game",
+      () => useAutosaveStore.setState({ unsavedPrevious: 1 }),
+      () => useAutosaveStore.setState({ unsavedPrevious: 0 }),
+    ],
+    [
+      "an online game",
+      () => useOnlineSaves.setState({ unsaved: 1 }),
+      () => useOnlineSaves.setState({ unsaved: 0 }),
+    ],
+  ];
+  it.each(notSaved)("%s: nothing is downloaded before it is saved", async (_, fails, works) => {
+    const { calls, installs } = android();
+    const retry = vi.fn(works);
+    useAutosaveStore.setState({ retryPrevious: retry });
+    fails();
+    renderWithMantine(<PhoneUpdate />);
+    act(() => void updatePhone());
+    const dialog = await update();
+    await sees(UNSAVED);
+    expect(calls).toEqual([]);
+    expect(within(dialog).queryByRole("button", { name: "Update" })).toBeNull();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Retry save" }));
+    expect(retry).toHaveBeenCalledTimes(1);
+    fireEvent.click(await within(dialog).findByRole("button", { name: "Update" }));
+    await waitFor(() => expect(installs).toHaveLength(1));
+  });
+
+  it.each(notSaved)("%s: a save that fails during the download stops it", async (_, fails) => {
+    const { calls, installs } = android();
+    renderWithMantine(<PhoneUpdate />);
+    act(() => void updatePhone());
+    await waitFor(() => expect(installs).toHaveLength(1));
+    act(() => installs[0]?.percent(60));
+    act(fails);
+    await sees(UNSAVED);
+    expect(calls).toEqual(["check", "install", "cancel"]);
   });
 });
 

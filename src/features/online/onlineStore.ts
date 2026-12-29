@@ -511,7 +511,7 @@ export function confirmedEnd(session: GameFacts, before: string | null): string 
 }
 
 /** A game is going on (not over, the room open). */
-const inProgress = (session: Session): boolean => session.ended === null && !isFinal(session);
+export const inProgress = (session: Session): boolean => session.ended === null && !isFinal(session);
 
 /** An online game is being played on any board (shown or not): updates wait for it. */
 export function onlineGameInProgress(s: Pick<OnlineStore, "boards">): boolean {
