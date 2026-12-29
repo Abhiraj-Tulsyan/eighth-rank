@@ -372,6 +372,27 @@ describe("deleting a game", () => {
     expect(rust.saved).toMatchObject({ status: "finished", result: "1-0" });
   });
 
+  it("an online game that can go on cannot be deleted, not even with its board gone", async () => {
+    const { backend, hooks } = installOnlineMock(new URLSearchParams());
+    setOnlineBackend(backend);
+    const rust = startWithOneRow();
+    await screen.findByText(/^No games yet/);
+    await act(() => oneBoard().createGame({ timeControl: { minutes: 5, increment: 3 }, color: "white" }));
+    await settle();
+    act(() => hooks.friendJoins());
+    await settle();
+    act(() => void oneBoard().tryMove("e2", "e4"));
+    await settle();
+    act(() => void hooks.friendMove("e7e5"));
+    await waitFor(() => expect(rust.saved?.plyCount).toBe(2));
+    act(() => hooks.end({ kind: "relayError" }));
+    await waitFor(() => expect(oneBoard().session?.ended).not.toBeNull());
+    await act(() => useOnlineStore.getState().leave(oneBoard().gameId as string));
+    expect(useOnlineStore.getState().kept).toHaveLength(1);
+    await openGames();
+    expect(await bin()).toBeDisabled();
+  });
+
   it("an online game can be deleted once its board is left, not before", async () => {
     const { backend, hooks } = installOnlineMock(new URLSearchParams());
     setOnlineBackend(backend);

@@ -168,7 +168,14 @@ export function AppLayout({ children }: { children: ReactNode }) {
   }, [pathname]);
   // A required update, confirmed genuine: only its window, nothing of the app underneath.
   const required = useRequiredBlock();
-  if (required) return <RequiredUpdate required={required} />;
+  if (required)
+    return (
+      <>
+        <RequiredUpdate required={required} />
+        {/* The room of a finished online game can still be open: closing the window asks. */}
+        <OnlineCloseConfirm />
+      </>
+    );
 
   return (
     <AppShell navbar={{ width: 196, breakpoint: 0 }} footer={{ height: 30 }} padding={0}>

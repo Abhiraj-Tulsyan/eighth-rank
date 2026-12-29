@@ -689,8 +689,13 @@ describe("autosave", () => {
       fail();
       await deleted;
       expect(rows.get("g")?.status).toBe("in_progress");
+      // Whoever waits for the saves (an update) waits for the passed-over one too.
+      const whenDone: unknown[] = [];
+      const off = useAutosaveStore.subscribe((s) => !s.saving && whenDone.push(rows.get("g")?.status));
       rematchSaved();
       await vi.waitFor(() => expect(rows.get("g")?.status).toBe("finished"));
+      await vi.waitFor(() => expect(whenDone).toEqual(["finished"]));
+      off();
     });
 
     it("asked for twice at once, it is deleted once, and what the first answers counts for both", async () => {

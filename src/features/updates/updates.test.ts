@@ -445,6 +445,19 @@ describe("installing", () => {
       await installing;
       expect(counts.installs).toBe(end === "failed" ? 0 : 1);
     });
+
+    it.each(["saved", "failed"] as const)("so does one that runs at the restart (%s)", async (end) => {
+      const counts = fake({ check: async () => ({ kind: "available", ...OFFERED }) });
+      await store().check();
+      await store().install();
+      useOnlineSaves.setState({ saving: true });
+      const restarting = store().restart();
+      await new Promise((later) => setTimeout(later));
+      expect(counts.restarts).toBe(0);
+      useOnlineSaves.setState({ saving: false, unsaved: end === "failed" ? 1 : 0 });
+      await restarting;
+      expect(counts.restarts).toBe(end === "failed" ? 0 : 1);
+    });
   });
 
   it("no second check while a check or an install runs", async () => {

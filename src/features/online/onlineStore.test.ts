@@ -875,18 +875,21 @@ describe("leaving and coming back", () => {
     expect(hooks.calls().leave).toBeUndefined();
   });
 
-  it("a finished game that ended with the relay's problem is given up when it is left, not kept by Rust", async () => {
-    await createdGame();
-    store().tryMove("e2", "e4");
-    await settle();
-    store().resign();
-    await settle();
-    hooks.end({ kind: "relayError" });
-    await settle();
-    await store().leave();
-    expect(store().saved).toBeNull();
-    expect(hooks.calls().leave).toBe(1);
-  });
+  it.each(["relayError", "stopped"] as const)(
+    "a finished game whose file Rust keeps (%s) is given up when it is left",
+    async (kind) => {
+      await createdGame();
+      store().tryMove("e2", "e4");
+      await settle();
+      store().resign();
+      await settle();
+      hooks.end({ kind });
+      await settle();
+      await store().leave();
+      expect(store().saved).toBeNull();
+      expect(hooks.calls().leave).toBe(1);
+    },
+  );
 
   it("returns to a game saved on this computer, its Games row kept", async () => {
     install("online=saved");

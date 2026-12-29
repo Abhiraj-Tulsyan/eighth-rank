@@ -91,6 +91,26 @@ it("a finished game whose board Play no longer shows can be deleted, and stays d
   stop();
 });
 
+it("one whose file Rust keeps goes on counting as open until Online leaves its board", async () => {
+  // Hidden mid-game; the friend resigned, and then the relay had trouble: Rust would open it again.
+  const { rows, disk, hooks, stop } = await endNotSaved(leaveBoard);
+  disk.full = false;
+  act(() => hooks.end({ kind: "relayError" }));
+  await waitFor(() => expect(oneBoard().session?.ended).not.toBeNull());
+  list();
+  await press("Saved game actions");
+  const button = await screen.findByRole("button", { name: "Delete game" });
+  expect(button).toBeDisabled();
+  await act(leaveBoard); // as a tap on Online
+  await settle();
+  expect(hooks.calls().leave).toBe(1);
+  expect(button).toBeEnabled();
+  await press("Delete game");
+  await press("Delete");
+  await waitFor(() => expect(rows.size).toBe(0));
+  stop();
+});
+
 it("an online game cannot be deleted before its board is left, also when the friend has gone", async () => {
   const { rows, disk, hooks, stop } = await endNotSaved();
   act(() => hooks.friendLeaves());

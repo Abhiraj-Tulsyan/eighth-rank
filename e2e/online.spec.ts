@@ -837,6 +837,22 @@ test.describe("leaving and coming back", () => {
     expect((await calls(page)).leave).toBeUndefined();
   });
 
+  test("a required update came after the game, and its room is still open: the window's X asks and closes", async ({
+    page,
+  }) => {
+    await openApp(page, "/?update=required&updateCheck=held");
+    await createAndStart(page);
+    await play(page, "e2", "e4");
+    await friend(page, "friendResigns");
+    await page.evaluate(() => window.__eighthRankE2e?.releaseUpdateCheck());
+    await expect(page.getByRole("dialog", { name: "Update required" })).toBeVisible();
+    await friend(page, "requestClose");
+    const confirm = page.getByRole("dialog", { name: "Close 8th Rank?" });
+    await expect(confirm).toContainText("Your friend sees you away.");
+    await confirm.getByTestId("online-close-confirm-button").click();
+    await expect.poll(() => page.evaluate(() => window.__eighthRankE2e?.online.windowsClosed())).toBe(1);
+  });
+
   test("a game saved at start: Return to your online game resumes it; Leave it gives it up", async ({
     page,
   }) => {

@@ -205,7 +205,7 @@ export function startAutosave(deps: AutosaveDeps): () => void {
   async function flush(): Promise<void> {
     if (saving) return;
     saving = true;
-    useAutosaveStore.setState({ saving: true });
+    if (active) useAutosaveStore.setState({ saving: true });
     try {
       for (const [serial, job] of pending) {
         if (job.state.savedId !== null && held.has(job.state.savedId)) continue;
@@ -246,9 +246,10 @@ export function startAutosave(deps: AutosaveDeps): () => void {
     } finally {
       saving = false;
       writing = null;
-      if (active) useAutosaveStore.setState({ saving: false, unsavedPrevious: previousCount() });
       // One whose deletion failed while another game was being saved: it was passed over.
-      if ([...pending.values()].some(({ state }) => !held.has(state.savedId ?? ""))) void flush();
+      const more = [...pending.values()].some(({ state }) => !held.has(state.savedId ?? ""));
+      if (active) useAutosaveStore.setState({ saving: more, unsavedPrevious: previousCount() });
+      if (more) void flush();
     }
   }
 
