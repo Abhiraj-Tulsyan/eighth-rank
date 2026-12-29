@@ -1,0 +1,58 @@
+<!doctype html>
+<!-- The window of a second copy of 8th Rank (src-tauri/src/one_copy.rs). No script: the button leads to "close". -->
+<html lang="en-GB">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>8th Rank</title>
+    <style>
+      :root {
+        color-scheme: light dark;
+        font-family: Inter, system-ui, -apple-system, "Segoe UI", Roboto, Ubuntu, sans-serif;
+        line-height: 1.5;
+      }
+      body {
+        margin: 24px;
+      }
+      dialog {
+        background: none;
+        border: 0;
+        margin: 0;
+        padding: 0;
+        position: static;
+      }
+      h1 {
+        font-size: 20px;
+        margin: 0 0 8px;
+      }
+      p {
+        margin: 0 0 20px;
+      }
+      button {
+        background: #087f5b;
+        border: 0;
+        border-radius: 8px;
+        color: #fff;
+        cursor: pointer;
+        font: inherit;
+        font-weight: 600;
+        padding: 8px 24px;
+      }
+      button:focus-visible {
+        outline: 2px solid;
+        outline-offset: 2px;
+      }
+    </style>
+  </head>
+  <body>
+    <dialog open role="alertdialog" aria-labelledby="title" aria-describedby="text">
+      <h1 id="title">8th Rank is already open.</h1>
+      <p id="text">
+        Go to the window that is open. If you cannot find it, or it has stopped working, restart your computer.
+      </p>
+      <form action="close">
+        <button type="submit" autofocus>Close</button>
+      </form>
+    </dialog>
+  </body>
+</html>

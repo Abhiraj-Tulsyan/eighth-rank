@@ -138,7 +138,7 @@ Test layers are listed in [§6.1](#61-layers):
 | D2 | Wall clock jumps (NTP, manual change, daylight saving) | Nothing changes. Game logic never uses the wall clock, and the date in the PGN comes from the relay's stamp (the time in the Games list, when the game was last saved, is this computer's). | U session with the wall clock moved ±1 h; F `Date` jumps while `performance.now` runs evenly |
 | D3 | App killed or crashing mid-save | The session file is written atomically: temp file, fsync, rename, fsync of the folder. On restart: "Return to your online game". Nothing unsaved is ever sent or acked. | U failpoints: a child process killed at each step, then reopened; S crash = back to the last save; R `kill -9`, then restart on the same folder |
 | D4 | Power cut after a send, and the rename lost by the disk | Fsync prevents it. If a disk lies, the friend's hash or stamps show a frame of mine I do not have: stop, saved unfinished, never loop. | S "last save lost after send" |
-| D5 | Two windows, or two copies of the app, on one seat | The lock file makes the second copy say "This online game is open in another 8th Rank window" and not connect. 4001 never reconnects. Today there is no single-instance guard (V: smoke test starts twice; no lock in `lib.rs`). | U two processes take the lock; R two apps on one data folder; I two clients with one ticket |
+| D5 | Two windows, or two copies of the app, on one seat | The lock file makes the second copy say "This online game is open in another 8th Rank window" and not connect. 4001 never reconnects. After 0.9.9 a second copy does not open at all (`src-tauri/src/one_copy.rs`); this lock still keeps 0.9.9 and older out. | U two processes take the lock; R two apps on one data folder; I two clients with one ticket |
 | D6 | Disk full or read-only data folder | If saving fails, the move is not sent, and the player is told so. Saving is tried again at the next action. | U fake file system with errors |
 | D7 | An update during a game | Installing waits (design §11). The relay accepts the previous protocol for 12 h. | B update dialog during a game; R two builds |
 | D8 | App closed mid-game | "Leave the game?" On the next start: return within the room's 12 h. | R `restartApp` |
@@ -342,7 +342,8 @@ cheap insurance, not urgent.
 
 ### H8. Two copies of the app on one seat
 
-*Scenario:* the app has no single-instance guard, so two copies can run on one data
+*Scenario (0.9.9 and older; since then a second copy does not open, see
+[architecture.md](architecture.md#one-copy-at-a-time)):* two copies can run on one data
 folder. Both resume the seat, each closes the other with 4001, and if they reconnect
 on 4001 this never stops. Both also write the same file.
 
@@ -738,7 +739,7 @@ so the CI layer stays near 2 minutes on CI's Linux runner.
    online game" appears, and the game continues and matches B.
 6. B's proxy refuses connections while B is on move with little time left. A, who
    stayed connected, gets a final "won on time".
-7. A second copy of A starts on A's data folder. It refuses to open the game.
+7. A second copy of A starts on A's data folder. It says that 8th Rank is already open.
 
 **By hand (`pnpm online:soak`, `scripts/online/soak.mjs`):** the same set-up, playing games from a PGN list
 with random thinks and seeded random faults for an hour. It can also run **two
@@ -810,7 +811,7 @@ be the same on both, and they should send the two PGNs if not.
 | 10 | B walks away with the hotspot until the signal is weak, for 5 minutes. | Slow, maybe "Reconnecting…", never a lost or doubled move. |
 | 11 | A turns a VPN on, then off, mid-game. | As step 3. |
 | 12 | If there is a hotel or airport Wi-Fi with a sign-in page: try to create a game there. | "This network may need you to sign in…" |
-| 13 | A opens a second copy of 8th Rank while a game is on. | The second copy says the game is open in another window. |
+| 13 | A opens a second copy of 8th Rank while a game is on. | The second copy says that 8th Rank is already open. |
 
 ## 7. Verified and assumed
 

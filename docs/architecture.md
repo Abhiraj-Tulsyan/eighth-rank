@@ -41,6 +41,32 @@ User opens the app
 - **Development only:** Vite runs a dev server on `localhost:1420` so code
   changes reload quickly. This server is not part of the shipped app.
 
+### One copy at a time
+
+Two copies of 8th Rank on one database would write over each other's games. So
+the app holds a lock on `app.lock` in its data folder, from before the database
+is opened until it closes (`src-tauri/src/one_copy.rs`, computers only: Android
+has one copy anyway).
+
+- **A second copy** on the same data folder shows a small window, "8th Rank is
+  already open." (`public/already-open.html`), and nothing else: it opens no
+  database, starts no engine and keeps no error reports.
+- **A copy that starts while the old one is closing** (after an update, or
+  closed and opened again at once) waits for it for up to 5 seconds. The app
+  lets go of the lock before it starts itself again.
+- **The lock ends with the app**, also after a crash or a power cut. The file
+  stays behind and means nothing.
+- **A folder that cannot be locked** (read-only, or a network drive without
+  locks) never keeps 8th Rank from opening: it opens without the lock and says
+  so in its log.
+- **One copy per data folder, not per computer:** copies with their own
+  `EIGHTH_RANK_DATA_DIR` run side by side (the tests, `pnpm online:local`). A
+  development build uses the installed app's folder unless you set it.
+
+`tauri-plugin-single-instance` was not used: its key is the app and not the data
+folder, it needs D-Bus on Linux, and a new copy ends at once when the old one is
+still closing.
+
 ## Engines
 
 ```
@@ -639,6 +665,7 @@ eighth-rank/
 │   ├── src/
 │   │   ├── commands.rs         functions the frontend can call
 │   │   ├── updates.rs          in-app updates: check, verify, back up, install
+│   │   ├── one_copy.rs         one copy of the app at a time on a data folder
 │   │   ├── window_fit.rs       the window fitted to its screen before it is shown
 │   │   ├── engine/             engine registry and process sessions
 │   │   └── db/                 connection, migrations, backups, settings

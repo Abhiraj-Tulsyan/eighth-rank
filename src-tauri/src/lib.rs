@@ -8,6 +8,8 @@ pub mod error_reports;
 pub mod install;
 pub mod links;
 pub mod maia;
+#[cfg(not(target_os = "android"))]
+pub mod one_copy;
 pub mod online;
 pub mod puzzles;
 #[cfg(not(target_os = "android"))]
@@ -45,6 +47,8 @@ use tauri_plugin_log::{Target, TargetKind};
 
 #[cfg(not(target_os = "android"))]
 use crate::commands::AppState;
+#[cfg(not(target_os = "android"))]
+use crate::one_copy::OneCopy;
 
 /// Current time as Unix milliseconds (UTC).
 pub fn now_ms() -> i64 {
@@ -63,7 +67,7 @@ pub struct PageLoads(std::sync::atomic::AtomicBool);
 impl PageLoads {
     /// A page started loading (Tauri's `PageLoadEvent::Started`, before any of
     /// its code runs). `app` is `None` while the app's state does not exist yet
-    /// (the window is built before setup): that page still counts, so a later
+    /// (the window is made before it): that page still counts, so a later
     /// one is never taken for the first.
     pub fn started(
         &self,
@@ -350,12 +354,17 @@ pub fn run() {
             }
         })
         .setup(move |app| {
-            // First: the window was made hidden; fit it to its screen and show it.
-            window_fit::show_main(app);
             let data_dir = match data_dir_override {
                 Some(dir) => dir,
                 None => app.path().app_data_dir()?,
             };
+            // Before anything reads or writes the data, or the main window
+            // (which asks for it) is made.
+            let Some(one_copy) = OneCopy::take(&data_dir, one_copy::WAIT) else {
+                return Ok(one_copy::say_already_open(app)?);
+            };
+            app.manage(one_copy);
+            window_fit::open_main(app)?;
             let puzzles = app.path().resolve(
                 "resources/puzzles.tsv.gz",
                 tauri::path::BaseDirectory::Resource,
@@ -419,12 +428,22 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("error while building the app")
         .run(|app, event| {
-            if let tauri::RunEvent::Exit = event
-                && let Some(state) = app.try_state::<AppState>()
-            {
-                state.sessions.stop_all();
+            if let tauri::RunEvent::Exit = event {
+                exiting(app);
             }
         });
+}
+
+/// The app is closing, or about to start itself again: its engines stop, and
+/// the next copy may open. A copy that did not open holds neither.
+#[cfg(not(target_os = "android"))]
+fn exiting<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
+    if let Some(state) = app.try_state::<AppState>() {
+        state.sessions.stop_all();
+    }
+    if let Some(one_copy) = app.try_state::<OneCopy>() {
+        one_copy.release();
+    }
 }
 
 #[cfg(all(test, not(target_os = "android")))]
@@ -460,6 +479,18 @@ mod tests {
         ] {
             assert_eq!(window_geometry(bad), None, "{bad}");
         }
+    }
+
+    /// The new copy starts while this one is still running (Tauri's restart).
+    #[test]
+    fn an_app_that_exits_lets_the_next_copy_open_before_it_is_gone() {
+        let dir = tempfile::tempdir().unwrap();
+        let take = || OneCopy::take(dir.path(), std::time::Duration::ZERO);
+        let app = tauri::test::mock_app();
+        app.manage(take().unwrap());
+        assert!(take().is_none());
+        exiting(app.handle());
+        assert!(take().is_some());
     }
 
     #[test]

@@ -4,7 +4,7 @@
 //! screen that hung it off the edges: on a Mac 1024 points wide it opened 128
 //! points off the left edge with the sidebar cut off, and on a 1366×768 laptop
 //! its bottom went below the taskbar. So the window starts hidden
-//! (`"visible": false`), and `show_main` fits it to the work area of its
+//! (`"visible": false`), and `open_main` fits it to the work area of its
 //! monitor (the screen without the menu bar, Dock or taskbar), centres it
 //! there and only then shows it, so it never jumps.
 //!
@@ -31,10 +31,10 @@ use std::fmt;
 
 use tauri::{
     LogicalSize, Manager, PhysicalPosition, PhysicalRect, PhysicalSize, Runtime, WebviewWindow,
-    utils::config::WindowConfig,
+    WebviewWindowBuilder, utils::config::WindowConfig,
 };
 
-/// The window that `show_main` fits and shows (tauri.conf.json).
+/// The window that `open_main` makes, fits and shows (tauri.conf.json).
 pub const MAIN: &str = "main";
 
 /// What a window made smaller keeps free on each side, in logical pixels.
@@ -228,29 +228,28 @@ fn fit(
     )))
 }
 
-/// Fits the window (when its sizes are known) and shows it. It is shown even
-/// when it cannot be fitted: a window too big is better than none.
-fn fit_and_show(window: &impl Window, sizes: Option<(LogicalSize<f64>, LogicalSize<f64>)>) {
-    match sizes.map(|(preferred, minimum)| fit(window, preferred, minimum)) {
-        Some(Ok(Some(fitted))) => log::info!("window: {fitted}"),
-        Some(Ok(None)) => log::warn!("window: no screen size to fit it to; opened as configured"),
-        Some(Err(err)) => log::warn!("window: could not fit it to the screen: {err}"),
-        None => log::warn!("window: no configuration for {MAIN:?}; opened as it is"),
+/// Fits the window and shows it. It is shown even when it cannot be fitted: a
+/// window too big is better than none.
+fn fit_and_show(window: &impl Window, (preferred, minimum): (LogicalSize<f64>, LogicalSize<f64>)) {
+    match fit(window, preferred, minimum) {
+        Ok(Some(fitted)) => log::info!("window: {fitted}"),
+        Ok(None) => log::warn!("window: no screen size to fit it to; opened as configured"),
+        Err(err) => log::warn!("window: could not fit it to the screen: {err}"),
     }
     if let Err(err) = window.reveal() {
         log::error!("window: could not show it: {err}");
     }
 }
 
-/// Fits the main window to its screen and shows it. Call first in `setup`:
-/// the window is made hidden (tauri.conf.json).
-pub fn show_main<R: Runtime, M: Manager<R>>(app: &M) {
-    let Some(window) = app.get_webview_window(MAIN) else {
-        log::error!("window: there is no window labelled {MAIN:?}");
-        return;
-    };
+/// Makes the main window (hidden: tauri.conf.json), fits it to its screen and
+/// shows it. Tauri does not make it by itself ("create": false): a second copy
+/// of the app must not (one_copy.rs).
+pub fn open_main<R: Runtime, M: Manager<R>>(app: &M) -> tauri::Result<()> {
     let config = app.config().app.windows.iter().find(|w| w.label == MAIN);
-    fit_and_show(&window, config.map(sizes));
+    let config = config.ok_or(tauri::Error::WindowNotFound)?;
+    let window = WebviewWindowBuilder::from_config(app, config)?.build()?;
+    fit_and_show(&window, sizes(config));
+    Ok(())
 }
 
 #[cfg(test)]
@@ -616,7 +615,7 @@ mod tests {
         }
     }
 
-    const SHIPPED: Option<(LogicalSize<f64>, LogicalSize<f64>)> = Some((PREFERRED, MINIMUM));
+    const SHIPPED: (LogicalSize<f64>, LogicalSize<f64>) = (PREFERRED, MINIMUM);
 
     #[test]
     fn the_window_is_sized_and_placed_before_it_is_shown() {
@@ -657,10 +656,6 @@ mod tests {
         let window = Fake::on(Some((area(0, 0, 0, 0), 1.0)));
         fit_and_show(&window, SHIPPED);
         assert_eq!(window.calls(), ["monitor", "frame", "show"]);
-        // No configuration to take the sizes from.
-        let window = Fake::on(Some((area(0, 0, 1024, 768), 1.0)));
-        fit_and_show(&window, None);
-        assert_eq!(window.calls(), ["show"]);
         // A step that fails stops the fitting, not the showing.
         for (fails, done) in [
             ("monitor", vec!["monitor"]),
@@ -707,9 +702,10 @@ mod tests {
         assert_eq!(windows.len(), 1);
         let main = &windows[0];
         assert_eq!(main["label"], MAIN);
+        assert_eq!(main["create"], false, "made by open_main (one_copy.rs)");
         assert_eq!(
             main["visible"], false,
-            "shown by show_main once fitted, so it never jumps"
+            "shown by open_main once fitted, so it never jumps"
         );
         assert_eq!(
             (main["width"].as_f64(), main["height"].as_f64()),
