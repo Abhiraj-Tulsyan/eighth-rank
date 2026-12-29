@@ -128,6 +128,13 @@ emulator with this computer in GitHub's place: an APK that is missing, cut short
 cancelled half-way, whole with Android's question left and answered No, and whole. By hand, the local test build looks for releases at
 `http://127.0.0.1:18428` (`adb reverse tcp:18428 tcp:18428`).
 
+That test runs with the debug build. The release build is shrunk by R8, which could drop code the
+updater needs, so run the same test with it by hand before a release that changes the updater: in a
+separate copy of the repository, give `release` in `app/build.gradle.kts` the `.debug` suffix, clear-text
+traffic and the debug signing key, then build with `CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS=true
+VITE_ANDROID_LOCAL=1 pnpm tauri android build --apk --target x86_64 --ci --features online-test`. Never
+publish that APK. Done for 0.9.9 on Android 16.
+
 Android excludes the Online reconnect files in `online-games/` from cloud
 backup and device transfers. A new phone cannot resume an active seat from
 those files. Regular saved games and settings keep their usual backup rules.
