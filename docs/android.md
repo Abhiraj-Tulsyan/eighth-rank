@@ -136,7 +136,12 @@ updater needs, so run the same test with it by hand before a release that change
 separate copy of the repository, give `release` in `app/build.gradle.kts` the `.debug` suffix, clear-text
 traffic and the debug signing key, then build with `CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS=true
 VITE_ANDROID_LOCAL=1 pnpm tauri android build --apk --target x86_64 --ci --features online-test`. Never
-publish that APK. Done for 0.9.9 on Android 16.
+publish that APK. Done for 0.9.9 on Android 14 and 16.
+
+Two things can look like a fault of the updater there and are not. On a new emulator with a network,
+Google Play services restarts itself and Android closes the app with it (#83): turn the network off
+first, as `scripts/android-emulators.sh` does. And Android asks again when an app updates itself twice
+within 30 seconds: wait a little before a second run.
 
 Android excludes the Online reconnect files in `online-games/` from cloud
 backup and device transfers. A new phone cannot resume an active seat from
