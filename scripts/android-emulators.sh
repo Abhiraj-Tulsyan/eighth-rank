@@ -112,10 +112,12 @@ boot() {
     fi
 }
 boot "$ANDROID_TEST_SERIAL"
+# The time limits end a case that hangs before GitHub ends the job: cleanup then says what the phone
+# did (#41). All three smoke cases together take about 3 minutes, all cases 12 to 19.
 if [[ "$mode" == smoke ]]; then
-    ANDROID_CASE='centered Play' pnpm android:test
-    ANDROID_CASE='native Stockfish' pnpm android:test
-    ANDROID_CASE='Update from inside' pnpm android:test
+    for name in 'centered Play' 'native Stockfish' 'Update from inside'; do
+        ANDROID_CASE=$name timeout -k 10 8m pnpm android:test
+    done
     exit 0
 fi
 node --test scripts/android-focus.test.mjs
@@ -127,4 +129,4 @@ if [[ "$mode" == full ]]; then
     timeout 5m node scripts/android-family.mjs
 fi
 echo 'Running offline UI, engine, puzzles, lessons and saved games'
-pnpm android:test
+timeout -k 10 30m pnpm android:test

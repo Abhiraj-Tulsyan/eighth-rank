@@ -87,8 +87,11 @@ such as the smoke test needing the build), and the Rust tests run with
 `--no-fail-fast`, so every test target reports. The job still ends red.
 
 When a test fails, CI keeps the Playwright report and traces, and the
-real-app tests' data folders (app database and logs, and a screenshot of the
-app as the failed test left it, `failed-<test name>.png`), as artefacts of the run.
+real-app tests' data folders (app database and logs, and the app as the failed test
+left it: a screenshot, `failed-<test name>.png`, and beside it as `.txt` the element the
+test looked for last, what covers it, the page's console, errors and last presses, and
+its HTML), as artefacts of the run. A case that hangs on the Android emulators is stopped
+by `scripts/android-emulators.sh`, which then prints what the phone did.
 
 ### Smoke test
 
@@ -230,8 +233,8 @@ left to each test file:
 - **Real-app tests (`e2e-app/`):** each test launches its own app on a new,
   empty data folder and closes it afterwards (`launchApp()`, `closeApp()`). A
   test that needs a game plays one itself; `restartApp()` restarts on the same
-  folder within one test. A screenshot and a session shutdown each have a
-  ten-second limit. Delayed cleanup may stop only its own driver. Before the
+  folder within one test. A screenshot, the failure's notes and a session shutdown each
+  have a ten-second limit. Delayed cleanup may stop only its own driver. Before the
   next test, cleanup waits for the driver to exit and checks that both local
   ports can be bound again. A closing socket can already refuse connections
   while still preventing a new driver from taking its port. Online tests
