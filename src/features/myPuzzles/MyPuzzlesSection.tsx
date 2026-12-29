@@ -130,6 +130,8 @@ export function MyPuzzlesSection({ tabs, phone = false }: { tabs: ReactNode; pho
   const [puzzles, setPuzzles] = useState<PersonalPuzzle[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [session, setSession] = useState<MySession | null>(null);
+  /** It was not due when it was opened, so this try changes nothing: not even once midnight passes. */
+  const [practice, setPractice] = useState(false);
   const [feedback, setFeedback] = useState<Feedback>("your-turn");
   /** The puzzle as it was recorded after this try (with its next day), or that it could not be. */
   const [recorded, setRecorded] = useState<PersonalPuzzle | "failed" | null>(null);
@@ -149,8 +151,10 @@ export function MyPuzzlesSection({ tabs, phone = false }: { tabs: ReactNode; pho
 
   function open(p: PersonalPuzzle) {
     if (reply.current) clearTimeout(reply.current);
+    const day = localDay(); // the page may have been open since yesterday
     setSession(startSession(p));
-    setToday(localDay()); // the page may have been open since yesterday
+    setPractice(!isDue(p, day));
+    setToday(day);
     setFeedback("your-turn");
     setRecorded(null);
     setHintStep(0);
@@ -199,7 +203,7 @@ export function MyPuzzlesSection({ tabs, phone = false }: { tabs: ReactNode; pho
 
   function finish(s: MySession) {
     setFeedback("done");
-    if (!isDue(s.puzzle, today)) return; // practice: nothing changes
+    if (practice) return; // nothing changes
     const ms = Math.max(0, Math.min(Date.now() - startedAt.current, 86_400_000));
     // Another puzzle may be open by the time the answer comes.
     const show = (saved: PersonalPuzzle | "failed") => {
@@ -334,7 +338,6 @@ export function MyPuzzlesSection({ tabs, phone = false }: { tabs: ReactNode; pho
   const learned = (puzzles ?? []).filter((p) => p.learned).length;
   const nextDue = due.find((p) => p.id !== session?.puzzle.id);
   const soonest = (puzzles ?? []).find((p) => !p.learned && p.dueOn && !isDue(p, today));
-  const practice = session ? !isDue(session.puzzle, today) && recorded === null : false;
   const color = session?.you === "black" ? "Black" : "White";
   const title = session ? puzzleTitle(session.puzzle.kind, session.puzzle.theme) : "";
 

@@ -536,6 +536,31 @@ describe("Puzzles → My puzzles", () => {
       expect(screen.getByTestId("my-puzzle-next")).toHaveTextContent(/^Practice/);
       expect(records(calls)).toEqual([]);
     });
+
+    it("it stays practice, too, when the save of the puzzle before it ends after midnight", async () => {
+      vi.useFakeTimers({ toFake: ["Date"], now: new Date(2026, 11, 28, 23, 59) });
+      const solved = personalPuzzle({ dueOn: "2026-12-28", stage: 3 });
+      let save = (_: PersonalPuzzle_Serialize) => {};
+      const calls = backend([solved, forkPuzzle({ dueOn: "2026-12-29", stage: 3 })], {
+        myPuzzlesRecord: () =>
+          new Promise<PersonalPuzzle_Serialize>((resolve) => {
+            save = resolve;
+          }),
+      });
+      await openMine();
+      await screen.findByTestId("my-puzzle-feedback");
+      playOnBoard("f1", "c4");
+      await userEvent.click(rows()[1] as HTMLElement);
+      expect(screen.getByText("Practice")).toBeInTheDocument();
+      vi.setSystemTime(new Date(2026, 11, 29, 0, 0, 2));
+      await act(async () => save({ ...solved, stage: 4, dueOn: "2027-01-13" }));
+      // The list knows that it is a new day; the puzzle on the board is still practice.
+      await waitFor(() => expect(rows()[1]).toHaveTextContent("due today"));
+      expect(screen.getByText("Practice")).toBeInTheDocument();
+      await userEvent.click(screen.getByRole("button", { name: "Solution" }));
+      expect(screen.getByTestId("my-puzzle-next")).toHaveTextContent(/^Practice/);
+      expect(records(calls)).toHaveLength(1); // the first puzzle's
+    });
   });
 
   it("a move the engine could not check goes back and does not count as wrong", async () => {
