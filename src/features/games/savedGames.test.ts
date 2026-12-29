@@ -601,6 +601,17 @@ describe("autosave", () => {
     }
     const settled = () => vi.waitFor(() => expect(useAutosaveStore.getState().saving).toBe(false));
     const row = { id: "g", onlineGameId: null };
+    /** The next deletion runs until the test lets it fail. */
+    function failingDeletion({ remove }: Pick<Awaited<ReturnType<typeof savingAgain>>, "remove">) {
+      let fail = () => {};
+      remove.mockImplementationOnce(
+        () =>
+          new Promise<boolean>(
+            (_, reject) => (fail = () => reject(new Error("database is locked"))),
+          ) as never,
+      );
+      return () => fail();
+    }
     /** Whatever is still tried: another Retry, and time for it. */
     async function nothingComesBack(rows: Map<string, GameInput>) {
       useAutosaveStore.getState().retryPrevious();
@@ -667,13 +678,7 @@ describe("autosave", () => {
 
     it("a deletion that fails while a rematch is being saved keeps the result that waited", async () => {
       const { save, remove, rows, answer } = await savingAgain();
-      let fail = () => {};
-      remove.mockImplementationOnce(
-        () =>
-          new Promise<boolean>(
-            (_, reject) => (fail = () => reject(new Error("database is locked"))),
-          ) as never,
-      );
+      const fail = failingDeletion({ remove });
       store().resign();
       store().playAgain();
       store().tryMove("d2", "d4");
@@ -696,6 +701,49 @@ describe("autosave", () => {
       await vi.waitFor(() => expect(rows.get("g")?.status).toBe("finished"));
       await vi.waitFor(() => expect(whenDone).toEqual(["finished"]));
       off();
+    });
+
+    it("a deletion that fails: Retry save pressed meanwhile keeps the newest state", async () => {
+      const { save, remove, rows, answer } = await savingAgain();
+      const fail = failingDeletion({ remove });
+      answer.fail(); // 1...e5 could not be saved: Retry save is offered.
+      await settled();
+      const deleted = expect(deleteGame(row)).rejects.toThrow("database is locked");
+      await vi.waitFor(() => expect(remove).toHaveBeenCalledOnce());
+      store().resign(); // Its result waits.
+      useAutosaveStore.getState().retryPrevious();
+      fail();
+      await deleted;
+      await settled();
+      expect(save).toHaveBeenCalledTimes(3);
+      expect(useAutosaveStore.getState()).toMatchObject({ error: null, unsavedPrevious: 0 });
+      expect(rows.get("g")).toMatchObject({ status: "finished", plyCount: 2 });
+    });
+
+    it("a deletion that fails: the game opened again keeps its newer moves", async () => {
+      const { save, remove, rows, answer } = await savingAgain();
+      const fail = failingDeletion({ remove });
+      answer.done();
+      await settled();
+      const kept = record(rows.get("g") as GameInput, "g");
+      const deleted = expect(deleteGame(row)).rejects.toThrow("database is locked");
+      await vi.waitFor(() => expect(remove).toHaveBeenCalledOnce());
+      store().resign(); // Waits, and the rematch's save passes it over.
+      store().playAgain();
+      let rematchSaved = () => {};
+      save.mockImplementationOnce(
+        () => new Promise<string>((resolve) => (rematchSaved = () => resolve("rematch"))),
+      );
+      store().tryMove("d2", "d4");
+      await vi.waitFor(() => expect(save).toHaveBeenCalledTimes(3));
+      fail();
+      await deleted;
+      store().loadGame(fromRecord(kept));
+      store().tryMove("g1", "f3");
+      rematchSaved();
+      await settled();
+      expect(useAutosaveStore.getState()).toMatchObject({ error: null, unsavedPrevious: 0 });
+      expect(rows.get("g")).toMatchObject({ status: "in_progress", plyCount: 3 });
     });
 
     it("asked for twice at once, it is deleted once, and what the first answers counts for both", async () => {

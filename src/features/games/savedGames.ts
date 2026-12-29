@@ -181,7 +181,8 @@ export function startAutosave(deps: AutosaveDeps): () => void {
   useAutosaveStore.setState({
     retryPrevious() {
       if (!active || saving) return;
-      for (const [serial, job] of failed) pending.set(serial, job);
+      // What waits while its game is being deleted is newer than its failed copy.
+      for (const [serial, job] of failed) if (!pending.has(serial)) pending.set(serial, job);
       if (pending.size) void flush();
     },
     discardCurrent() {
@@ -221,11 +222,11 @@ export function startAutosave(deps: AutosaveDeps): () => void {
           const saved = save(toGameInput(job.state, job.engine));
           writing = { id: job.state.savedId, ended: saved.catch(() => {}) };
           const id = await saved;
-          // Only a successful save can supersede an earlier failed copy.
-          // The reopened position may itself fail and be discarded.
-          for (const [other, previous] of failed) {
-            if (other < serial && previous.state.savedId === id) failed.delete(other);
-          }
+          // Only a successful save can supersede an earlier copy of the same game (one that failed,
+          // or was passed over). The reopened position may itself fail and be discarded.
+          for (const jobs of [pending, failed])
+            for (const [other, previous] of jobs)
+              if (other < serial && previous.state.savedId === id) jobs.delete(other);
           // The queued position may predate the ID assigned by this insert.
           const next = pending.get(serial);
           if (next) next.state = { ...next.state, savedId: id };
