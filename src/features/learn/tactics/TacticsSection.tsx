@@ -11,6 +11,7 @@ import { IconBulb, IconCheck, IconEye, IconPlayerTrackNext, IconX } from "@table
 import { useContext, useEffect, useMemo, useState } from "react";
 import { Board, type BoardArrow } from "@/features/board/Board";
 import {
+  type Color,
   checkedColor,
   type Game,
   newGame,
@@ -25,7 +26,7 @@ import { useSettingsStore } from "@/features/settings/settingsStore";
 import { useMoveSounds } from "@/features/sound/useMoveSounds";
 import basics from "../basics/Basics.module.css";
 import learn from "../LearnPage.module.css";
-import { LearnShell, PanelHeader, StepControls, TouchLessons } from "../LearnShell";
+import { FlipButton, LearnShell, PanelHeader, StepControls, TouchLessons, useBoardSide } from "../LearnShell";
 import { isDone, PASS_MARK, progressOf, ROUND_SIZE, score, suggestedTopic } from "./progress";
 import own from "./Tactics.module.css";
 import { firstPly, useTacticsStore } from "./tacticsStore";
@@ -144,8 +145,11 @@ function exampleGame(topic: Topic): Game {
 
 const NO_DESTS = new Map<SquareName, SquareName[]>();
 
+/** The side the example is seen from: the one that makes its first move. */
+const exampleSide = (topic: Topic): Color => positionFromFen(topic.example.fen).turn;
+
 /** The example after `ply` of its moves; before a move to find, a green arrow shows it. */
-function ExampleBoard({ topic, ply }: { topic: Topic; ply: number }) {
+function ExampleBoard({ topic, ply, side }: { topic: Topic; ply: number; side: Color }) {
   const coordinates = useSettingsStore((s) => s.settings.boardCoordinates);
   const game = useMemo(() => exampleGame(topic), [topic]);
   const move = game.moves[ply - 1];
@@ -162,7 +166,7 @@ function ExampleBoard({ topic, ply }: { topic: Topic; ply: number }) {
   return (
     <Board
       fen={fen}
-      orientation={positionFromFen(game.startFen).turn}
+      orientation={side}
       turnColor={pos.turn}
       dests={NO_DESTS}
       lastMove={move ? [move.from, move.to] : undefined}
@@ -198,10 +202,14 @@ function TopicIntro({ topic, part }: { topic: Topic; part: Part }) {
       : at.round > 0
         ? `Solve ${ROUND_SIZE} new puzzles`
         : `Solve ${ROUND_SIZE} puzzles`;
-  const controls = <StepControls ply={ply} total={total} onPly={(p) => tactics().setPly(p)} />;
+  const { side, flip } = useBoardSide(exampleSide(topic), topic.id);
+  // On a phone they share a line with the title, which needs its room.
+  const controls = (
+    <StepControls ply={ply} total={total} onPly={(p) => tactics().setPly(p)} onFlip={flip} short={touch} />
+  );
   return (
     <LearnShell
-      board={<ExampleBoard topic={topic} ply={ply} />}
+      board={<ExampleBoard topic={topic} ply={ply} side={side} />}
       controls={!touch && controls}
       heading={
         <PanelHeader
@@ -361,9 +369,12 @@ function Exercise({
   const returnLabel = view === "result" ? "Return to score" : `Return to puzzle ${current + 1}`;
   const goBack = () => (practice ? retry(null) : tactics().backToIntro());
   const hinted = session?.status === "solved" && session.hinted;
+  const { side, flip } = useBoardSide(session?.you ?? "white", session?.puzzle.id ?? "");
+  const flipButton = <FlipButton onFlip={flip} />;
   return (
     <LearnShell
-      board={<PuzzleBoard play={play} />}
+      board={<PuzzleBoard play={play} orientation={side} />}
+      controls={!touch && flipButton}
       heading={
         <>
           <PanelHeader
@@ -373,9 +384,12 @@ function Exercise({
             }
             onBack={goBack}
             right={
-              <span className={own.counter} data-testid="tactics-counter">
-                {practice ? "Practice" : "Puzzle"} {index + 1} of {total}
-              </span>
+              <>
+                <span className={own.counter} data-testid="tactics-counter">
+                  {practice ? "Practice" : "Puzzle"} {index + 1} of {total}
+                </span>
+                {touch && flipButton}
+              </>
             }
           />
           <RoundBoxes
@@ -464,7 +478,7 @@ function RoundScore({ topic, part }: { topic: Topic; part: Part }) {
     : `${PASS_MARK} are needed to finish the ${noun.one}. The next ${ROUND_SIZE} puzzles are new ones.`;
   return (
     <LearnShell
-      board={<ExampleBoard topic={topic} ply={firstPly(topic)} />}
+      board={<ExampleBoard topic={topic} ply={firstPly(topic)} side={exampleSide(topic)} />}
       heading={
         <>
           <PanelHeader

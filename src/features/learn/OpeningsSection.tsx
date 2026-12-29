@@ -19,19 +19,28 @@ import { useSettingsStore } from "@/features/settings/settingsStore";
 import { useMoveSounds } from "@/features/sound/useMoveSounds";
 import classes from "./LearnPage.module.css";
 import {
+  FlipButton,
   LearnShell,
   Loading,
   PanelHeader,
   ReplayBoard,
   START,
   StepControls,
+  useBoardSide,
   useLoaded,
   useOpenInAnalysis,
   useStepKeys,
 } from "./LearnShell";
 import { useLearnStore } from "./learnStore";
 import { canPractise, expectedMove, type Practice, practiceGame, practiceTurn } from "./openingPractice";
-import { groupFamilies, loadOpenings, type Opening, openingGame, searchOpenings } from "./openings";
+import {
+  groupFamilies,
+  loadOpenings,
+  type Opening,
+  openingGame,
+  openingSide,
+  searchOpenings,
+} from "./openings";
 
 /** The app's book move comes after this pause, so the learner sees their own move land first. */
 export const BOOK_REPLY_MS = 400;
@@ -153,11 +162,13 @@ function OpeningBrowser({ openings }: { openings: readonly Opening[] }) {
 /** The board for practice: the learner moves their side; the book's replies come by themselves. */
 function PracticeBoard({
   practice,
+  orientation,
   sync,
   arrows,
   onMove,
 }: {
   practice: Practice;
+  orientation: Color;
   sync: number;
   arrows: BoardArrow[];
   onMove(from: SquareName, to: SquareName): void;
@@ -171,7 +182,7 @@ function PracticeBoard({
   return (
     <Board
       fen={fen}
-      orientation={practice.color}
+      orientation={orientation}
       turnColor={pos.turn}
       dests={yours ? legalDests(pos) : new Map()}
       lastMove={last ? [last.from, last.to] : undefined}
@@ -188,8 +199,8 @@ function PracticeBoard({
 function OpeningView({ opening }: { opening: Opening }) {
   const line = useMemo(() => openingGame(opening), [opening]);
   const [ply, setPly] = useState(line.moves.length);
-  const [orientation, setOrientation] = useState<Color>("white");
   const practice = useLearnStore((s) => s.practice);
+  const { side, flip } = useBoardSide(practice?.color ?? openingSide(opening), practice?.color ?? "line");
   const [showMove, setShowMove] = useState(false);
   const [promotion, setPromotion] = useState<{ from: SquareName; to: SquareName } | null>(null);
   const [sync, setSync] = useState(0);
@@ -236,19 +247,16 @@ function OpeningView({ opening }: { opening: Opening }) {
     <LearnShell
       board={
         practice ? (
-          <PracticeBoard practice={practice} sync={sync} arrows={arrows} onMove={onMove} />
+          <PracticeBoard practice={practice} orientation={side} sync={sync} arrows={arrows} onMove={onMove} />
         ) : (
-          <ReplayBoard game={line} ply={ply} orientation={orientation} />
+          <ReplayBoard game={line} ply={ply} orientation={side} />
         )
       }
       controls={
-        practice ? undefined : (
-          <StepControls
-            ply={ply}
-            total={line.moves.length}
-            onPly={setPly}
-            onFlip={() => setOrientation((o) => (o === "white" ? "black" : "white"))}
-          />
+        practice ? (
+          <FlipButton onFlip={flip} />
+        ) : (
+          <StepControls ply={ply} total={line.moves.length} onPly={setPly} onFlip={flip} />
         )
       }
       heading={
@@ -329,7 +337,7 @@ function OpeningView({ opening }: { opening: Opening }) {
           size="xs"
           variant="default"
           leftSection={<IconChartLine size={14} />}
-          onClick={() => openInAnalysis(line, shownPly, practice?.color ?? orientation)}
+          onClick={() => openInAnalysis(line, shownPly, side)}
         >
           Analyse
         </Button>

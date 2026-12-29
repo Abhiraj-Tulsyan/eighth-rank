@@ -3,7 +3,7 @@
  * ECO code, name and moves. Browsed by family, the part of the name before
  * the colon ("Sicilian Defense" for "Sicilian Defense: Najdorf Variation").
  */
-import type { Game } from "@/features/game/game";
+import type { Color, Game } from "@/features/game/game";
 import { gameFromPgn } from "@/features/game/pgn";
 import { loadOnce } from "./loadOnce";
 
@@ -93,6 +93,15 @@ export function searchOpenings(openings: readonly Opening[], query: string): Ope
     const name = normalize(o.name);
     return words.every((word) => name.includes(word));
   });
+}
+
+/** Black's own openings: a defence or a countergambit by name, and the few that are neither. */
+const FOR_BLACK =
+  /Defense|Countergambit|^(Benko|Duras|Elephant|Englund|Latvian) Gambit|^Queen's Gambit (Accepted|Declined)|^(Queen's|Slav) Indian/;
+
+/** The side an opening is learned for: it is at the bottom of the board when the opening opens. */
+export function openingSide(opening: Opening): Color {
+  return FOR_BLACK.test(opening.name) ? "black" : "white";
 }
 
 /** The opening's moves as a game from the starting position. */

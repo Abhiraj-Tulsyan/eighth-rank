@@ -47,7 +47,7 @@ export const LESSONS: readonly Lesson[] = [
         text: "The columns of the board are called files, named a to h from White's left. Tap three squares of the e-file.",
         targets: ["e1", "e2", "e3", "e4", "e5", "e6", "e7", "e8"],
         need: 3,
-        wrong: "{square} is on the {file}-file. The e-file is the fifth column from the left.",
+        wrong: "{square} is on the {file}-file. The e-file is the fifth column from White's left.",
         done: "Files run from White's side to Black's side (2.4).",
       },
       {
@@ -90,6 +90,7 @@ export const LESSONS: readonly Lesson[] = [
         kind: "tap",
         fen: EMPTY,
         orientation: "white",
+        fixedSide: true,
         text: "The board is set so that each player has a light square in the near right-hand corner (2.1). You sit on White's side: tap that corner.",
         targets: ["h1"],
         wrong:
@@ -101,6 +102,7 @@ export const LESSONS: readonly Lesson[] = [
         kind: "tap",
         fen: EMPTY,
         orientation: "black",
+        fixedSide: true,
         text: "Now you sit on Black's side, so the board is turned round. Tap your near right-hand corner.",
         targets: ["a8"],
         wrong:
@@ -532,6 +534,7 @@ export const LESSONS: readonly Lesson[] = [
         id: "black",
         kind: "play",
         fen: "8/4p3/8/8/8/8/8/8 b - - 0 1",
+        fixedSide: true,
         text: "Pawns always move towards the other side. You play Black now, with the board turned round: reach the star in one move.",
         goal: { type: "collect", targets: ["e5"] },
         par: 1,

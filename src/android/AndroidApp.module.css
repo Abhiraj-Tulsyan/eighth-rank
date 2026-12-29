@@ -640,7 +640,15 @@
     --reading-space: 185px;
   }
 }
-.app .course [data-board-top] > div:has([data-testid="tactics-topic"], [data-testid="tactics-counter"]) {
+.app
+  .course
+  [data-board-top]
+  > div:has(
+    [data-testid="tactics-topic"],
+    [data-testid="tactics-counter"],
+    [data-testid="basics-lesson"],
+    [data-testid="draws-lesson"]
+  ) {
   gap: 4px;
   padding-inline: 4px;
   font-size: 15px;

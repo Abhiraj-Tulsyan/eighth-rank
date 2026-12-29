@@ -18,7 +18,7 @@ import { useSettingsStore } from "@/features/settings/settingsStore";
 import { playSound } from "@/features/sound/player";
 import { soundForMove } from "@/features/sound/sounds";
 import learn from "../LearnPage.module.css";
-import { LearnShell, PanelHeader, RestartStep, TouchLessons } from "../LearnShell";
+import { FlipButton, LearnShell, PanelHeader, RestartStep, TouchLessons, useBoardSide } from "../LearnShell";
 import vision from "../vision/BoardVision.module.css";
 import classes from "./Basics.module.css";
 import { useBasicsStore } from "./basicsStore";
@@ -32,6 +32,7 @@ import {
   isMultiMove,
   learnerOf,
   needsPromotionChoice,
+  orientationOf,
   type Step,
   type StepState,
 } from "./steps";
@@ -110,7 +111,7 @@ function LessonList() {
 }
 
 /** The step's board: moves, taps, and the marks that explain. */
-function LessonBoard({ step, state }: { step: Step; state: StepState }) {
+function LessonBoard({ step, state, side }: { step: Step; state: StepState; side: Color }) {
   const hint = useBasicsStore((s) => s.hint);
   const sync = useBasicsStore((s) => s.sync);
   const [pending, setPending] = useState<{ from: SquareName; to: SquareName } | null>(null);
@@ -123,7 +124,7 @@ function LessonBoard({ step, state }: { step: Step; state: StepState }) {
     <div className={vision.board}>
       <Board
         fen={view.fen}
-        orientation={view.orientation}
+        orientation={side}
         turnColor={view.turn}
         dests={view.dests}
         lastMove={view.lastMove}
@@ -138,12 +139,7 @@ function LessonBoard({ step, state }: { step: Step; state: StepState }) {
         arrows={view.arrows}
         marked={view.marked}
         footer={
-          <div
-            className={vision.sideStrip}
-            data-side={view.orientation}
-            data-testid="basics-side-strip"
-            aria-hidden
-          />
+          <div className={vision.sideStrip} data-side={side} data-testid="basics-side-strip" aria-hidden />
         }
       />
       <PromotionDialog
@@ -294,11 +290,13 @@ function StepPanel({
   index,
   step,
   state,
+  side,
 }: {
   lesson: Lesson;
   index: number;
   step: Step;
   state: StepState;
+  side: Color;
 }) {
   const touch = useContext(TouchLessons);
   const hint = useBasicsStore((s) => s.hint);
@@ -306,7 +304,6 @@ function StepPanel({
   const done = state.status === "done";
   const last = index === lesson.steps.length - 1;
   const canHint = !done && state.misses >= HINT_AFTER_MISSES && !hint && hintFor(step, state) !== null;
-  const side = step.orientation ?? learnerOf(step);
   const canRestart =
     step.kind !== "choice" && (state.moves > 0 || state.found.length > 0 || state.misses > 0);
   const retry = touch && canRestart && !!state.feedback && !done;
@@ -516,11 +513,14 @@ function LessonPlay({ lesson }: { lesson: Lesson }) {
   useStepSounds(state);
   useReply(state);
   const step = lesson.steps[index];
+  const { side, flip } = useBoardSide(step ? orientationOf(step) : "white", step?.id ?? "");
   if (!step || !state) return null;
+  const flipButton = <FlipButton onFlip={flip} disabled={step.fixedSide} />;
   const number = LESSONS.findIndex((l) => l.id === lesson.id) + 1;
   return (
     <LearnShell
-      board={<LessonBoard step={step} state={state} />}
+      board={<LessonBoard step={step} state={state} side={side} />}
+      controls={!touch && flipButton}
       heading={
         <>
           <PanelHeader
@@ -532,19 +532,22 @@ function LessonPlay({ lesson }: { lesson: Lesson }) {
             backLabel="Back to the lessons"
             onBack={() => basics().openLesson(null)}
             right={
-              !ended && (
-                <span className={vision.counter} data-testid="basics-counter">
-                  {touch && state.status === "done" && (
-                    <IconCircleCheck
-                      size={20}
-                      color="var(--mantine-color-teal-7)"
-                      aria-label="Step complete"
-                      style={{ verticalAlign: "middle", marginRight: 4 }}
-                    />
-                  )}
-                  Step {index + 1} / {lesson.steps.length}
-                </span>
-              )
+              <>
+                {!ended && (
+                  <span className={vision.counter} data-testid="basics-counter">
+                    {touch && state.status === "done" && (
+                      <IconCircleCheck
+                        size={20}
+                        color="var(--mantine-color-teal-7)"
+                        aria-label="Step complete"
+                        style={{ verticalAlign: "middle", marginRight: 4 }}
+                      />
+                    )}
+                    Step {index + 1} / {lesson.steps.length}
+                  </span>
+                )}
+                {touch && flipButton}
+              </>
             }
           />
           <StepDots lesson={lesson} index={ended ? -1 : index} />
@@ -554,7 +557,14 @@ function LessonPlay({ lesson }: { lesson: Lesson }) {
       {ended ? (
         <LessonEnd lesson={lesson} />
       ) : (
-        <StepPanel key={`${lesson.id}-${index}`} lesson={lesson} index={index} step={step} state={state} />
+        <StepPanel
+          key={`${lesson.id}-${index}`}
+          lesson={lesson}
+          index={index}
+          step={step}
+          state={state}
+          side={side}
+        />
       )}
     </LearnShell>
   );

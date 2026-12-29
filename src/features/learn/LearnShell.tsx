@@ -13,6 +13,7 @@ import {
   IconChevronsRight,
   IconRotate,
 } from "@tabler/icons-react";
+import { opposite } from "chessops/util";
 import { createContext, type ReactNode, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { Board } from "@/features/board/Board";
 import {
@@ -120,6 +121,51 @@ export function Loading() {
   );
 }
 
+/**
+ * The side at the bottom of a lesson's board: the learner's own, or the other
+ * one once they flip it. The next `exercise` starts from their own side again.
+ */
+export function useBoardSide(own: Color, exercise: string): { side: Color; flip(): void } {
+  const [flipped, setFlipped] = useState<string | null>(null);
+  const turned = flipped === exercise;
+  return {
+    side: turned ? opposite(own) : own,
+    flip: () => setFlipped(turned ? null : exercise),
+  };
+}
+
+/** Turns the board round: with the step buttons, or alone under a board that has none. */
+export function FlipButton({
+  onFlip,
+  disabled = false,
+  tooltipPosition,
+  ml,
+}: {
+  onFlip(): void;
+  disabled?: boolean;
+  tooltipPosition?: "top" | "bottom";
+  ml?: "sm";
+}) {
+  const touch = useContext(TouchLessons);
+  return (
+    <Tooltip label="Flip board" disabled={touch} openDelay={400} position={tooltipPosition}>
+      <ActionIcon
+        variant="default"
+        size="lg"
+        aria-label="Flip board"
+        disabled={disabled}
+        // Clicked, it does not take the focus: Enter still goes on to the next step.
+        onMouseDown={(e) => e.preventDefault()}
+        onClick={onFlip}
+        ml={ml}
+        style={{ alignSelf: "center", flexShrink: 0 }}
+      >
+        <IconArrowsUpDown size={18} />
+      </ActionIcon>
+    </Tooltip>
+  );
+}
+
 const NO_DESTS = new Map<SquareName, SquareName[]>();
 
 /** The position after the first `ply` moves of `game`, shown on a board nobody can move on. */
@@ -147,12 +193,13 @@ export function ReplayBoard({ game, ply, orientation }: { game: Game; ply: numbe
   );
 }
 
-/** First / back / forward / last, and flip. */
+/** First / back / forward / last, and flip. `short`: a few moves only, so without first and last. */
 export function StepControls({
   ply,
   total,
   onPly,
   onFlip,
+  short = false,
   tooltipPosition,
   children,
 }: {
@@ -160,6 +207,7 @@ export function StepControls({
   total: number;
   onPly(ply: number): void;
   onFlip?: () => void;
+  short?: boolean;
   tooltipPosition?: "top" | "bottom";
   children?: ReactNode;
 }) {
@@ -179,17 +227,11 @@ export function StepControls({
   );
   return (
     <Group gap={children ? 4 : 6} justify="center">
-      {step("First move", <IconChevronsLeft size={18} />, 0, ply <= 0)}
+      {!short && step("First move", <IconChevronsLeft size={18} />, 0, ply <= 0)}
       {step("Back", <IconChevronLeft size={18} />, ply - 1, ply <= 0)}
       {step("Forward", <IconChevronRight size={18} />, ply + 1, ply >= total)}
-      {step("Last move", <IconChevronsRight size={18} />, total, ply >= total)}
-      {onFlip && (
-        <Tooltip label="Flip board" disabled={touch} openDelay={400} position={tooltipPosition}>
-          <ActionIcon variant="default" size="lg" aria-label="Flip board" onClick={onFlip} ml="sm">
-            <IconArrowsUpDown size={18} />
-          </ActionIcon>
-        </Tooltip>
-      )}
+      {!short && step("Last move", <IconChevronsRight size={18} />, total, ply >= total)}
+      {onFlip && <FlipButton onFlip={onFlip} tooltipPosition={tooltipPosition} ml="sm" />}
       {children}
     </Group>
   );

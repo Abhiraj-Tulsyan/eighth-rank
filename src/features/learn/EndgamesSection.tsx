@@ -28,7 +28,7 @@ import {
 } from "./endgameSession";
 import { ENDGAMES, type EndgameGoal } from "./endgames";
 import classes from "./LearnPage.module.css";
-import { LearnShell, PanelHeader, useOpenInAnalysis } from "./LearnShell";
+import { FlipButton, LearnShell, PanelHeader, useBoardSide, useOpenInAnalysis } from "./LearnShell";
 import { bundledEngine, LearnEngine, usePauseWhenHidden } from "./learnEngine";
 import { useLearnStore } from "./learnStore";
 
@@ -90,6 +90,7 @@ function EndgamePlay({ session }: { session: EndgameSession }) {
   const [engineError, setEngineError] = useState<string | null>(null);
   const [promotion, setPromotion] = useState<{ from: SquareName; to: SquareName } | null>(null);
   const [sync, setSync] = useState(0);
+  const { side, flip } = useBoardSide(position.learner, position.id);
   const openInAnalysis = useOpenInAnalysis();
   const engine = useRef<LearnEngine | null>(null);
 
@@ -158,7 +159,7 @@ function EndgamePlay({ session }: { session: EndgameSession }) {
       board={
         <Board
           fen={fen}
-          orientation={position.learner}
+          orientation={side}
           turnColor={pos.turn}
           dests={yours ? legalDests(pos) : new Map()}
           lastMove={last ? [last.from, last.to] : undefined}
@@ -169,6 +170,7 @@ function EndgamePlay({ session }: { session: EndgameSession }) {
           onMove={onMove}
         />
       }
+      controls={<FlipButton onFlip={flip} />}
       heading={
         <PanelHeader
           title={
@@ -232,7 +234,7 @@ function EndgamePlay({ session }: { session: EndgameSession }) {
           size="xs"
           variant="default"
           leftSection={<IconChartLine size={14} />}
-          onClick={() => openInAnalysis(game, game.moves.length, position.learner)}
+          onClick={() => openInAnalysis(game, game.moves.length, side)}
         >
           Analyse
         </Button>
