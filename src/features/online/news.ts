@@ -31,9 +31,10 @@ function offered(s: Session): "draw" | "rematch" | null {
   return offer && offer.by !== s.role ? (end ? "rematch" : "draw") : null;
 }
 
-/** The game ended by what you did yourself: you resigned, or agreed to the friend's draw. */
+/** The game ended by what you did yourself: you aborted it, resigned, or agreed to the friend's draw. */
 function endedByYou(s: Session): boolean {
   const { end } = stampedState(s);
+  if (end?.kind === "aborted") return end.by === s.role;
   if (end?.kind !== "over") return false;
   if (end.outcome.kind === "resignation") return end.outcome.winner !== s.you;
   const accepted = s.log.some((e) => e.sender === s.role && e.body.type === "drawAccept");
@@ -47,7 +48,7 @@ export function newsOf(before: Board, now: Board): News | null {
   if (!old) return before.waiting ? "joined" : null;
   // A game found at the start of the app comes with all its moves at once: they are old.
   if (old.log.length === 0 && s.log.length > 1) return null;
-  if (inProgress(old) && !inProgress(s)) return endedByYou(s) ? null : "over";
+  if (inProgress(old) && !inProgress(s) && !endedByYou(s)) return "over";
   const offer = offered(s);
   if (offer && offer !== offered(old)) return offer;
   return yourMove(now) && !yourMove(before) ? "move" : null;

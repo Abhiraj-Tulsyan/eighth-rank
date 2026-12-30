@@ -9,7 +9,7 @@ import { installOnlineMock, type OnlineHooks } from "@/test/e2e/onlineMock";
 import { oneBoard } from "@/test/onlineOneBoard";
 import { setOnlineBackend } from "./backend";
 import { chime, newsOf, newsWords, stillNews, useOnlineNews } from "./news";
-import { type Board, useOnlineStore } from "./onlineStore";
+import { type Board, type Session, stampedState, useOnlineStore } from "./onlineStore";
 
 const settle = (ms = 10) => new Promise((done) => setTimeout(done, ms));
 const board = () => {
@@ -101,8 +101,20 @@ it("the end you made yourself is no news: you resigned, agreed to a draw, or lef
   await after(() => hooks.friendOffersDraw());
   expect(await after(() => void oneBoard().answerDraw(true))).toEqual([]);
   await start("white");
+  expect(await after(() => void oneBoard().abort())).toEqual([]);
+  expect(board().session && stampedState(board().session as Session).end?.kind).toBe("aborted");
+  await start("white");
   await you("e2", "e4");
   expect(await after(() => void oneBoard().leave())).toEqual([]);
+});
+
+it("the friend's wish for a rematch is told, also when it comes together with the end you made", async () => {
+  await start("white");
+  await you("e2", "e4");
+  const before = board();
+  await after(() => oneBoard().resign());
+  await after(() => hooks.friendOffersRematch());
+  expect(newsOf(before, board())).toBe("rematch");
 });
 
 it("a friend who leaves in the middle of the game", async () => {
