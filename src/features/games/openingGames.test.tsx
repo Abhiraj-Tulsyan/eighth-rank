@@ -572,15 +572,24 @@ describe("in every order", () => {
     };
   }
 
-  it("the board and Games are what the person did last, whatever comes late", async () => {
-    const all = orders();
+  // One test for each first event: thousands of orders take a slow computer too long for a single test.
+  const all = orders();
+  const firsts = [...new Set(all.map(([first]) => first))];
+
+  it("tries thousands of orders", () => {
     expect(all.length).toBeGreaterThan(5_000);
-    const wrong: object[] = [];
-    for (const order of all) {
-      isolate();
-      const [got, want] = [await play(order), expected(order)];
-      if (JSON.stringify(got) !== JSON.stringify(want)) wrong.push({ order: order.join(", "), got, want });
-    }
-    expect(wrong.slice(0, 5)).toEqual([]);
   });
+
+  it.each(firsts)(
+    "%s first: the board and Games are what the person did last, whatever comes late",
+    async (first) => {
+      const wrong: object[] = [];
+      for (const order of all.filter((o) => o[0] === first)) {
+        isolate();
+        const [got, want] = [await play(order), expected(order)];
+        if (JSON.stringify(got) !== JSON.stringify(want)) wrong.push({ order: order.join(", "), got, want });
+      }
+      expect(wrong.slice(0, 5)).toEqual([]);
+    },
+  );
 });
