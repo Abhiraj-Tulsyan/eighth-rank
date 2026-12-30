@@ -1959,10 +1959,13 @@ describe("the small boards (docs/online-multi-game-plan.md §15)", () => {
     await act(async () => router.navigate({ to: "/games" }));
     await friendDoes(() => hooks.friendCalls());
     expect(await screen.findByText("Friend is calling")).toBeInTheDocument();
+    // A move while it rings has its own notice.
+    await friendDoes(() => hooks.friendMove("e7e5"));
+    const moved = await screen.findByRole("button", { name: "Your move against your friend" });
+    expect(screen.getByText("Friend is calling")).toBeInTheDocument();
     await friendDoes(() => hooks.friendHangsUp());
     await waitFor(() => expect(screen.queryByText("Friend is calling")).toBeNull());
-    await friendDoes(() => hooks.friendMove("e7e5"));
-    fireEvent.click(await screen.findByRole("button", { name: "Your move against your friend" }));
+    fireEvent.click(moved);
     await screen.findByTestId("online-game");
     expect(router.state.location.pathname).toBe("/online");
     await waitFor(() => expect(screen.queryByText("Your move against your friend")).toBeNull());

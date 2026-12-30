@@ -8,7 +8,7 @@ import { friendLabel } from "./friendName";
 import { chime, newsWords, useOnlineNews } from "./news";
 import { boardsShown, useOnlineStore } from "./onlineStore";
 
-const noticeId = (id: GameId) => `online-${id}`;
+const noticeId = (id: GameId, call = false) => `online-${call ? "call-" : ""}${id}`;
 
 /**
  * The computer's notices of online boards not on the screen (news.ts), a few seconds at the top right: as
@@ -33,17 +33,18 @@ export function OnlineNews({ pathname }: { pathname: string }) {
   );
 
   const notice = useCallback(
-    (id: GameId, words: string, autoClose: number | false) => {
-      // One a board: the newest takes the place of the one before.
-      notifications.hide(noticeId(id));
+    (id: GameId, words: string, call = false) => {
+      const own = noticeId(id, call);
+      // One a board, and one for its call: the newest takes the place of the one before.
+      notifications.hide(own);
       notifications.show({
-        id: noticeId(id),
+        id: own,
         message: (
           <UnstyledButton
             fz="sm"
             w="100%"
             onClick={() => {
-              notifications.hide(noticeId(id));
+              notifications.hide(own);
               const store = useOnlineStore.getState();
               store.show(id);
               if (store.hidden) void store.returnToGame();
@@ -53,7 +54,8 @@ export function OnlineNews({ pathname }: { pathname: string }) {
             {words}
           </UnstyledButton>
         ),
-        autoClose,
+        // A call as long as it rings (callStore plays the ring).
+        autoClose: call ? false : 4_000,
         position: "top-right",
         style: { width: 210, marginLeft: "auto" },
       });
@@ -67,17 +69,16 @@ export function OnlineNews({ pathname }: { pathname: string }) {
         const board = boards[id];
         if (!board || (onScreen && (id === main || news !== "joined"))) return;
         if (!onScreen) chime();
-        notice(id, newsWords(news, board), 4_000);
+        notice(id, newsWords(news, board));
       },
       [onScreen, notice],
     ),
   );
-  // As long as it rings (callStore plays the ring).
   useEffect(() => {
     if (!call || !caller) return;
-    notice(call, `${caller} is calling`, false);
+    notice(call, `${caller} is calling`, true);
     return () => {
-      notifications.hide(noticeId(call));
+      notifications.hide(noticeId(call, true));
     };
   }, [call, caller, notice]);
   return null;
