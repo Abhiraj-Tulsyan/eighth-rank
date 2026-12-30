@@ -591,8 +591,9 @@ a required update (any check)
   "Restart now". Where the install closes the app (Windows), a game without a clock that was played on
   since the button was pressed stops it too: Settings → Updates says so, and the next press installs
   it (an unfinished game that is only there never does: the last one is back on the board at every
-  start). Each step names the version whose button was pressed:
-  Rust refuses any other than the one on offer (kind "superseded"), and the window then shows that one
+  start, also when it is read only after the button was pressed). Each step names the version whose
+  button was pressed: Rust refuses any other than the one on offer (kind "superseded"), and the
+  window then shows that one
   window ──update_download(version, progress channel)──► Rust:
            1. download the file for this install type, with progress (given
               up when nothing arrives for 60 s, so it never hangs; connecting
