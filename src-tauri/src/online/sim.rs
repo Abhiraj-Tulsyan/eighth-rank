@@ -1375,9 +1375,9 @@ pub struct App {
     chat_told_open: bool,
     /// The games the window has been shown a log of.
     shown_games: std::collections::BTreeSet<u32>,
-    /// For each game, the highest horizon the window was given, and how many of the friend's
-    /// frames were held then (in any life of the app).
-    horizons: BTreeMap<u32, (u64, u64)>,
+    /// For each game, the highest horizon the window was given (in any life of the app), and what
+    /// that was just before each of the friend's frames was here, in their order.
+    horizons: BTreeMap<u32, (u64, Vec<u64>)>,
     /// Impolite rooms: every Started, Log and Ended event the window got, compactly
     /// (`Net::record_event`), the app's life it was recorded in, and the
     /// entries of each game's last Log event in that life.
@@ -2032,7 +2032,7 @@ impl Net {
                 p.view.insert(game, entries.clone());
                 let at = now + 50;
                 self.at(at, Event::Player(app));
-                self.check_horizon(app, game, horizon);
+                self.check_horizon(app, game, horizon.filter(|_| settled));
                 self.check_boards(app, game, &entries, friend_board.as_ref());
                 if self.apps[app].session.is_none() {
                     return; // crashed while saying so
@@ -2162,27 +2162,32 @@ impl Net {
         }
     }
 
-    /// A horizon given to a window is a promise: every friend's frame stamped at or before it is
-    /// held (`Session::horizon`). So a frame that comes later is stamped later (#78): otherwise a
-    /// result already final could still change.
+    /// A horizon given to a window with a settled log is a promise (`Session::horizon`): a frame of
+    /// the friend's that is not here yet will be placed no earlier (#78). A flag falls, and a result
+    /// is final, only before the horizon, so a frame placed there later would change it. The place
+    /// is the one the window goes by (`GameLog::effective`), not the relay's own stamp: a frame whose
+    /// first copy was lost is stamped again, later than those sent after it.
+    ///
+    /// With many times the usual faults this still finds the known case of #149 (2).
     fn check_horizon(&mut self, app: usize, game: u32, horizon: Option<u64>) {
         let a = &mut self.apps[app];
         let Some(log) = a.session.as_ref().and_then(|s| s.log(game)) else {
             return;
         };
-        let (given, held) = a.horizons.entry(game).or_default();
-        let broken = log
-            .peer
-            .iter()
-            .find(|e| e.seq > *held && e.stamp <= *given)
-            .map(|e| (e.seq, e.stamp, *given));
+        let (given, before) = a.horizons.entry(game).or_default();
+        if before.len() < log.peer.len() {
+            before.resize(log.peer.len(), *given);
+        }
         *given = horizon.unwrap_or(0).max(*given);
-        *held = log.recv_upto().max(*held);
-        if let Some((seq, stamp, given)) = broken
+        let placed = log.effective().1.into_iter().zip(before);
+        let broken = (1..)
+            .zip(placed)
+            .find_map(|(seq, (at, before))| Some((seq, at.filter(|at| *at < *before)?, *before)));
+        if let Some((seq, at, given)) = broken
             && self.faults.in_order()
         {
             self.fail(&format!(
-                "app {app}: the friend's {game}/{seq}, stamped {stamp}, came after the horizon {given} was given"
+                "app {app}: the friend's {game}/{seq}, placed at {at}, came after the horizon {given} was given"
             ));
         }
     }
@@ -2791,6 +2796,17 @@ impl Net {
 
     fn step(&mut self, event: Event) {
         let now = self.now;
+        // On a line that stays open while the app sleeps, nothing is lost: it comes on waking.
+        // (On one that was cut, `input` drops it.)
+        if let Event::ToAppBinary(app, conn, _) | Event::ToAppText(app, conn, _) = event
+            && self.apps[app].asleep_until > now
+            && self
+                .fifo
+                .get(&(conn, false))
+                .is_none_or(|t| *t < u64::MAX / 2)
+        {
+            return self.at(self.apps[app].asleep_until, event);
+        }
         match event {
             Event::Open {
                 app,

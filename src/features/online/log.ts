@@ -210,8 +210,8 @@ export interface OnlineGameState {
  * horizon"), as this app (`me`) holds it:
  * - `settled`: every stamp is final (none missing, none waiting for the
  *   friend's app to confirm it);
- * - `horizon`: every message of the friend stamped at or before it is in the
- *   log; null when nothing can be promised yet.
+ * - `horizon`: every message of the friend placed before it is in the log (one
+ *   at that very moment may still come); null when nothing can be promised yet.
  */
 export interface Evidence {
   me: Seat;

@@ -2659,6 +2659,36 @@ fn a_rematchs_chat_never_overtakes_the_last_games() {
     }
 }
 
+/// While the friend is away, what the last game's chat still waits for must not use up the sending:
+/// a move goes out at once.
+#[test]
+fn old_chat_frames_never_hold_up_a_move_while_the_friend_is_away() {
+    let mut net = Net::started(3, (30, 30));
+    net.open_chat_now();
+    net.send_now(1, OnlineMessage::Resign).unwrap();
+    net.run_for(1_000);
+    net.send_now(1, OnlineMessage::RematchOffer).unwrap();
+    net.run_for(2_000);
+    net.cut_now(1, 100, 600_000);
+    net.sleep_now(1, 600_000);
+    net.run_for(3_000);
+    for text in ["one", "two", "three", "four"] {
+        net.send_now(0, chat(text)).unwrap();
+        net.run_for(1_500);
+    }
+    net.chat_press(0, ChatAction::End).unwrap();
+    net.send_now(0, OnlineMessage::RematchAccept).unwrap();
+    net.run_for(1_000);
+    for press in [ChatAction::Invite, ChatAction::Cancel].repeat(2) {
+        net.chat_press(0, press).unwrap();
+        net.run_for(300);
+    }
+    let seq = net.send_now(0, mv(0)).unwrap().seq;
+    net.run_for(1_000);
+    let log = net.apps[0].session.as_ref().unwrap().log(2).unwrap();
+    assert!(log.own(seq).unwrap().receipt_stamp.is_some());
+}
+
 #[test]
 fn a_restarted_app_is_still_in_the_same_chat_and_an_invitation_keeps_its_deadline() {
     let mut net = Net::started(45, (30, 30));
