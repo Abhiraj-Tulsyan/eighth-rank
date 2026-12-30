@@ -367,6 +367,7 @@ export function PhoneSettings({
         {open ? (
           <>
             <Button
+              data-back
               variant="subtle"
               leftSection={<IconChevronLeft size={18} />}
               onClick={() => setSection(null)}

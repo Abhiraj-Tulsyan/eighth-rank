@@ -104,7 +104,7 @@ export function PanelHeader({
 }) {
   return (
     <div className={classes.header}>
-      <ActionIcon variant="subtle" color="gray" aria-label={backLabel} onClick={onBack}>
+      <ActionIcon data-back variant="subtle" color="gray" aria-label={backLabel} onClick={onBack}>
         <IconArrowLeft size={18} />
       </ActionIcon>
       <div className={classes.headerTitle}>{title}</div>

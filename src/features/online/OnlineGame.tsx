@@ -1317,7 +1317,7 @@ function LockedInvitation({
       {incoming && <Text fw={600}>{incoming}</Text>}
       <Text size="sm">{lockedMessage}</Text>
       <Group justify="flex-end">
-        <Button variant="subtle" color="gray" onClick={close}>
+        <Button data-back variant="subtle" color="gray" onClick={close}>
           Close
         </Button>
         {incoming && (
@@ -1365,7 +1365,7 @@ function PhoneDialog({
 
 function BackButton({ label, close }: { label: string; close: () => void }) {
   return (
-    <ActionIcon aria-label={label} onClick={close} variant="subtle" color="gray" size={48}>
+    <ActionIcon data-back aria-label={label} onClick={close} variant="subtle" color="gray" size={48}>
       <IconArrowLeft size={18} />
     </ActionIcon>
   );

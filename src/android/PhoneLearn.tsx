@@ -76,7 +76,7 @@ export function PhoneLearn() {
     );
   return (
     <div className={classes.course}>
-      <button type="button" aria-label="Back to Learn" onClick={() => setSection(null)}>
+      <button type="button" data-back aria-label="Back to Learn" onClick={() => setSection(null)}>
         <IconArrowLeft size={20} />
         {LEARN_SECTIONS.find((s) => s.id === section)?.label}
       </button>

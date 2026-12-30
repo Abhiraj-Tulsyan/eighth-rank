@@ -167,7 +167,7 @@ function Unsaved() {
           <Button onClick={() => void updatePhone()}>Update</Button>
         </>
       )}
-      <Button variant="default" onClick={close}>
+      <Button data-back variant="default" onClick={close}>
         Close
       </Button>
     </Stack>
@@ -183,7 +183,7 @@ function Steps({ step }: { step: Step }) {
           <Loader size="xs" />
           <Text size="sm">Looking for the newest version…</Text>
         </Group>
-        <Button variant="default" onClick={cancel}>
+        <Button data-back variant="default" onClick={cancel}>
           Cancel
         </Button>
       </Stack>
@@ -196,7 +196,7 @@ function Steps({ step }: { step: Step }) {
           <span style={{ whiteSpace: "nowrap" }}>Wi-Fi</span> is best. Keep 8th Rank open.
         </Text>
         <Progress value={step.percent} aria-label="Downloaded" />
-        <Button variant="default" onClick={cancel}>
+        <Button data-back variant="default" onClick={cancel}>
           Cancel
         </Button>
       </Stack>
@@ -213,7 +213,7 @@ function Steps({ step }: { step: Step }) {
             Show Android's question
           </Button>
         )}
-        <Button variant="default" onClick={close}>
+        <Button data-back variant="default" onClick={close}>
           Close
         </Button>
       </Stack>
@@ -233,7 +233,7 @@ function Steps({ step }: { step: Step }) {
           )}
         </>
       )}
-      <Button variant="default" onClick={close}>
+      <Button data-back variant="default" onClick={close}>
         Close
       </Button>
     </Stack>

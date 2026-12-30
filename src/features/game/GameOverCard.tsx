@@ -86,7 +86,7 @@ export function GameOverCard({
       aria-labelledby="game-over-title"
       data-testid="game-over"
     >
-      <CloseButton className={classes.close} size="sm" aria-label="Close" onClick={onClose} />
+      <CloseButton data-back className={classes.close} size="sm" aria-label="Close" onClick={onClose} />
       <Title order={2} id="game-over-title" ta="center" className={classes.title}>
         {text.title}
       </Title>

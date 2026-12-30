@@ -26,6 +26,38 @@ export async function open(page: Page, settings: [string, string][] = [], path =
   await expect(page.getByRole("dialog")).toHaveCount(0);
 }
 
+/** The names of buttons and windows. */
+export type Name = string | RegExp;
+export const press = async (page: Page, ...names: Name[]) => {
+  for (const name of names) await page.getByRole("button", { name, exact: true }).click();
+};
+export const tab = (page: Page, name: string) =>
+  page.getByRole("navigation", { name: "Main" }).getByRole("button", { name });
+export const onTab = (page: Page, name: string) =>
+  expect(tab(page, name)).toHaveAttribute("aria-current", "page");
+export const box = (page: Page, name: Name) => page.getByRole("dialog", { name });
+
+/** The friend (or the network) on the online game made last. */
+export const friend = (page: Page, hook: string, ...args: unknown[]) =>
+  page.evaluate(
+    ([name, list]) => {
+      const hooks = window.__eighthRankE2e?.online as unknown as Record<string, (...a: unknown[]) => void>;
+      hooks[name as string]?.(...(list as unknown[]));
+    },
+    [hook, args] as const,
+  );
+
+/** A game with a friend who joined; you play White. */
+export async function onlineGame(page: Page) {
+  await page.getByTestId("online-open").click();
+  const dialog = box(page, "Play a friend online");
+  await dialog.getByText("White", { exact: true }).click();
+  await dialog.getByRole("button", { name: "Create game" }).click();
+  await expect(dialog.getByTestId("online-code-text")).toBeVisible();
+  await friend(page, "friendJoins");
+  await expect(dialog).toHaveCount(0);
+}
+
 /** Visible text inside `selector` that is cut, on two lines, or outside the screen. */
 export function problems(page: Page, selector: string, oneLine: string[] = []) {
   return page.locator(selector).evaluate((box, single) => {

@@ -1006,6 +1006,7 @@ export function AndroidApp() {
                 type="button"
                 key={name}
                 aria-current={name === page ? "page" : undefined}
+                data-back={(name === "Play" && page !== "Play") || undefined}
                 onClick={() => {
                   setGamesStart("computer");
                   setPage(name);

@@ -59,6 +59,26 @@ analysis screen, local game database, puzzle practice and all seven Learn sectio
 It has its own navigation and layout. Its debug package is
 `org.eighthrank.chess.debug`. The preview uses a light theme.
 
+## The Back button
+
+Android's Back (the button or the swipe) does what the button on the screen that goes back does.
+[back.ts](../src/android/back.ts) decides, in this order:
+
+1. an open menu or list closes;
+2. the window on top closes, as with its X or its Cancel. A question about losing work is then
+   answered with no;
+3. a page goes one step up: a lesson to its list, the list to Learn, a part of Settings to Settings;
+4. any other tab goes to Play;
+5. on Play with nothing open the app goes to the background, as with Home (`leave_app` in
+   `src-tauri/src/android.rs`). It is not closed: a game, a call or a session goes on.
+
+A window without an X or a Cancel stays (the question at the first start, a report being sent).
+Android closes its keyboard first by itself.
+
+A new window needs nothing for this as long as it has Mantine's X. The page's own way back, and the
+Cancel of a window without an X or whose X would not do, are marked with `data-back`. Add every new
+window, menu and page to `e2e/android/back.spec.ts`.
+
 ## Build on Linux x86-64
 
 Use the project's Node, pnpm and Rust versions. Install JDK 21, the Android
