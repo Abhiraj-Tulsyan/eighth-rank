@@ -13,7 +13,7 @@ it.skipIf(process.platform !== "linux")("a smoke case that hangs ends the run wi
   mkdirSync(bin);
   const fake = (name: string, text: string) =>
     writeFileSync(join(bin, name), `#!/bin/sh\n${text}\n`, { mode: 0o755 });
-  fake("avdmanager", "");
+  fake("avdmanager", "cat > /dev/null"); // it is asked a question: an answer nobody reads breaks the pipe
   fake("emulator", "exec sleep 60");
   fake(
     "adb",
