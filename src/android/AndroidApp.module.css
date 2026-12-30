@@ -716,6 +716,19 @@
     gap: 6px;
   }
 }
+@container (height < 700px) {
+  /* A drill's verdict and the answer share a line, so that two lines of reason
+     and Next fit below the board as well. */
+  .course [data-testid="vision-feedback"] {
+    flex-flow: wrap;
+    align-items: center;
+    gap: 2px 12px;
+    padding-block: 4px;
+  }
+  .course [data-testid="vision-sentence"] {
+    width: 100%;
+  }
+}
 .course [data-board-panel] [data-opening-actions] {
   flex-direction: row;
   padding: 8px;
@@ -1209,23 +1222,30 @@
   font-size: 18px;
   padding: 2px 6px;
 }
-/* Keep replay controls, moves and actions in three rows above navigation. */
+/* Three rows above navigation: the result and the replay controls, the moves and the rating, the
+   actions. With a row of its own the result pushed "Next puzzle" behind the navigation. */
 .app [data-board-page="puzzles"] [data-board-panel] > div:has([data-testid="puzzle-steps"]) {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-columns: minmax(0, 1fr) auto auto;
   align-items: center;
   gap: 4px;
   padding-block: 4px;
 }
-.app
-  [data-board-page="puzzles"]
-  :is([data-puzzle-actions], [data-testid="move-strip"], [data-testid="puzzle-feedback"]) {
-  grid-column: 1 / -1;
+.app [data-board-page="puzzles"] div:has(> [data-testid="puzzle-steps"]) > [data-testid="puzzle-feedback"] {
+  line-height: 1.3;
+}
+.app [data-board-page="puzzles"] [data-testid="puzzle-steps"] > :last-child {
+  grid-column: 2 / -1;
+  gap: 2px;
+}
+.app [data-board-page="puzzles"] [data-testid="move-strip"] {
+  grid-column: 1 / 3;
 }
 .app [data-board-page="puzzles"] [data-puzzle-info] {
-  order: 0;
+  order: 1;
 }
 .app [data-board-page="puzzles"] [data-puzzle-actions] {
+  grid-column: 1 / -1;
   order: 2;
 }
 @container (height < 700px) {

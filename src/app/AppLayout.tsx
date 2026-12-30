@@ -1,4 +1,5 @@
 import { AppShell, Badge, Group, Image, NavLink, ScrollArea, Text } from "@mantine/core";
+import { useWindowEvent } from "@mantine/hooks";
 import {
   IconBulb,
   IconChalkboard,
@@ -109,11 +110,13 @@ function LearnNav({ pathname, icon }: { pathname: string; icon: ReactNode }) {
   const { "aria-current": _current, ...link } = useLinkProps({ to: target });
   const sectionsId = useId();
   const sections = useRef<HTMLDivElement>(null);
-  // The section opened is in view, also when the menu is taller than the window.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: again for each section opened
-  useEffect(() => {
+  // The section opened is in view, also when the menu is taller than the window, or becomes so.
+  const show = () => {
     sections.current?.querySelector("[data-active]")?.scrollIntoView({ block: "nearest" });
-  }, [pathname]);
+  };
+  // biome-ignore lint/correctness/useExhaustiveDependencies: again for each section opened
+  useEffect(show, [pathname]);
+  useWindowEvent("resize", show);
   return (
     <>
       <NavLink

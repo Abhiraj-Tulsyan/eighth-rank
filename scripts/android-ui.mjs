@@ -302,7 +302,7 @@ await exercise("centered Play, tap, drag, history and restore", async ({ p, rest
   await click("Games");
   // Games opens on Computer: a game with a friend here is under Local Friend.
   await click("Local Friend");
-  await expect(p.getByText(/3 moves/)).toBeVisible();
+  await expect(p.getByText(/· 2 moves/)).toBeVisible();
   await shot(p, "04-games");
   const reopened = await restart();
   await expect(reopened.getByTestId("move-strip")).toBeEmpty();
@@ -885,7 +885,7 @@ await exercise("Play uses spare room above the four choices", async ({ p, button
   await p.getByText("White", { exact: true }).click();
   await click("Start game");
   await click("Computer settings");
-  await p.getByRole("switch", { name: "Engine lines", exact: true }).click();
+  await p.getByRole("switch", { name: "Engine lines" }).click();
   await click("Done");
   await expect(p.getByTestId("engine-line").first()).toBeVisible({ timeout: 30000 });
   await expect(logo).toBeHidden();
@@ -1112,7 +1112,7 @@ await exercise("puzzle hints, reveal and send to Analysis", async ({ p, click, b
   ]);
   await expect(p.locator('svg.cg-shapes line[stroke="#f5c400"]')).toHaveCount(1);
   await expect(p.getByTestId("puzzle-last-move")).toHaveCount(0);
-  await expect(p.getByText(/Your turn: find the best move/)).toHaveCount(0);
+  await expect(p.getByTestId("puzzle-feedback")).toHaveText(/^(White|Black) to move: find the best move$/);
   const skip = button("Skip puzzle");
   await expect(skip.locator("svg")).toBeVisible();
   await expect(skip).toBeInViewport({ ratio: 0.98 });

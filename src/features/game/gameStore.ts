@@ -105,8 +105,9 @@ interface GameStore {
   gameSerial: number;
   /**
    * Counts what is done on the board: a move, a take-back, a resignation, a draw offer or its
-   * answer, another game. Not the computer's moves, nor a flag that falls. A saved game still being
-   * read is for the board as it was when it was asked for (`askForBoard`, deleteGame.ts).
+   * answer, another game. Not the computer's moves, a flag that falls, nor the last game that is back
+   * at the start. A saved game still being read is for the board as it was when it was asked for
+   * (`askForBoard`, deleteGame.ts).
    */
   acts: number;
   thinking: boolean;

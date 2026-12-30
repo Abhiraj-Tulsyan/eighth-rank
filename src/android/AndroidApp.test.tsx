@@ -215,6 +215,25 @@ it.each(["Friend", "Computer"])(
   },
 );
 
+it("the unfinished game on Home says how many whole moves it has", async () => {
+  const store = useGameStore.getState();
+  store.startFriendGame({ timeControl: null, turnBoard: false });
+  store.tryMove("e2", "e4");
+  store.tryMove("e7", "e5");
+  store.tryMove("g1", "f3");
+  const record = { ...toGameInput(useGameStore.getState(), ""), id: "existing", updatedAt: 456 };
+  store.newBoard();
+  mockCommands({
+    settingsGetAll: () => [],
+    enginesList: () => [],
+    gamesLatestUnfinished: () => record as never,
+  });
+  renderWithMantine(<AndroidApp />);
+  await screen.findByText("White to move");
+  fireEvent.click(screen.getByRole("button", { name: "Friend" }));
+  expect(await screen.findByText(/ · 2 moves$/)).toBeInTheDocument();
+});
+
 it.each(["Computer", "Friend"])("asks before leaving a new %s game with no moves", async (mode) => {
   const save = vi.fn(() => "unused");
   mockCommands({ settingsGetAll: () => [], enginesList: () => [], gamesSave: save });
@@ -1402,6 +1421,15 @@ it("Settings checks for an update, then rechecks before it installs one", async 
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   // The button is still there to try again.
   expect(screen.getByRole("button", { name: "Update" })).toBeEnabled();
+});
+
+it("Settings, Analysis says that Engine lines is for games, not for the Analysis page", async () => {
+  mockCommands({ settingsGetAll: () => [], enginesList: () => [] });
+  renderWithMantine(<PhoneSettings showChesscomGames={() => undefined} />);
+  fireEvent.click(screen.getByRole("button", { name: /^Analysis/ }));
+  expect(await screen.findByRole("switch", { name: /^Engine lines/ })).toHaveAccessibleName(
+    /Only in games against the computer/,
+  );
 });
 
 it("Settings says when it could not check for an update, and checks again", async () => {

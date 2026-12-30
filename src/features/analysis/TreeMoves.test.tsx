@@ -1,6 +1,6 @@
 import { screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { renderWithMantine } from "@/test/render";
 import { TreeMoves } from "./TreeMoves";
 import { newTree, play, playLine, ROOT } from "./tree";
@@ -120,4 +120,27 @@ it("keeps the selected phone explanation separate from the scrollable moves and 
   expect(screen.getByText("c5")).toBeEnabled();
   rerender(<TreeMoves {...props} current="e2e4" />);
   expect(screen.queryByTestId("coach")).toBeNull();
+});
+
+it("keeps the shown move in view in the phone's line when marks widen it, but not once it was scrolled by hand", () => {
+  // jsdom lays nothing out: each scroll to the move is counted, and moves the line a little further.
+  const strip = () => screen.getByLabelText("Moves").parentElement as HTMLElement;
+  const toMove = vi.fn(() => {
+    strip().scrollLeft += 100;
+  });
+  HTMLElement.prototype.scrollIntoView = toMove;
+  onTestFinished(() => void Reflect.deleteProperty(HTMLElement.prototype, "scrollIntoView"));
+  const marked = (n: number) => (id: string) => (id.split(" ").length <= n ? ("good" as const) : null);
+  const props = { phone: true, tree: exampleTree(), onSelect: vi.fn() };
+  const { rerender } = renderWithMantine(<TreeMoves {...props} current="e2e4 e7e5" qualityOf={marked(0)} />);
+  toMove.mockClear();
+  rerender(<TreeMoves {...props} current="e2e4 e7e5" qualityOf={marked(1)} />);
+  expect(toMove).toHaveBeenCalled(); // a mark came: the move is put back in view
+  strip().scrollLeft = 20; // by hand
+  toMove.mockClear();
+  rerender(<TreeMoves {...props} current="e2e4 e7e5" qualityOf={marked(2)} />);
+  expect(toMove).not.toHaveBeenCalled();
+  expect(strip().scrollLeft).toBe(20);
+  rerender(<TreeMoves {...props} current="e2e4" qualityOf={marked(2)} />);
+  expect(toMove).toHaveBeenCalled(); // another move is shown: it comes into view as ever
 });

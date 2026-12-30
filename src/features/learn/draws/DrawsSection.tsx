@@ -38,7 +38,15 @@ import { isFinished, stepsDone, suggestedLesson } from "../basics/progress";
 import { stepBoard } from "../basics/stepBoard";
 import { type ChoiceStep, HINT_AFTER_MISSES, hintFor, type StepState } from "../basics/steps";
 import learn from "../LearnPage.module.css";
-import { FlipButton, LearnShell, PanelHeader, RestartStep, TouchLessons, useBoardSide } from "../LearnShell";
+import {
+  FlipButton,
+  LearnShell,
+  PanelHeader,
+  RestartStep,
+  TouchLessons,
+  useAnswerInView,
+  useBoardSide,
+} from "../LearnShell";
 import { bundledEngine, LearnEngine, usePauseWhenHidden } from "../learnEngine";
 import vision from "../vision/BoardVision.module.css";
 import css from "./Draws.module.css";
@@ -305,7 +313,7 @@ function HoldPanel({
     state.status !== "done" && state.misses >= HINT_AFTER_MISSES && !hint && hintFor(asPlay, state) !== null;
   return (
     <>
-      <div role="status" aria-live="polite">
+      <div role="status" aria-live="polite" data-reason="">
         {f?.kind === "done" && (
           <Verdict kind="holds" title={review?.title ?? "Stockfish: still a draw"}>
             <Text size="sm" data-testid="draws-explanation">
@@ -347,7 +355,7 @@ function QuestionPanel({ step, state }: { step: DrawStep & { kind: "question" };
   return (
     <>
       <Choices step={asChoice} state={state} />
-      <div role="status" aria-live="polite">
+      <div role="status" aria-live="polite" data-reason="">
         {f && (
           <Verdict
             kind={f.kind === "done" ? "right" : "wrong"}
@@ -616,11 +624,18 @@ function PracticePanel({
           ? `Held for ${played} ${played === 1 ? "move" : "moves"}.`
           : `Your moves: ${played} of ${step.moves}`}
       </Text>
-      <div role="status" aria-live="polite">
+      <div role="status" aria-live="polite" data-reason="">
         <PracticeVerdict session={session} />
       </div>
       {session.status === "held" && (
-        <Alert color="teal" variant="light" py="xs" data-testid="draws-practice-result" data-status="held">
+        <Alert
+          color="teal"
+          variant="light"
+          py="xs"
+          data-testid="draws-practice-result"
+          data-status="held"
+          data-reason=""
+        >
           <Text size="sm" fw={600}>
             Draw held
             {session.outcome
@@ -630,7 +645,14 @@ function PracticePanel({
         </Alert>
       )}
       {session.status === "lost" && session.last?.holds !== false && (
-        <Alert color="red" variant="light" py="xs" data-testid="draws-practice-result" data-status="lost">
+        <Alert
+          color="red"
+          variant="light"
+          py="xs"
+          data-testid="draws-practice-result"
+          data-status="lost"
+          data-reason=""
+        >
           <Text size="sm" fw={600}>
             Lost{session.outcome ? ` · ${outcomeReason(session.outcome)}` : ""}
           </Text>
@@ -645,7 +667,7 @@ function PracticePanel({
         </Group>
       )}
       <MoveList game={session.game} />
-      <Group gap="xs">
+      <Group gap="xs" data-go-on={session.status === "playing" ? undefined : ""}>
         {session.status === "lost" && session.last?.holds === false && (
           <Button leftSection={<IconArrowBack size={16} />} onClick={() => draws().takeBack()}>
             Take back
@@ -672,15 +694,22 @@ function StepPanel({ lesson, index, step }: { lesson: DrawLesson; index: number;
   const state = useDrawsStore((s) => s.step);
   const practice = useDrawsStore((s) => s.practice);
   const trial = useDrawsStore((s) => s.trial);
+  const review = useDrawsStore((s) => s.review);
   const last = index === lesson.steps.length - 1;
   const done = step.kind === "read" || state?.status === "done";
   const side = learnerOf(step.fen);
   const touch = useContext(TouchLessons);
   const canRestart = step.kind === "hold" && !!state && state.misses > 0 && state.status !== "done";
   const retry = touch && canRestart && !!state.feedback;
+  const reason = state?.feedback
+    ? `${state.status} ${state.misses} ${review?.title}`
+    : practice && (practice.last || practice.status !== "playing")
+      ? `${practice.game.moves.length} ${practice.last?.preferredText}`
+      : null;
+  const panel = useAnswerInView(reason);
   const hold = step.kind === "hold" && state && <HoldPanel step={step} state={state} restart={retry} />;
   return (
-    <ScrollArea key={retry ? state.misses : 0} className={vision.scroll} type="auto">
+    <ScrollArea key={retry ? state.misses : 0} className={vision.scroll} type="auto" viewportRef={panel}>
       <div className={vision.section} data-draw-step={step.kind}>
         {retry && hold}
         <Group gap="xs" justify="space-between" wrap="nowrap">
@@ -702,7 +731,7 @@ function StepPanel({ lesson, index, step }: { lesson: DrawLesson; index: number;
         <EngineError />
         <SaveError />
         {step.kind !== "practice" && (
-          <Group gap="xs" data-draw-actions="">
+          <Group gap="xs" data-draw-actions="" data-go-on={state?.status === "done" ? "" : undefined}>
             {canRestart && !retry && (
               <Button
                 variant="default"

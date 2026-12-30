@@ -237,7 +237,7 @@ function ResumeMatch({ opponent, onResume }: { opponent: "computer" | "friend"; 
       </Text>
     );
   if (!match) return null;
-  const count = match.moves;
+  const count = Math.ceil(match.moves / 2);
   return (
     <Group justify="space-between" wrap="nowrap" gap="xs">
       <div>

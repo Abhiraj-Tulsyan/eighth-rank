@@ -29,6 +29,18 @@
   border-right: 0;
 }
 
+/* The button that goes on after an answer, or its row of buttons (useAnswerInView).
+   In the panel's colour around it, so that a long reason scrolls away under it. */
+.panel [data-go-on] {
+  position: sticky;
+  bottom: 4px;
+  box-shadow: 0 0 0 4px var(--mantine-color-body);
+}
+
+.panel div[data-go-on] {
+  background: var(--mantine-color-body);
+}
+
 .header {
   flex-shrink: 0;
   display: flex;

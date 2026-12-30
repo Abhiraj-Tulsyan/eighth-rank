@@ -23,3 +23,11 @@ body,
 .cg-wrap coords.ranks {
   top: max(-20px, 1px - 4.875%);
 }
+
+/* The box that holds the notices is wider and longer than they are: only a notice itself takes a press. */
+.mantine-Notifications-root {
+  pointer-events: none;
+}
+.mantine-Notifications-notification {
+  pointer-events: auto;
+}

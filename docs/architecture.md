@@ -493,6 +493,14 @@ lesson's heading; the next exercise starts from the learner's side again. It tou
 the position nor the progress. A Basics step that is about the board's own direction
 (`fixedSide`) keeps its board, and Board vision has its own choice, "Board seen from".
 
+## Learn: after an answer
+
+The reason and the button that goes on are in view, also on a short phone and with large text
+(`useAnswerInView` in `LearnShell.tsx`). The panel scrolls, never the board: the reason is marked
+`data-reason`, and the button, `data-go-on`, stays at the bottom of the panel while a long reason
+is read. A new lesson step or section with answers uses the same hook and marks. In Tactics,
+Openings and Endgames both have a fixed place, so nothing scrolls there.
+
 ## Learn: Board vision
 
 - **Pure modules, one board.** `src/features/learn/vision/` holds the drills as pure,
@@ -583,8 +591,9 @@ a required update (any check)
   "Restart now". Where the install closes the app (Windows), a game without a clock that was played on
   since the button was pressed stops it too: Settings → Updates says so, and the next press installs
   it (an unfinished game that is only there never does: the last one is back on the board at every
-  start). Each step names the version whose button was pressed:
-  Rust refuses any other than the one on offer (kind "superseded"), and the window then shows that one
+  start, also when it is read only after the button was pressed). Each step names the version whose
+  button was pressed: Rust refuses any other than the one on offer (kind "superseded"), and the
+  window then shows that one
   window ──update_download(version, progress channel)──► Rust:
            1. download the file for this install type, with progress (given
               up when nothing arrives for 60 s, so it never hangs; connecting

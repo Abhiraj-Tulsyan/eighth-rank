@@ -54,6 +54,28 @@ async function endNotSaved(before = async () => {}) {
 }
 const list = () => renderWithMantine(<SavedGames onOpen={() => {}} onSettings={() => {}} start="online" />);
 
+it("counts whole moves, as a Chess.com game in the same place does", async () => {
+  const rows = [2, 3, 20].map((plyCount) => ({
+    id: `${plyCount}`,
+    white: "White",
+    black: `Black ${plyCount}`,
+    result: "*",
+    plyCount,
+    status: "in_progress",
+    mode: "vs_friend",
+    online: false,
+    updatedAt: 0,
+  }));
+  mockCommands({ settingsSet: () => null, gamesList: () => rows as never });
+  list();
+  await screen.findByText(/vs Black 20/);
+  expect(screen.getAllByText(/ · \d+ moves?$/).map((line) => line.textContent?.split(" · ")[1])).toEqual([
+    "1 move",
+    "2 moves",
+    "10 moves",
+  ]);
+});
+
 it("a deleted online game does not come back with its rematch's next move", async () => {
   const { rows, disk, hooks, stop } = await endNotSaved();
   const [first] = rows.keys();

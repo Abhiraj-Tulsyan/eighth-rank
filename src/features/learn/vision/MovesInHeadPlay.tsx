@@ -5,10 +5,10 @@
  */
 import { Alert, Button, Group, ScrollArea, Text } from "@mantine/core";
 import { IconCheck, IconCircleCheck, IconCircleX, IconPlayerPlay, IconX } from "@tabler/icons-react";
-import { type CSSProperties, useContext, useEffect, useMemo, useRef } from "react";
+import { type CSSProperties, useContext, useEffect, useMemo } from "react";
 import { Board } from "@/features/board/Board";
 import type { SquareName } from "@/features/game/game";
-import { LearnShell, PanelHeader, TouchLessons } from "../LearnShell";
+import { LearnShell, PanelHeader, TouchLessons, useAnswerInView } from "../LearnShell";
 import classes from "./BoardVision.module.css";
 import { choiceForKey, keyOf } from "./drills";
 import own from "./MemoryDrills.module.css";
@@ -153,7 +153,7 @@ function Feedback({ session }: { session: MovesSession }) {
   const v = session.verdict;
   const last = session.answers.at(-1);
   return (
-    <div role="status" aria-live="polite">
+    <div role="status" aria-live="polite" data-reason="">
       {v && last && (
         <div className={classes.feedback} data-testid="vision-feedback" data-correct={String(v.correct)}>
           <div className={classes.verdict}>
@@ -219,13 +219,9 @@ function QuestionPanel({ session }: { session: MovesSession }) {
   const sc = movesScore(session);
   const last = answered && session.answers.length >= MOVES_QUESTIONS;
   const plies = q.line.moves.length;
-  // In a small window the verdict and Next are below the choices: brought into view once answered.
-  const next = useRef<HTMLButtonElement>(null);
-  useEffect(() => {
-    if (answered) next.current?.scrollIntoView?.({ block: "nearest" });
-  }, [answered]);
+  const panel = useAnswerInView(answered ? String(session.answers.length) : null);
   return (
-    <ScrollArea className={classes.scroll} type="auto">
+    <ScrollArea className={classes.scroll} type="auto" viewportRef={panel}>
       {!touch && (
         <div className={classes.prompt}>
           <SideTag side={session.side} />
@@ -252,7 +248,7 @@ function QuestionPanel({ session }: { session: MovesSession }) {
         <Feedback session={session} />
         {answered && (
           <Button
-            ref={next}
+            data-go-on=""
             onClick={() => memory().nextQuestion()}
             aria-keyshortcuts="Enter"
             rightSection={<Kbd />}
