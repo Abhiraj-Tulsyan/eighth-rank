@@ -23,6 +23,22 @@ export const LEVELS: readonly Level[] = [
 
 export const PHASES = ["opening", "middlegame", "endgame"] as const;
 
+/** Which puzzles to show: a level, and a phase and a theme (null: any). */
+export interface PuzzleChoice {
+  level: LevelName;
+  phase: string | null;
+  theme: string | null;
+}
+
+/** The choice as it was saved, if it can be read (its theme may be gone: PuzzlesPage looks). */
+export function parsePuzzleChoice(value: unknown): PuzzleChoice | undefined {
+  const { level, phase, theme } = (value ?? {}) as Record<string, unknown>;
+  const known = LEVELS.find((l) => l.name === level);
+  if (!known || (phase !== null && !PHASES.some((p) => p === phase))) return undefined;
+  if (theme !== null && (typeof theme !== "string" || theme === "" || theme.length > 64)) return undefined;
+  return { level: known.name, phase: phase as string | null, theme };
+}
+
 /** Lichess theme names that read better written out. */
 const SPECIAL: Record<string, string> = {
   mateIn1: "Mate in 1",

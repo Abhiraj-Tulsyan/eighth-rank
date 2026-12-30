@@ -192,6 +192,7 @@ describe("settingsFromEntries", () => {
       basicsProgress: "learn.basics",
       tacticsProgress: "learn.tactics",
       drawsProgress: "learn.draws",
+      puzzleChoice: "puzzles.choice",
       reviewOfferAfterGame: "review.offerAfterGame",
       // Read by Rust too (src-tauri/src/commands.rs, CALL_MICROPHONE_SETTING).
       callMicrophone: "call.microphone",
@@ -252,6 +253,27 @@ describe("settingsFromEntries", () => {
       done: [],
       steps: {},
     });
+  });
+
+  it("Puzzles: the level, phase and theme chosen last; Easy at first, and when they cannot be read", () => {
+    const read = (valueJson: string) =>
+      settingsFromEntries([{ key: "puzzles.choice", valueJson }]).puzzleChoice;
+    const first = { level: "easy", phase: null, theme: null };
+    expect(DEFAULT_SETTINGS.puzzleChoice).toEqual(first);
+    for (const choice of [
+      { level: "expert", phase: "endgame", theme: "fork" },
+      { level: "beginner", phase: null, theme: "mateIn1" },
+    ])
+      expect(read(JSON.stringify(choice))).toEqual(choice);
+    for (const bad of [
+      '{"level":"grandmaster","phase":null,"theme":null}',
+      '{"level":"hard","phase":"fork","theme":null}',
+      '{"level":"hard","phase":null,"theme":7}',
+      '{"level":"hard"}',
+      '"hard"',
+      "null",
+    ])
+      expect(read(bad)).toEqual(first);
   });
 
   it("offers the game review after every game unless switched off", () => {

@@ -226,4 +226,52 @@ test.describe("puzzles", () => {
       .click();
     await expect(feedback(page)).toHaveText("Your turn: find the best move for White.");
   });
+
+  test("the choices stay: after another tab, another page and a restart", async ({ page }) => {
+    const main = page.getByRole("navigation", { name: "Main" });
+    const phase = page.getByRole("combobox", { name: "Phase" });
+    const theme = page.getByRole("combobox", { name: "Theme" });
+    await openPuzzles(page);
+    await expect(page.getByRole("radio", { name: "Easy" })).toBeChecked();
+    // The set of the tests: the mate in one is an endgame, the other puzzle a middlegame.
+    await expect(page.getByText("Puzzle twoMates")).toBeVisible();
+    await phase.click();
+    await page.getByRole("option", { name: "Middlegame" }).click();
+    await expect(page.getByText("Puzzle 00008")).toBeVisible();
+
+    await page.getByRole("tab", { name: "My puzzles" }).click();
+    await expect(phase).toHaveCount(0);
+    await page.getByRole("tab", { name: "Puzzles", exact: true }).click();
+    await expect(page.getByText("Puzzle 00008")).toBeVisible();
+    await expect(phase).toHaveValue("Middlegame");
+
+    await main.getByText("Play", { exact: true }).click();
+    await expect(phase).toHaveCount(0);
+    await main.getByText("Puzzles").click();
+    await expect(page.getByText("Puzzle 00008")).toBeVisible();
+
+    await page.reload();
+    await main.getByText("Puzzles").click();
+    await expect(page.getByText("Puzzle 00008")).toBeVisible();
+    await expect(phase).toHaveValue("Middlegame");
+
+    // No middlegame is a mate in one here, and the page says so. After a restart it does
+    // not begin empty: the level stays, and any phase and theme will do.
+    await theme.click();
+    await page.getByRole("option", { name: "Mate in 1 (1)" }).click();
+    await expect(feedback(page)).toHaveText("No puzzle matches these choices.");
+    await expect(theme).toHaveValue("Mate in 1 (1)");
+    await page.reload();
+    await main.getByText("Puzzles").click();
+    await expect(feedback(page)).toHaveText("Your turn: find the best move for White.");
+    await expect(phase).toHaveValue("");
+    await expect(theme).toHaveValue("");
+    await page
+      .locator("label")
+      .filter({ hasText: /^Hard$/ })
+      .click();
+    await page.reload();
+    await main.getByText("Puzzles").click();
+    await expect(page.getByRole("radio", { name: "Hard" })).toBeChecked();
+  });
 });
