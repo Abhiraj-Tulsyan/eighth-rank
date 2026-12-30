@@ -790,10 +790,11 @@ In-app updates are tested at every layer:
   that open only the allowed pages. Rust reads `critical` from `latest.json` (true only for
   `true`; a critical release is verified and backed up like any other).
 - **What happens during an update, in every order** (`updateOrders.test.ts`): up to two of a newer
-  version found, this one taken back, a timed game or a session that starts, and saves that end or
-  fail, each during the download or the backup. The app closes only for the version shown, with
-  nothing unsaved and nothing going on, and it never gets stuck. `openingGames.test.tsx` does the
-  same for opening a saved game: every order of up to five of what can happen while it is read.
+  version found, this one taken back, a timed game or a session that starts, a game without a clock
+  that is played on, and saves that end or fail, each during the download or the backup. The app closes
+  only for the version shown, with nothing unsaved and nothing going on, and it never gets stuck.
+  `openingGames.test.tsx` does the same for opening a saved game: every order of up to five of what can
+  happen while it is read.
 - **Required updates**: Rust (`src-tauri/src/updates/tests.rs`) reads `required` (true only for
   `true`, critical too), confirms a required update by downloading and verifying it (kept, so
   the install does not fetch it again; a changed file, another key, an older version, a missing

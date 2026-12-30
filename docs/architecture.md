@@ -578,8 +578,12 @@ a required update (any check)
 "Download and install"
   the window waits for a save that is running; a game that could not be saved keeps the update
   waiting (Retry save), as do an online game, a session, a call and a game whose clock runs
-  (src/features/updates/unsaved.ts; the phone's update too). It looks before the download, right
-  before the install and at "Restart now". Each step names the version whose button was pressed:
+  (src/features/updates/unsaved.ts; the phone's update too). At the start it waits until the online
+  games are back on their boards. It looks before the download, right before the install and at
+  "Restart now". Where the install closes the app (Windows), a game without a clock that was played on
+  since the button was pressed stops it too: Settings → Updates says so, and the next press installs
+  it (an unfinished game that is only there never does: the last one is back on the board at every
+  start). Each step names the version whose button was pressed:
   Rust refuses any other than the one on offer (kind "superseded"), and the window then shows that one
   window ──update_download(version, progress channel)──► Rust:
            1. download the file for this install type, with progress (given
@@ -636,8 +640,9 @@ a required update (any check)
   draws only the required-update window (no app underneath, no Later, Escape does nothing):
   Update now (the usual install, from the download already verified) or Quit; .deb and .rpm get
   the download page and Quit. It waits while a game is in progress, then blocks, but for an online
-  game that comes back on its board (after the start, say): that is played to its end first. A later
-  check that finds another version, or none, ends it. Not confirmed (offline, a failed download, signature or HEAD request), it falls
+  game that comes back on its board (after the start, say) or a rematch that a friend accepts during
+  the download: that is shown, and played to its end first. A later check that finds another version,
+  or none, ends it. Not confirmed (offline, a failed download, signature or HEAD request), it falls
   back to the critical dialog; a build from source is never blocked. `update_quit` closes the app.
 - **Links.** The Releases page, a version's page and the Support page open in the browser through
   tauri-plugin-opener, scoped to exactly those addresses (src/lib/links.ts checks them too).
