@@ -3,7 +3,7 @@ import { IconCheck, IconCircleCheck, IconCircleX, IconPlayerPlay, IconX } from "
 import { type CSSProperties, type ReactNode, useContext, useEffect, useMemo, useState } from "react";
 import { Board } from "@/features/board/Board";
 import type { Color, SquareName } from "@/features/game/game";
-import { LearnShell, PanelHeader, TouchLessons } from "../LearnShell";
+import { LearnShell, PanelHeader, TouchLessons, useAnswerInView } from "../LearnShell";
 import classes from "./BoardVision.module.css";
 import { HuntPanel, HuntResultLists, huntPrompt, huntVerdict } from "./ChecksCapturesPanel";
 import { anywhereDests, type HuntPhase, missedMoves } from "./checksCaptures";
@@ -281,7 +281,7 @@ function Feedback({ session }: { session: VisionSession }) {
   const v = session.verdict;
   const last = session.answers.at(-1);
   return (
-    <div role="status" aria-live="polite">
+    <div role="status" aria-live="polite" data-reason="">
       {v && last && (
         <div className={classes.feedback} data-testid="vision-feedback" data-correct={String(v.correct)}>
           <div className={classes.verdict}>
@@ -381,8 +381,14 @@ function QuestionPanel({ session }: { session: VisionSession }) {
   const answered = session.status === "answered";
   const sc = score(session);
   const last = answered && isOver(session, Date.now());
+  // A right answer that goes on by itself has its tick on the button: nothing to read, nothing moves.
+  const goesOn = answered && session.verdict?.correct && goesOnByItself(session.drill);
+  const tries = session.hunt?.tries.length;
+  const panel = useAnswerInView(
+    answered && !goesOn ? String(session.answers.length) : tries ? `try ${tries}` : null,
+  );
   return (
-    <ScrollArea className={classes.scroll} type="auto">
+    <ScrollArea className={classes.scroll} type="auto" viewportRef={panel}>
       <div className={classes.section}>
         <Choices session={session} />
         {!touch && q.kind === "find" && !answered && (
@@ -404,7 +410,12 @@ function QuestionPanel({ session }: { session: VisionSession }) {
         <Feedback session={session} />
         {q.kind === "checks-captures" && answered && <HuntResultLists session={session} />}
         {answered && (
-          <Button onClick={() => vision().next()} aria-keyshortcuts="Enter" rightSection={<Kbd />}>
+          <Button
+            data-go-on={goesOn ? undefined : ""}
+            onClick={() => vision().next()}
+            aria-keyshortcuts="Enter"
+            rightSection={<Kbd />}
+          >
             {last ? "See the results" : "Next"}
           </Button>
         )}
@@ -503,6 +514,7 @@ function Results({ session }: { session: VisionSession }) {
 
 /** A Board vision session: the question, the board, and the results at the end. */
 export function VisionPlay({ session }: { session: VisionSession }) {
+  const touch = useContext(TouchLessons);
   useVisionKeys(session);
   const left = useSprintClock(session);
   const done = session.status === "done";
@@ -543,7 +555,7 @@ export function VisionPlay({ session }: { session: VisionSession }) {
         </>
       }
     >
-      {done ? <Results session={session} /> : <QuestionPanel session={session} />}
+      {done ? <Results session={session} /> : <QuestionPanel key={touch ? number : 0} session={session} />}
     </LearnShell>
   );
 }

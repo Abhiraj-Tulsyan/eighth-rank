@@ -65,7 +65,13 @@ export function HuntPanel({ session, touch = false }: { session: VisionSession; 
           <Text size="sm">{found.length === 0 ? "None yet." : found.map((m) => m.san).join(", ")}</Text>
         )}
       </div>
-      <div role="status" aria-live="polite" data-testid="hunt-status" data-tries={hunt.tries.length}>
+      <div
+        role="status"
+        aria-live="polite"
+        data-reason=""
+        data-testid="hunt-status"
+        data-tries={hunt.tries.length}
+      >
         {shown && (
           <div className={classes.huntTry} data-testid="hunt-try" data-verdict={shown.verdict}>
             {shown.verdict === "found" ? (

@@ -711,6 +711,19 @@
     gap: 6px;
   }
 }
+@container (height < 700px) {
+  /* A drill's verdict and the answer share a line, so that two lines of reason
+     and Next fit below the board as well. */
+  .course [data-testid="vision-feedback"] {
+    flex-flow: wrap;
+    align-items: center;
+    gap: 2px 12px;
+    padding-block: 4px;
+  }
+  .course [data-testid="vision-sentence"] {
+    width: 100%;
+  }
+}
 .course [data-board-panel] [data-opening-actions] {
   flex-direction: row;
   padding: 8px;

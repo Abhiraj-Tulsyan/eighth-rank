@@ -18,7 +18,15 @@ import { useSettingsStore } from "@/features/settings/settingsStore";
 import { playSound } from "@/features/sound/player";
 import { soundForMove } from "@/features/sound/sounds";
 import learn from "../LearnPage.module.css";
-import { FlipButton, LearnShell, PanelHeader, RestartStep, TouchLessons, useBoardSide } from "../LearnShell";
+import {
+  FlipButton,
+  LearnShell,
+  PanelHeader,
+  RestartStep,
+  TouchLessons,
+  useAnswerInView,
+  useBoardSide,
+} from "../LearnShell";
 import vision from "../vision/BoardVision.module.css";
 import classes from "./Basics.module.css";
 import { useBasicsStore } from "./basicsStore";
@@ -238,7 +246,7 @@ const VERDICT: Record<string, string> = {
 function Feedback({ state, restart }: { state: StepState; restart?: boolean }) {
   const f = state.feedback;
   return (
-    <div role="status" aria-live="polite">
+    <div role="status" aria-live="polite" data-reason="">
       {f && (
         <div
           className={vision.feedback}
@@ -307,6 +315,7 @@ function StepPanel({
   const canRestart =
     step.kind !== "choice" && (state.moves > 0 || state.found.length > 0 || state.misses > 0);
   const retry = touch && canRestart && !!state.feedback && !done;
+  const panel = useAnswerInView(state.feedback && `${state.status} ${state.misses}`);
   if (touch && done)
     return (
       <ScrollArea className={vision.scroll} type="auto">
@@ -340,7 +349,7 @@ function StepPanel({
       </ScrollArea>
     );
   return (
-    <ScrollArea key={retry ? state.misses : 0} className={vision.scroll} type="auto">
+    <ScrollArea key={retry ? state.misses : 0} className={vision.scroll} type="auto" viewportRef={panel}>
       <div className={vision.section}>
         {retry && <Feedback state={state} restart />}
         {!touch && (
@@ -364,7 +373,7 @@ function StepPanel({
             Your progress could not be saved: {saveError}
           </Alert>
         )}
-        <Group gap="xs">
+        <Group gap="xs" data-go-on={done ? "" : undefined}>
           {canHint && (
             <Button variant="light" leftSection={<IconBulb size={16} />} onClick={() => basics().showHint()}>
               Show a hint
