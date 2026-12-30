@@ -2712,6 +2712,10 @@ describe("analysis page", () => {
     await userEvent.click(screen.getByRole("button", { name: "Delete" }));
     expect(moveText()).toBe("1.e4e5");
     await userEvent.click(screen.getByRole("button", { name: "New board" }));
+    // There are moves on the board: it asks first (#168).
+    const question = await screen.findByRole("dialog", { name: "Start a new board?" });
+    expect(moveText()).toBe("1.e4e5");
+    await userEvent.click(within(question).getByRole("button", { name: "New board" }));
     expect(screen.getByText(/Move any piece to start/)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Delete" })).toBeDisabled();
   });
@@ -3156,7 +3160,7 @@ describe("puzzles page", () => {
     rating: 1866,
     themes: ["crushing", "hangingPiece", "long", "middlegame"],
   };
-  const puzzleBackend = () =>
+  const puzzleBackend = (more: Parameters<typeof backend>[0] = {}) =>
     backend({
       puzzlesNext: () => puzzle,
       puzzlesRecord: ({ puzzleId, solved }) => ({
@@ -3172,6 +3176,7 @@ describe("puzzles page", () => {
         { theme: "fork", count: 40 },
       ],
       puzzlesStats: ({ levels }) => levels.map(() => ({ total: 60000, solved: 3 })),
+      ...more,
     });
 
   it("asks for a puzzle of the chosen level and phase, and shows whose move it is", async () => {
@@ -3188,6 +3193,29 @@ describe("puzzles page", () => {
     expect(asked().at(-1)).toMatchObject({ minRating: 1000, maxRating: 1399, themes: [] });
     await userEvent.click(screen.getByLabelText("Hard"));
     await waitFor(() => expect(asked().at(-1)).toMatchObject({ minRating: 1800, maxRating: 2199 }));
+  });
+
+  it("starts with the level, phase and theme chosen last; with no puzzle for them, with any of the level", async () => {
+    // What the person chose last time: this set has no Hard puzzle of an endgame fork (any more).
+    const calls = puzzleBackend({
+      settingsGetAll: () => [
+        { key: "puzzles.choice", valueJson: '{"level":"hard","phase":"endgame","theme":"fork"}' },
+      ],
+      puzzlesNext: ({ filter }) => (filter.themes.length ? null : puzzle),
+    });
+    renderApp("/puzzles");
+    await waitFor(() =>
+      expect(screen.getByTestId("puzzle-stats")).toHaveTextContent("Solved 3 of 60,000 hard puzzles"),
+    );
+    expect(await screen.findByTestId("puzzle-feedback")).toHaveTextContent("Your turn");
+    const asked = () =>
+      calls.calls
+        .filter((c) => c.command === "puzzlesNext")
+        .map((c) => (c.args as { filter: { minRating: number; themes: string[] } }).filter);
+    expect(asked().slice(-2)).toMatchObject([
+      { minRating: 1800, themes: ["endgame", "fork"] },
+      { minRating: 1800, themes: [] },
+    ]);
   });
 
   it("showing the solution records a miss, and a finished puzzle can come back later", async () => {

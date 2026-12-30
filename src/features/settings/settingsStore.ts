@@ -8,6 +8,7 @@ import {
   type TacticsProgress,
 } from "@/features/learn/tactics/progress";
 import { DEFAULT_MAIA_RATING, isMaiaRating } from "@/features/play/maia";
+import { type PuzzleChoice, parsePuzzleChoice } from "@/features/puzzles/levels";
 import { cleanName } from "@/features/settings/playerName";
 import { commands, type SettingEntry } from "@/lib/bindings";
 import { onTestReset } from "@/lib/resettable";
@@ -72,6 +73,8 @@ export interface Settings {
   tacticsProgress: TacticsProgress;
   /** Learn → Theoretical draws: the lessons and steps done (the same shape as the Basics'). */
   drawsProgress: BasicsProgress;
+  /** Puzzles: the level, phase and theme chosen last. */
+  puzzleChoice: PuzzleChoice;
   /** Open the review (turning points, puzzles from your mistakes) by itself when a game against the computer ends. */
   reviewOfferAfterGame: boolean;
   /**
@@ -128,6 +131,7 @@ export const DEFAULT_SETTINGS: Readonly<Settings> = Object.freeze({
   basicsProgress: NO_PROGRESS,
   tacticsProgress: NO_TACTICS_PROGRESS,
   drawsProgress: NO_PROGRESS,
+  puzzleChoice: Object.freeze({ level: "easy", phase: null, theme: null }),
   // On: the review is how mistakes become practice, and a learner who never
   // finds the button gets nothing from it. One click closes it, and it can be
   // switched off right there.
@@ -271,6 +275,10 @@ export const SETTING_DEFINITIONS: Definitions = {
   drawsProgress: {
     key: "learn.draws",
     parse: parseProgress,
+  },
+  puzzleChoice: {
+    key: "puzzles.choice",
+    parse: parsePuzzleChoice,
   },
   reviewOfferAfterGame: {
     key: "review.offerAfterGame",

@@ -67,33 +67,44 @@ const ROLE_LETTER: Record<Role, string> = {
   pawn: "",
 };
 
-/** Keyed by position so a confirmation can never delete a newly selected move. */
-function DeleteMove({ san, remove }: { san: string; remove(): void }) {
+interface Question {
+  title: string;
+  text: string;
+  /** The button that goes on with it. */
+  yes: string;
+  act(): void;
+}
+
+/** Asks before moves are thrown away. The focus is on Cancel: Enter keeps them. */
+function useQuestion() {
   const [open, setOpen] = useState(false);
-  return (
-    <>
-      <ActionIcon
-        aria-label="Delete move"
-        variant="subtle"
-        color="gray"
-        size={44}
-        onClick={() => setOpen(true)}
-      >
-        <IconTrash size={17} />
-      </ActionIcon>
-      <Modal opened={open} onClose={() => setOpen(false)} title={`Delete ${san}?`} centered size="xs">
-        <Text size="sm">This removes {san} and all its continuations from this analysis.</Text>
+  const [question, setQuestion] = useState<Question | null>(null);
+  const close = () => setOpen(false);
+  return {
+    ask(next: Question) {
+      setQuestion(next);
+      setOpen(true);
+    },
+    dialog: (
+      <Modal opened={open} onClose={close} title={question?.title} centered size="xs">
+        <Text size="sm">{question?.text}</Text>
         <Group justify="flex-end" mt="md">
-          <Button variant="default" data-autofocus onClick={() => setOpen(false)}>
+          <Button variant="default" data-autofocus onClick={close}>
             Cancel
           </Button>
-          <Button color="red" onClick={remove}>
-            Delete
+          <Button
+            color="red"
+            onClick={() => {
+              close();
+              question?.act();
+            }}
+          >
+            {question?.yes}
           </Button>
         </Group>
       </Modal>
-    </>
-  );
+    ),
+  };
 }
 
 function AnalysisSettings({ phone }: { phone: boolean }) {
@@ -229,6 +240,7 @@ export function AnalysisBoardPage({
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [sync, setSync] = useState(0);
+  const question = useQuestion();
 
   const here = node(tree, current);
   const pos = useMemo(() => positionFromFen(here.fen), [here.fen]);
@@ -346,12 +358,27 @@ export function AnalysisBoardPage({
     </Tooltip>
   );
 
+  const removeMove = () => {
+    // Exactly the move asked about, whatever is on the board by then.
+    const act = () => useAnalysisBoard.getState().current === current && board.removeHere();
+    // On a phone always: its small button is easy to touch by mistake.
+    if (!here.move || (!phone && !here.children.length)) return void act();
+    const { san } = here.move;
+    const text = `This removes ${san} and all its continuations from this analysis.`;
+    question.ask({ title: `Delete ${san}?`, text, yes: "Delete", act });
+  };
+  const newBoard = () => {
+    const act = () => board.load(newTree());
+    if (!node(tree, ROOT).children.length) return act();
+    const text = "This removes all the moves of this analysis.";
+    question.ask({ title: "Start a new board?", text, yes: "New board", act });
+  };
   const reset = (
     <Button
       size={phone ? "compact-sm" : "xs"}
       variant={phone ? "subtle" : "filled"}
       leftSection={phone ? undefined : <IconPlus size={14} />}
-      onClick={() => board.load(newTree())}
+      onClick={newBoard}
     >
       New board
     </Button>
@@ -448,7 +475,18 @@ export function AnalysisBoardPage({
           <TreeMoves
             phone={phone}
             phoneAction={
-              phone && here.move && <DeleteMove key={current} san={here.move.san} remove={board.removeHere} />
+              phone &&
+              here.move && (
+                <ActionIcon
+                  aria-label="Delete move"
+                  variant="subtle"
+                  color="gray"
+                  size={44}
+                  onClick={removeMove}
+                >
+                  <IconTrash size={17} />
+                </ActionIcon>
+              )
             }
             tree={tree}
             current={current}
@@ -483,7 +521,7 @@ export function AnalysisBoardPage({
                     variant="default"
                     leftSection={<IconTrash size={14} />}
                     disabled={current === ROOT}
-                    onClick={board.removeHere}
+                    onClick={removeMove}
                   >
                     Delete
                   </Button>
@@ -507,6 +545,7 @@ export function AnalysisBoardPage({
           setSync((n) => n + 1);
         }}
       />
+      {question.dialog}
       <LoadDialog phone={phone} opened={loading} onClose={() => setLoading(false)} />
     </div>
   );

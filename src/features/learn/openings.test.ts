@@ -143,6 +143,21 @@ describe("search", () => {
     expect(normalize("Queen's Gambit: Grünfeld—Trap!")).toBe("queens gambit grunfeld trap");
   });
 
+  // The list is written in American English: "defense" and "center" are its two words that
+  // British English spells otherwise. Counts from the data file, as above.
+  it("takes the British spelling as well as the list's own, also while it is typed", () => {
+    for (const [british, listed, count] of [
+      ["French Defence", "French Defense", 219],
+      ["defence kings indian", "defense kings indian", 129],
+      ["Caro-Kann Defenc", "Caro-Kann Defens", 111],
+      ["Centre Game", "Center Game", 21],
+    ] as const) {
+      const found = searchOpenings(openings, british);
+      expect(found, british).toHaveLength(count);
+      expect(found, british).toEqual(searchOpenings(openings, listed));
+    }
+  });
+
   it("finds an ECO code, or every code that starts with what was typed", () => {
     expect(searchOpenings(openings, "C60")).toHaveLength(19);
     expect(searchOpenings(openings, "c6")).toHaveLength(92);

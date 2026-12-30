@@ -30,13 +30,16 @@
   border-left: 1px solid var(--mantine-color-default-border);
 }
 
+/* Low and on one line, so that all of them fit in an ordinary window. */
 .subItem {
-  padding-top: 5px;
-  padding-bottom: 5px;
+  padding: 5px 2px 5px var(--mantine-spacing-sm);
   min-height: 30px;
+  /* Scrolled into view, the open one keeps clear of the faded edge. */
+  scroll-margin: 12px 0;
 }
 
 .subItem :global(.mantine-NavLink-label) {
+  display: block;
   font-size: var(--mantine-font-size-sm);
-  line-height: 1.25;
+  line-height: 1.4;
 }

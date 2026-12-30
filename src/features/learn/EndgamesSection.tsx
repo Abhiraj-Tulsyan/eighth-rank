@@ -221,7 +221,7 @@ function EndgamePlay({ session }: { session: EndgameSession }) {
         </Group>
       )}
       <MoveList game={game} />
-      <Group gap="xs" grow className={classes.actions}>
+      <Group gap="xs" grow preventGrowOverflow={false} className={classes.actions}>
         <Button
           size="xs"
           variant="default"

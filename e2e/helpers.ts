@@ -212,6 +212,49 @@ export async function editorBoardProblems(page: Page): Promise<string[]> {
   });
 }
 
+/**
+ * The letters and numbers at the board's edge that are not wholly in their own file or rank, or
+ * cannot be told from their square: White's side has a on the left and 1 at the bottom, a1 is dark.
+ */
+export async function coordinateProblems(page: Page): Promise<string[]> {
+  return page.getByTestId("board").evaluate((board) => {
+    const flipped = board.getAttribute("data-orientation") === "black";
+    const drawn = board.querySelector("cg-board")?.getBoundingClientRect() as DOMRect;
+    const side = drawn.width / 8;
+    const luminance = (rgb: number[]) =>
+      rgb
+        .map((c) => (c / 255 <= 0.04045 ? c / 255 / 12.92 : ((c / 255 + 0.055) / 1.055) ** 2.4))
+        .reduce((sum, c, i) => sum + c * ([0.2126, 0.7152, 0.0722][i] as number), 0);
+    const problems: string[] = [];
+    const labels = [...board.querySelectorAll<HTMLElement>("coord")];
+    if (labels.length !== 16) problems.push(`${labels.length} letters and numbers, not 16`);
+    for (const label of labels) {
+      const name = label.textContent ?? "";
+      const file = "abcdefgh".indexOf(name);
+      const col = file < 0 ? 0 : flipped ? 7 - file : file;
+      const row = file >= 0 ? 7 : flipped ? Number(name) - 1 : 8 - Number(name);
+      const text = document.createRange();
+      text.selectNodeContents(label);
+      const at = text.getBoundingClientRect();
+      const x = at.left - drawn.left - col * side;
+      // The middle of the line: its height is the browser's own, the letter in it about 7px high.
+      const y = at.top + at.height / 2 - drawn.top - row * side;
+      if (x < 0 || x + at.width > side || y < 3.5 || y > side - 3.5) problems.push(`${name} is outside`);
+      // The board's two colours (chessground.brown.css: cream, and a fifth darker), and the label's as seen on them.
+      const square = (col + row) % 2 ? [192, 174, 145] : [240, 217, 181];
+      const [r = 0, g = 0, b = 0, alpha = 1] = (getComputedStyle(label).color.match(/[\d.]+/g) ?? []).map(
+        Number,
+      );
+      const seen = alpha * Number(getComputedStyle(label.parentElement as Element).opacity);
+      const ink = [r, g, b].map((c, i) => c * seen + (square[i] as number) * (1 - seen));
+      const [light, dark] = [luminance(square), luminance(ink)].sort((a, c) => c - a) as [number, number];
+      const contrast = (light + 0.05) / (dark + 0.05);
+      if (contrast < 1.5) problems.push(`${name} is hardly seen (${contrast.toFixed(1)} to 1)`);
+    }
+    return problems;
+  });
+}
+
 /** The green arrows on the board (the hint's second step). */
 export const greenArrows = (page: Page) =>
   page.locator('[data-testid="board"] svg.cg-shapes line[stroke="#15781B"]');

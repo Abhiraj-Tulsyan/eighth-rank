@@ -1,4 +1,4 @@
-import { screen } from "@testing-library/react";
+import { screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { renderWithMantine } from "@/test/render";
@@ -23,6 +23,24 @@ describe("PromotionDialog", () => {
     expect(screen.getByText("♕")).toBeInTheDocument();
     await userEvent.keyboard("{Escape}");
     expect(onCancel).toHaveBeenCalled();
+  });
+
+  it("starts on the queen, so Enter promotes to it; the arrow keys and Tab reach the others", async () => {
+    const onChoose = vi.fn();
+    const onCancel = vi.fn();
+    renderWithMantine(<PromotionDialog opened color="white" onChoose={onChoose} onCancel={onCancel} />);
+    const piece = (name: string) => screen.getByRole("button", { name: `Promote to ${name}` });
+    await waitFor(() => expect(piece("queen")).toHaveFocus());
+    await userEvent.keyboard("{Enter}");
+    expect(onChoose).toHaveBeenLastCalledWith("queen");
+    await userEvent.keyboard("{ArrowRight}");
+    expect(piece("rook")).toHaveFocus();
+    await userEvent.tab();
+    expect(piece("bishop")).toHaveFocus();
+    await userEvent.keyboard("{ArrowLeft}{ArrowLeft}{ArrowLeft} ");
+    expect(onChoose).toHaveBeenLastCalledWith("knight"); // round from the queen
+    expect(onChoose).toHaveBeenCalledTimes(2);
+    expect(onCancel).not.toHaveBeenCalled();
   });
 
   it("renders nothing when closed", () => {

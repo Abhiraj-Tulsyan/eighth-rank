@@ -21,8 +21,9 @@ import {
 import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
 import { useOpenInAnalysis } from "@/features/analysis/openInAnalysis";
 import { hintButtonLabel } from "@/features/game/hint";
+import { useSettingsStore } from "@/features/settings/settingsStore";
 import { commands, type LevelStats, type ThemeCount } from "@/lib/bindings";
-import { LEVELS, type LevelName, PHASES, themeLabel } from "./levels";
+import { LEVELS, type LevelName, PHASES, type PuzzleChoice, themeLabel } from "./levels";
 import { PuzzleBoard, PuzzleFeedback, PuzzleSteps, usePuzzlePlay } from "./PuzzlePlayer";
 import classes from "./PuzzlesPage.module.css";
 
@@ -47,9 +48,15 @@ export function PuzzlePractice({
   tabs?: ReactNode;
   openInAnalysis?: ReturnType<typeof useOpenInAnalysis>;
 }) {
-  const [level, setLevel] = useState<LevelName>("easy");
-  const [phase, setPhase] = useState<string | null>(null);
-  const [theme, setTheme] = useState<string | null>(null);
+  const saved = useSettingsStore((s) => s.settings.puzzleChoice);
+  /** Chosen on this page: it stays here even if it could not be saved. */
+  const [chosen, setChosen] = useState<PuzzleChoice | null>(null);
+  const { level, phase, theme } = chosen ?? saved;
+  const choose = (change: Partial<PuzzleChoice>) => {
+    const choice = { level, phase, theme, ...change };
+    setChosen(choice);
+    void useSettingsStore.getState().update("puzzleChoice", choice);
+  };
   const play = usePuzzlePlay();
   const { session, finished, yourTurn } = play;
   const [loading, setLoading] = useState(true);
@@ -99,6 +106,12 @@ export function PuzzlePractice({
     void next();
   }, [next]);
 
+  // Nothing matches the choice of last time (its theme may be gone): any puzzle of its level.
+  useEffect(() => {
+    if (empty && !chosen && (saved.phase || saved.theme))
+      setChosen({ level: saved.level, phase: null, theme: null });
+  }, [empty, chosen, saved]);
+
   useEffect(() => {
     commands
       .puzzlesThemes()
@@ -130,7 +143,7 @@ export function PuzzlePractice({
         size="xs"
         aria-label="Level"
         value={level}
-        onChange={(v) => setLevel(v as LevelName)}
+        onChange={(v) => choose({ level: v as LevelName })}
         data={LEVELS.map((l) => ({ value: l.name, label: l.label }))}
       />
       <Group grow gap="xs">
@@ -140,7 +153,7 @@ export function PuzzlePractice({
           placeholder="Any phase"
           clearable
           value={phase}
-          onChange={setPhase}
+          onChange={(phase) => choose({ phase })}
           data={PHASES.map((p) => ({ value: p, label: themeLabel(p) }))}
         />
         <Select
@@ -150,7 +163,7 @@ export function PuzzlePractice({
           clearable
           searchable
           value={theme}
-          onChange={setTheme}
+          onChange={(theme) => choose({ theme })}
           data={themeOptions}
           nothingFoundMessage="No theme"
         />

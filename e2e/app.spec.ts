@@ -88,6 +88,22 @@ test.describe("playing on the board", () => {
     await expectMoves(page, ["a8=N"]);
   });
 
+  test("Enter in the piece picker promotes to a queen; the arrow keys go to the other pieces", async ({
+    page,
+  }) => {
+    for (const [keys, move] of [
+      [["Enter"], "e8=Q+"],
+      [["ArrowRight", "ArrowRight", "ArrowRight", "Enter"], "e8=N"],
+    ] as const) {
+      await openApp(page);
+      await setPosition(page, "k7/4P3/8/8/8/8/8/4K3 w - - 0 1");
+      await clickMove(page, "e7", "e8");
+      await expect(page.getByRole("button", { name: "Promote to queen" })).toBeFocused();
+      for (const key of keys) await page.keyboard.press(key);
+      await expectMoves(page, [move]);
+    }
+  });
+
   test("cancelling the piece picker undoes nothing", async ({ page }) => {
     await openApp(page);
     await setPosition(page, "8/P7/8/8/8/8/8/k6K w - - 0 1");

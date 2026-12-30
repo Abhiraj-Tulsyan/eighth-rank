@@ -71,15 +71,56 @@ test.describe("analysis board", () => {
     expect(await treeText(page)).toBe("1. e4 c5 (1... e5 2. Nf3)");
   });
 
-  test("delete removes a move and everything after it", async ({ page }) => {
+  test("Delete takes the last move at once; with moves after it, it asks first", async ({ page }) => {
     await openAnalysis(page);
     await move(page, "e2", "e4", "e4");
     await move(page, "e7", "e5", "e5");
     await move(page, "g1", "f3", "Nf3");
+    await move(page, "b8", "c6", "Nc6");
+    const remove = page.getByRole("button", { name: "Delete" });
+    await remove.click();
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    expect(await treeText(page)).toBe("1. e4 e5 2. Nf3");
+
+    // By keyboard: Enter on the question keeps the moves (Cancel has the focus).
     await page.locator('[aria-label="Moves"] [data-node="e2e4 e7e5"]').click();
-    await page.getByRole("button", { name: "Delete" }).click();
+    await remove.press("Enter");
+    const question = page.getByRole("dialog", { name: "Delete e5?" });
+    await expect(question).toContainText("This removes e5 and all its continuations");
+    await expect(question.getByRole("button", { name: "Cancel" })).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(question).toHaveCount(0);
+    expect(await treeText(page)).toBe("1. e4 e5 2. Nf3");
+    await expect(remove).toBeFocused();
+
+    await page.keyboard.press("Enter");
+    await question.getByRole("button", { name: "Delete" }).click();
+    await expect(question).toHaveCount(0);
     expect(await treeText(page)).toBe("1. e4");
     await expect(current(page)).toHaveAccessibleName("e4");
+  });
+
+  test("New board asks first when there are moves on the board", async ({ page }) => {
+    await openAnalysis(page);
+    const again = page.getByRole("button", { name: "New board" });
+    const question = page.getByRole("dialog", { name: "Start a new board?" });
+    await move(page, "e2", "e4", "e4");
+    await page.getByRole("button", { name: "First move" }).click(); // its move is after the one shown
+    await again.click();
+    await expect(question).toContainText("This removes all the moves of this analysis.");
+    await expect(question.getByRole("button", { name: "Cancel" })).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(question).toHaveCount(0);
+    expect(await treeText(page)).toBe("1. e4");
+    await again.click();
+    await question.getByRole("button", { name: "New board" }).click();
+    await expect(question).toHaveCount(0);
+    await expect(page.getByText(/Move any piece to start/)).toBeVisible();
+    // Nothing to lose: at once.
+    await page.getByRole("button", { name: "Flip board" }).click();
+    await again.click();
+    await expect(page.getByTestId("board")).toHaveAttribute("data-orientation", "white");
+    await expect(page.getByRole("dialog")).toHaveCount(0);
   });
 
   test("loads a FEN, and explains a bad one", async ({ page }) => {

@@ -5,3 +5,21 @@ body,
   margin: 0;
   overflow: hidden;
 }
+
+/* The board's numbers, all dark: chessground draws them on the left edge but colours every other one
+   for the right edge, which made 8, 6, 4 and 2 white on a cream square. */
+.cg-wrap .ranks :nth-child(n) {
+  color: rgba(72, 72, 72, 0.8);
+}
+
+/* chessground moves the letters by 24px and the numbers by -20px, too far on a small board. There
+   they stay inside their own file (6.25% is half a square) and rank (4.875% is 39% of a square, how
+   far down chessground starts a number). */
+/* biome-ignore lint/correctness/noUnknownTypeSelector: chessground's own element */
+.cg-wrap coords.files {
+  left: min(24px, 6.25% - 5px);
+}
+/* biome-ignore lint/correctness/noUnknownTypeSelector: chessground's own element */
+.cg-wrap coords.ranks {
+  top: max(-20px, 1px - 4.875%);
+}

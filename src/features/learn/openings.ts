@@ -65,7 +65,10 @@ export function groupFamilies(openings: readonly Opening[]): OpeningFamily[] {
     .sort((a, b) => a.name.localeCompare(b.name, "en"));
 }
 
-/** Lower case, without accents or punctuation: "Grünfeld", "grunfeld" and "Grunfeld's" all match. */
+/**
+ * Lower case, without accents or punctuation ("Grünfeld", "grunfeld" and "Grunfeld's" all match), and
+ * the two words the list spells the American way ("Defense", "Center") found by their British spelling.
+ */
 export function normalize(text: string): string {
   return text
     .normalize("NFD")
@@ -73,6 +76,8 @@ export function normalize(text: string): string {
     .toLowerCase()
     .replace(/[’']/g, "")
     .replace(/[^\p{L}\p{N}]+/gu, " ")
+    .replace(/defenc/g, "defens")
+    .replace(/centre/g, "center")
     .trim();
 }
 
