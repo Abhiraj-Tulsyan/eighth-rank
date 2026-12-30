@@ -71,6 +71,9 @@ function LessonList() {
           The rules of chess in short lessons. You make every move on the board and are told at once whether
           it is right, and why. Start anywhere; the suggested next lesson is marked.
         </Text>
+        <Text size="sm" c="dimmed" px="sm" pt={6}>
+          Numbers such as (3.3) are rules in the official FIDE Laws of Chess.
+        </Text>
         <Text size="sm" px="sm" pt={6} data-testid="basics-overall">
           {finished === LESSONS.length
             ? `All ${LESSONS.length} lessons finished.`

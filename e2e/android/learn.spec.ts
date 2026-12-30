@@ -177,3 +177,15 @@ for (const [width, height, text] of [
       await expect(page.getByRole("button", { name: "Take back" })).toBeInViewport({ ratio: 1 });
     });
   });
+
+test("Basics says at the top of its list what a number such as (3.3) means", async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 640 });
+  await open(page);
+  await page.getByRole("button", { name: "Learn", exact: true }).click();
+  await page.getByRole("button", { name: "Basics", exact: true }).click();
+  const list = page.locator('[data-board-page="list"]');
+  await expect(list.getByText("official FIDE Laws of Chess")).toBeInViewport({ ratio: 1 });
+  await list.getByRole("button", { name: "The rook" }).click();
+  // The number itself stays in the lesson.
+  await expect(page.locator("[data-board-panel]")).toContainText("(3.3)");
+});
