@@ -302,7 +302,7 @@ await exercise("centered Play, tap, drag, history and restore", async ({ p, rest
   await click("Games");
   // Games opens on Computer: a game with a friend here is under Local Friend.
   await click("Local Friend");
-  await expect(p.getByText(/3 moves/)).toBeVisible();
+  await expect(p.getByText(/· 2 moves/)).toBeVisible();
   await shot(p, "04-games");
   const reopened = await restart();
   await expect(reopened.getByTestId("move-strip")).toBeEmpty();

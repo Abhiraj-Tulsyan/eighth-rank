@@ -215,6 +215,25 @@ it.each(["Friend", "Computer"])(
   },
 );
 
+it("the unfinished game on Home says how many whole moves it has", async () => {
+  const store = useGameStore.getState();
+  store.startFriendGame({ timeControl: null, turnBoard: false });
+  store.tryMove("e2", "e4");
+  store.tryMove("e7", "e5");
+  store.tryMove("g1", "f3");
+  const record = { ...toGameInput(useGameStore.getState(), ""), id: "existing", updatedAt: 456 };
+  store.newBoard();
+  mockCommands({
+    settingsGetAll: () => [],
+    enginesList: () => [],
+    gamesLatestUnfinished: () => record as never,
+  });
+  renderWithMantine(<AndroidApp />);
+  await screen.findByText("White to move");
+  fireEvent.click(screen.getByRole("button", { name: "Friend" }));
+  expect(await screen.findByText(/ · 2 moves$/)).toBeInTheDocument();
+});
+
 it.each(["Computer", "Friend"])("asks before leaving a new %s game with no moves", async (mode) => {
   const save = vi.fn(() => "unused");
   mockCommands({ settingsGetAll: () => [], enginesList: () => [], gamesSave: save });
