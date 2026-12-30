@@ -731,6 +731,25 @@ describe("the online game", () => {
     expect(screen.queryByTestId("online-game")).toBeNull();
   });
 
+  it("a closed result stays closed when you leave the page; the rematch has its own, as many moves long", async () => {
+    const { router } = await openApp();
+    await startGame();
+    await move("e2", "e4");
+    await friendDoes(() => hooks.friendResigns());
+    fireEvent.click(within(await screen.findByTestId("game-over")).getByRole("button", { name: "Close" }));
+    await act(async () => router.navigate({ to: "/games" }));
+    await waitFor(() => expect(screen.queryByTestId("online-game")).toBeNull());
+    await act(async () => router.navigate({ to: "/online" }));
+    await screen.findByTestId("online-game");
+    expect(screen.queryByTestId("game-over")).toBeNull();
+    await friendDoes(() => hooks.friendOffersRematch());
+    fireEvent.click(await screen.findByTestId("online-rematch-accept"));
+    await settle();
+    await friendDoes(() => hooks.friendMove("e2e4"));
+    await friendDoes(() => hooks.friendResigns());
+    expect(await screen.findByTestId("game-over")).toHaveTextContent("You won!");
+  });
+
   it("abort, then rematch from the card; the friend declines, then leaves", async () => {
     await openApp();
     await startGame();

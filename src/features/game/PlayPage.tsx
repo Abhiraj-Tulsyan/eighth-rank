@@ -77,6 +77,7 @@ import {
 } from "./boardView";
 import { ClockBar } from "./ClockBar";
 import { timeControlName } from "./clock";
+import { useClosedResult } from "./closedResult";
 import { GameOverCard, gameOverText } from "./GameOverCard";
 import {
   type Color,
@@ -199,7 +200,7 @@ export function PlayPage() {
   // Blindfold: the board is drawn without pieces (and without anything that gives them away).
   const piecesHidden = blindfoldOn && !blindfold.revealed;
   // The game-over card can be closed to look at the final position.
-  const [closedCardFor, setClosedCardFor] = useState<typeof game | null>(null);
+  const [resultClosed, closeResult] = useClosedResult(game);
   useMoveSounds(game);
   useEffect(addAnalysisViewer, []);
 
@@ -358,14 +359,14 @@ export function PlayPage() {
   };
 
   const gameOver =
-    live.outcome && shown.live && !view.line && closedCardFor !== game ? (
+    live.outcome && shown.live && !view.line && !resultClosed ? (
       <GameOverCard
         text={gameOverText(live.outcome, vsComputer, playerColor, engineName)}
         onNewGame={store.newBoard}
         onPlayAgain={vsComputer || vsFriend ? () => store.playAgain() : undefined}
         onAnalyse={analyse}
         onReview={canReview ? review : undefined}
-        onClose={() => setClosedCardFor(game)}
+        onClose={() => closeResult(true)}
       />
     ) : undefined;
 

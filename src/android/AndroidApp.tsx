@@ -39,6 +39,7 @@ import { freeMark, safetyView } from "@/features/coach/safetyView";
 import { ErrorBoundary } from "@/features/errors/ErrorBoundary";
 import { shownPosition } from "@/features/game/boardView";
 import { ClockBar } from "@/features/game/ClockBar";
+import { useClosedResult } from "@/features/game/closedResult";
 import { GameOverCard, gameOverText } from "@/features/game/GameOverCard";
 import {
   checkedColor,
@@ -276,7 +277,7 @@ function LocalBoard({ analyse, join }: { analyse: () => void; join: () => void }
   const [preview, setPreview] = useState<{ source: Game; game: Game; step: number; rank: number } | null>(
     null,
   );
-  const [closed, setClosed] = useState<number | null>(null);
+  const [resultClosed, closeResult] = useClosedResult(game);
   const computer = store.mode === "vs_engine";
   const friend = store.mode === "vs_friend";
   const practice = !computer && !friend;
@@ -722,7 +723,7 @@ function LocalBoard({ analyse, join }: { analyse: () => void; join: () => void }
                   finished={!!outcome}
                 />
               )}
-              {outcome && shown.live && closed !== store.gameSerial ? (
+              {outcome && shown.live && !resultClosed ? (
                 <GameOverCard
                   text={gameOverText(
                     outcome,
@@ -730,7 +731,7 @@ function LocalBoard({ analyse, join }: { analyse: () => void; join: () => void }
                     store.playerColor,
                     store.maia === null ? "Stockfish" : maiaName(store.maia),
                   )}
-                  onClose={() => setClosed(store.gameSerial)}
+                  onClose={() => closeResult(true)}
                   onAnalyse={openAnalysis}
                   playAgainLabel="Rematch"
                   onNewGame={practice ? home : undefined}

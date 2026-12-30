@@ -314,7 +314,8 @@ starts `src/android/main.tsx`. The same preview server (port 1430, or
 `e2e/android/`; the desktop projects skip it. It catches what jsdom cannot
 see, such as CSS-module rules and container queries: `timeUp.spec.ts` checks
 the time limit's short mark on Analysis and Play, and `back.spec.ts` presses
-Android's Back on every window and page. With `?online=…` in the address the
+Android's Back on every window and page, and `play.spec.ts` checks that Play is
+as you left it when you come back. With `?online=…` in the address the
 test plays the online friend, as in the desktop tests.
 
 ## Rules
