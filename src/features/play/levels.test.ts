@@ -31,14 +31,21 @@ describe("computer levels", () => {
     expect(Object.keys(level.limits).length).toBeGreaterThan(0);
   });
 
-  it("gets stronger with every level", () => {
-    const strength = (l: (typeof COMPUTER_LEVELS)[number]) =>
-      l.options.UCI_LimitStrength === true
-        ? 1000 + Number(l.options.UCI_Elo)
-        : Number(l.options["Skill Level"]);
-    const values = COMPUTER_LEVELS.slice(0, 7).map(strength);
-    expect(values).toEqual([...values].sort((a, b) => a - b));
-    expect(new Set(values).size).toBe(values.length);
+  it("gets stronger with every level: one scale, Stockfish's own rating, rising from its weakest", () => {
+    expect(computerLevel(1)).toMatchObject({
+      options: { UCI_LimitStrength: false, "Skill Level": 0 },
+      limits: { depth: 1 },
+    });
+    let below = 1320; // the lowest Stockfish takes: as weak as level 1's Skill Level 0
+    let depth = 1;
+    for (const { level, rating, options, limits } of COMPUTER_LEVELS.slice(1, 7)) {
+      expect(options.UCI_LimitStrength, `level ${level}`).toBe(true);
+      expect(Number(options.UCI_Elo), `level ${level}`).toBeGreaterThan(below);
+      below = Number(options.UCI_Elo);
+      expect(rating, "the number people see is the one asked for").toBe(`~${below}`);
+      expect(limits.depth, `level ${level} stops soon after its choice`).toBeGreaterThan(depth);
+      depth = Number(limits.depth);
+    }
     expect(computerLevel(8).options).toEqual({ UCI_LimitStrength: false, "Skill Level": 20 });
   });
 
@@ -54,7 +61,7 @@ describe("computer levels", () => {
   });
 
   it("labels levels for people", () => {
-    expect(levelLabel(4)).toBe("Level 4 · Club (~1400)");
+    expect(levelLabel(4)).toBe("Level 4 · Club (~1700)");
     expect(() => computerLevel(9)).toThrow(RangeError);
   });
 });

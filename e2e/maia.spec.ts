@@ -51,7 +51,7 @@ test.describe("a game against Maia", () => {
     const dialog = await newGame(page);
     const opponent = (name: string) => dialog.getByRole("radio", { name, exact: true });
     await expect(opponent("Stockfish")).toBeChecked();
-    await expect(dialog.getByTestId("level-description")).toHaveText("3 · Casual (~1200)");
+    await expect(dialog.getByTestId("level-description")).toHaveText("3 · Casual (~1550)");
     await dialog.getByText("Maia", { exact: true }).click();
     await expect(dialog.getByTestId("opponent-description")).toContainText("Plays like people");
     await expect(dialog.getByTestId("level-description")).toHaveText("1000");
@@ -77,7 +77,7 @@ test.describe("a game against Maia", () => {
     await expect(opponent("Maia")).toBeChecked();
     await expect(dialog.getByTestId("level-description")).toHaveText("1400");
     await dialog.getByText("Stockfish", { exact: true }).click();
-    await expect(dialog.getByTestId("level-description")).toHaveText("3 · Casual (~1200)");
+    await expect(dialog.getByTestId("level-description")).toHaveText("3 · Casual (~1550)");
   });
 
   test("Maia moves, its name is on the board, and Stockfish still judges and hints", async ({ page }) => {
