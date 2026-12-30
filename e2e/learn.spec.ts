@@ -223,6 +223,8 @@ test.describe("learn: endgames", () => {
     await expect(page.getByTestId("board")).toHaveAttribute("data-orientation", "black");
     await expect.poll(async () => (await moves(page)).length).toBe(1); // White's first move
     await expect(page.getByTestId("endgame-moves")).toHaveText("0 / 20");
+    // The buttons under the moves say everything ("Next position", not "Next positi").
+    expect(await panelOverflow(page)).toEqual([]);
   });
 });
 
