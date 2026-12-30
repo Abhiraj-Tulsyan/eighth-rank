@@ -2712,6 +2712,10 @@ describe("analysis page", () => {
     await userEvent.click(screen.getByRole("button", { name: "Delete" }));
     expect(moveText()).toBe("1.e4e5");
     await userEvent.click(screen.getByRole("button", { name: "New board" }));
+    // There are moves on the board: it asks first (#168).
+    const question = await screen.findByRole("dialog", { name: "Start a new board?" });
+    expect(moveText()).toBe("1.e4e5");
+    await userEvent.click(within(question).getByRole("button", { name: "New board" }));
     expect(screen.getByText(/Move any piece to start/)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Delete" })).toBeDisabled();
   });

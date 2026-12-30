@@ -691,6 +691,9 @@ await exercise("Analysis horizontal history, coaching and reset", async ({ p, cl
   await click("First move");
   await expect(moves.first()).toBeInViewport({ ratio: 0.99 });
   await click("New board");
+  // It asks first, as Delete does: twenty moves would go.
+  await expect(moves).toHaveCount(20);
+  await p.getByRole("dialog").getByRole("button", { name: "New board" }).click();
   await expect(moves).toHaveCount(0);
   await load("r5k1/8/8/8/3Q4/8/8/7K w - - 0 1");
   await expect(p.getByTestId("engine-depth")).toHaveText("depth 9", { timeout: 30000 });
