@@ -430,8 +430,40 @@ describe("4. a piece can be taken for free", () => {
         best: "d1d7",
         reply: ["e7e6"],
       },
+      {
+        name: "a swap of queens: Qxf7 took one, and Rxf7 takes one back",
+        fen: "2kr4/ppp2Q2/3p4/3P4/4P1b1/1B6/PPP2q2/2K2R2 b - - 1 26",
+        played: "f2f7",
+        best: "f2e3",
+        reply: ["f1f7"],
+      },
+      {
+        name: "a knight that took a rook",
+        fen: "r3bNk1/p5pq/2p1p2p/1p1nPp2/2pP1R2/2P2RQP/P1P2PP1/6K1 b - - 0 23",
+        played: "d5f4",
+        best: "h7g6",
+        reply: ["g3f4"],
+      },
+      {
+        name: "a pawn that took a pawn in passing",
+        fen: "4k3/2p5/8/3pP3/8/8/8/4K3 w - d6 0 2",
+        played: "e5d6",
+        best: "e1e2",
+        reply: ["c7d6"],
+      },
     ],
   );
+
+  it("still says so when the piece you took was worth less", () => {
+    const result = explain({
+      name: "the queen takes a knight, and the bishop on f3 takes the queen",
+      fen: "8/p1k1q3/2np4/1Q6/8/5bP1/PP1BN2P/2R1KBR1 w - - 3 33",
+      played: "b5c6",
+      best: "b5a5",
+      reply: ["f3c6"],
+    });
+    expect(result?.text).toBe("Your queen on c6 can be taken for free. Bxc6 wins it.");
+  });
 });
 
 describe("5. the move left a piece unprotected", () => {
