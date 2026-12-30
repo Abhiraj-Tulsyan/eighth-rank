@@ -837,6 +837,19 @@ test.describe("leaving and coming back", () => {
     expect((await calls(page)).leave).toBeUndefined();
   });
 
+  test("closing the window while a code waits says that the code stops working (#179)", async ({ page }) => {
+    await openApp(page);
+    await page.getByRole("button", { name: /^Play a friend online/ }).click();
+    await page.getByRole("button", { name: "Create game" }).click();
+    await expect(page.getByTestId("online-code-text")).toBeVisible();
+    await friend(page, "requestClose");
+    const confirm = page.getByRole("dialog", { name: "Close 8th Rank?" });
+    await expect(confirm).toContainText("Your game has not started yet.");
+    // Above the dialog with the code, so it can be pressed.
+    await confirm.getByTestId("online-close-confirm-button").click();
+    await expect.poll(() => page.evaluate(() => window.__eighthRankE2e?.online.windowsClosed())).toBe(1);
+  });
+
   test("a required update came after the game, and its room is still open: the window's X asks and closes", async ({
     page,
   }) => {

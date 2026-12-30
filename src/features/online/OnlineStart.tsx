@@ -129,6 +129,9 @@ export function OnlineCloseConfirm() {
   const games = useOnlineStore(
     (s) => Object.values(s.boards).filter((b) => b.session && !b.session.ended && !isFinal(b.session)).length,
   );
+  // A game you left, or one that has not started, is nothing to come back to (#179).
+  const comeBack = useOnlineStore((s) => Object.values(s.boards).some((b) => b.session && !b.session.ended));
+  const unstarted = useOnlineStore((s) => Object.values(s.boards).some((b) => !b.session && !b.waiting?.end));
   const many = going && games > 1;
   const stay = useOnlineStore((s) => s.cancelClose);
   const close = useOnlineStore((s) => s.closeWindow);
@@ -151,7 +154,11 @@ export function OnlineCloseConfirm() {
           ? "8th Rank closes and the games go on: your friends see you away, and your clocks run as in any game. Open 8th Rank again and choose Return to your online games."
           : going
             ? "8th Rank closes and the game goes on: your friend sees you away, and your clock runs as in any game. Open 8th Rank again and choose Return to your online game."
-            : "Your friend sees you away. Open 8th Rank again to come back to this game."}
+            : comeBack
+              ? "Your friend sees you away. Open 8th Rank again to come back to this game."
+              : unstarted
+                ? "Your game has not started yet. If you close 8th Rank, its code stops working."
+                : "8th Rank is still telling your friend that you left. If you close it now, it tells them the next time you open it."}
       </Text>
       <Group justify="flex-end">
         <Button variant="default" onClick={stay} data-testid="online-close-stay">
