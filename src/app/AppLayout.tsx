@@ -14,7 +14,7 @@ import {
   IconWorld,
 } from "@tabler/icons-react";
 import { Link, useLinkProps, useRouterState } from "@tanstack/react-router";
-import { type ReactNode, useEffect, useId } from "react";
+import { type ReactNode, useEffect, useId, useRef } from "react";
 import logoUrl from "@/assets/logo.svg";
 import { VoiceOffer } from "@/features/blindfold/VoiceOffer";
 import { ErrorBoundary } from "@/features/errors/ErrorBoundary";
@@ -107,6 +107,12 @@ function LearnNav({ pathname, icon }: { pathname: string; icon: ReactNode }) {
   // A link to the last section, without the "current page" mark the router gives the link to the page shown.
   const { "aria-current": _current, ...link } = useLinkProps({ to: target });
   const sectionsId = useId();
+  const sections = useRef<HTMLDivElement>(null);
+  // The section opened is in view, also when the menu is taller than the window.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: again for each section opened
+  useEffect(() => {
+    sections.current?.querySelector("[data-active]")?.scrollIntoView({ block: "nearest" });
+  }, [pathname]);
   return (
     <>
       <NavLink
@@ -121,7 +127,7 @@ function LearnNav({ pathname, icon }: { pathname: string; icon: ReactNode }) {
         aria-controls={sectionsId}
         data-testid="nav-learn"
       />
-      <div id={sectionsId} className={classes.subItems} hidden={!open}>
+      <div ref={sections} id={sectionsId} className={classes.subItems} hidden={!open}>
         {open &&
           LEARN_SECTIONS.map((s) => (
             <NavItem key={s.to} to={s.to} label={s.label} active={pathname === s.to} sub />
@@ -190,12 +196,14 @@ export function AppLayout({ children }: { children: ReactNode }) {
             </Text>
           </Group>
         </AppShell.Section>
-        {/* Scrolls when it does not fit (a small window, large text, Learn's sections shown); Engines, Settings, Report an issue and Request a feature stay below. */}
+        {/* Scrolls when it does not fit (a small window, large text), its edge faded where there is more; Engines, Settings, Report an issue and Request a feature stay below. */}
         <AppShell.Section
           grow
           component={ScrollArea}
           type="auto"
           offsetScrollbars="y"
+          scrollFade="y"
+          scrollFadeSize={24}
           className={classes.mainNav}
         >
           <nav aria-label="Main">

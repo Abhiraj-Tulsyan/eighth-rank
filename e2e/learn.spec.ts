@@ -79,6 +79,8 @@ test.describe("learn: the menu", () => {
   for (const [width, height, fontScale] of [
     [900, 600, 1], // the app's smallest window
     [1280, 800, 1.3], // a wider system font, or larger text
+    [1280, 820, 1], // the app's window at the first start
+    [1366, 768, 1], // a small laptop's screen
   ] as const) {
     test(`the sections fit in the menu at ${width}×${height}, text ×${fontScale}`, async ({ page }) => {
       await page.setViewportSize({ width, height });
@@ -104,6 +106,52 @@ test.describe("learn: the menu", () => {
       for (const size of await controlSizes(page, 'nav[aria-label="Main"] a')) {
         expect(size).toBeGreaterThanOrEqual(24);
       }
+
+      // As wide as the fonts of Windows and macOS (GitHub's, DejaVu Sans, is much wider).
+      await page.addStyleTag({
+        content: ":root { --mantine-font-family: 'Liberation Sans', sans-serif !important; }",
+      });
+      // And its height (#170). Which links are cut by an edge or past it, and which edges fade out.
+      const past = () =>
+        nav.evaluate((el) => {
+          const menu = el.closest(".mantine-ScrollArea-viewport") as HTMLElement;
+          const { top, bottom } = menu.getBoundingClientRect();
+          const names = (cut: (r: DOMRect) => boolean) =>
+            [...el.querySelectorAll("a")].filter((a) => cut(a.getBoundingClientRect())).map((a) => a.text);
+          return {
+            above: names((r) => r.top < top - 0.5),
+            below: names((r) => r.bottom > bottom + 0.5),
+            faded: ["top", "bottom"].filter((edge) => menu.hasAttribute(`data-fade-${edge}`)),
+          };
+        });
+      const learn = nav.getByRole("link", { name: "Learn", exact: true });
+      const ordinary = height > 600 && fontScale === 1; // then all of it is in view
+      const inView = async (open: string) => {
+        await expect(nav.getByRole("link", { name: open, exact: true })).toHaveAttribute(
+          "aria-current",
+          "page",
+        );
+        await expect(async () => {
+          const { above, below, faded } = await past();
+          expect([...above, ...below]).not.toContain(open);
+          if (ordinary) expect([...above, ...below]).toEqual([]);
+          else expect([...above, ...below].length).toBeGreaterThan(0);
+          expect(faded).toEqual([...(above.length ? ["top"] : []), ...(below.length ? ["bottom"] : [])]);
+        }).toPass({ timeout: 3000 });
+      };
+      await inView("Championships");
+      // Away and back: Learn opens the section left last, and it is in view again.
+      await nav.getByRole("link", { name: "Play", exact: true }).click();
+      await learn.click();
+      await inView("Championships");
+      // Opened at its first section, Learn stays under the pointer.
+      await nav.getByRole("link", { name: "Basics", exact: true }).click();
+      await nav.getByRole("link", { name: "Play", exact: true }).click();
+      await expect(learn).toHaveAttribute("aria-expanded", "false");
+      const before = await learn.boundingBox();
+      await learn.click();
+      await inView("Basics");
+      expect(await learn.boundingBox()).toEqual(before);
     });
   }
 });
