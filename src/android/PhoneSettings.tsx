@@ -64,6 +64,7 @@ export function EvaluationSwitches() {
       />
       <Switch
         label="Engine lines"
+        description="Only in games against the computer"
         checked={settings.showEngineLines}
         onChange={(e) => void update("showEngineLines", e.currentTarget.checked)}
       />

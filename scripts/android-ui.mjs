@@ -853,7 +853,7 @@ await exercise("Play uses spare room above the four choices", async ({ p, button
   await p.getByText("White", { exact: true }).click();
   await click("Start game");
   await click("Computer settings");
-  await p.getByRole("switch", { name: "Engine lines", exact: true }).click();
+  await p.getByRole("switch", { name: "Engine lines" }).click();
   await click("Done");
   await expect(p.getByTestId("engine-line").first()).toBeVisible({ timeout: 30000 });
   await expect(logo).toBeHidden();

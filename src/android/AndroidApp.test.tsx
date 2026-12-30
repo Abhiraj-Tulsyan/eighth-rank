@@ -1377,6 +1377,15 @@ it("Settings checks for an update, then rechecks before it installs one", async 
   expect(screen.getByRole("button", { name: "Update" })).toBeEnabled();
 });
 
+it("Settings, Analysis says that Engine lines is for games, not for the Analysis page", async () => {
+  mockCommands({ settingsGetAll: () => [], enginesList: () => [] });
+  renderWithMantine(<PhoneSettings showChesscomGames={() => undefined} />);
+  fireEvent.click(screen.getByRole("button", { name: /^Analysis/ }));
+  expect(await screen.findByRole("switch", { name: /^Engine lines/ })).toHaveAccessibleName(
+    /Only in games against the computer/,
+  );
+});
+
 it("Settings says when it could not check for an update, and checks again", async () => {
   let fails = true;
   mockIPC((command) => {
