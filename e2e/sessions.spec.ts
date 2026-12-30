@@ -995,6 +995,29 @@ test("distinguishes teacher group posts and private chat while muted", async ({ 
   await page.getByRole("button", { name: "Private chat with Meera" }).click();
   await expect(page.getByRole("log")).toBeEmpty();
 });
+test("the buttons beside a notice can be pressed while it shows", async ({ page }) => {
+  await openApp(page);
+  await page.getByRole("navigation", { name: "Main" }).getByRole("link", { name: "Sessions" }).click();
+  await page.getByTestId("session-code-input").fill("7KQ2M9XA3FD8");
+  await page.getByTestId("session-join").click();
+  await expect(page.getByTestId("session-follow")).toBeVisible();
+  await page.evaluate((data) => window.__eighthRankE2e?.sessionPuzzle({ round: 1, data }), {
+    kind: "start",
+    fen: `${START} w KQkq - 0 1`,
+    goal: 0,
+    total: 1,
+    remaining: 60000,
+    allowed: false,
+    active: true,
+    closed: false,
+  } as const);
+  await expect(page.getByRole("alert")).toBeVisible();
+  // `trial`: would the press reach the button?
+  await page.getByRole("button", { name: "Leave session" }).click({ trial: true, timeout: 1000 });
+  await page.getByTestId("chat-open-group").click({ timeout: 1000 });
+  await expect(page.getByRole("alert")).toBeVisible();
+});
+
 test("alerts a student once for each teacher action and opens published results", async ({ page }) => {
   await page.setViewportSize({ width: 900, height: 600 });
   await openApp(page);
