@@ -1994,15 +1994,29 @@ await exercise("Update from inside the app keeps the games", async ({ p, click, 
     // Android asks once whether the app may install (tried by hand: docs/android.md). Then, from
     // Android 12, it installs without a word; before, it asks each time.
     shell("appops", "set", pkg, "REQUEST_INSTALL_PACKAGES", "allow");
-    const allowed = await restart();
+    const updates = async () => {
+      const page = await restart();
+      await page.getByRole("button", { name: /Settings$/ }).click();
+      await page
+        .getByRole("navigation", { name: "Settings" })
+        .getByRole("button", { name: "Updates" })
+        .click();
+      return page;
+    };
+    // The app ends half-way through a download: that half is dropped when the app starts again, not
+    // only at the next Update.
+    answer = "silent";
+    const cutOff = await updates();
+    await cutOff.getByRole("button", { name: "Update", exact: true }).click();
+    const downloading = cutOff.getByRole("dialog", { name: "Update 8th Rank" }).getByRole("status");
+    await expect(downloading).toContainText(/^Downloading, 50%/, { timeout: 60000 });
+    assert.notEqual(sessions(), "0", "half of an update is on the phone");
+    answer = "whole";
+    const allowed = await updates();
+    await expect.poll(sessions, { timeout: 30000 }).toBe("0");
     const state = () => shell(`dumpsys package ${pkg} | grep -E "lastUpdateTime|installerPackageName"`);
     const old = state();
     const pid = shell("pidof", pkg);
-    await allowed.getByRole("button", { name: /Settings$/ }).click();
-    await allowed
-      .getByRole("navigation", { name: "Settings" })
-      .getByRole("button", { name: "Updates" })
-      .click();
     await allowed.getByRole("button", { name: "Update", exact: true }).click();
     if (sdk < 31) await tapInstaller(/^(Update|Install)$/i);
     await expect.poll(state, { timeout: 120000 }).not.toBe(old);

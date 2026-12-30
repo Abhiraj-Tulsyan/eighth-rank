@@ -266,9 +266,10 @@ X.Y.Z is required" once it is confirmed). It never interrupts a game: it waits w
 game goes on (on any page), while a game against the computer or a friend is played on the Play
 page, while a game's clock runs, and while the game review, an error report or the voice offer is
 open; then it blocks. An online game that comes back on its board after that (the app reconnects it
-at start-up) is played to its end first, and a check that finds another version, or none, ends the
-block. (A game against the computer is saved after every move and comes back
-after the update; online play already refuses to start a game on an older version.)
+at start-up), or a rematch that a friend accepts while the update is downloaded or backed up, is
+played to its end first, and a check (online play's too) that finds another version, or none, ends the
+block. (A game against the computer is saved after every move and comes back after the update; online
+play already refuses to start a game on an older version.)
 
 **Who obeys it.** Only copies of 0.7.0 and later: an installed copy can only follow a rule it
 already contains. 0.6.0 and older show the critical dialog, with Later. A copy that is offline,

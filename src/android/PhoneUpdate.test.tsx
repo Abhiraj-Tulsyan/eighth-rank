@@ -434,6 +434,35 @@ describe("a game that is not saved", () => {
     await sees(UNSAVED);
     expect(calls).toEqual(["check", "install", "cancel"]);
   });
+
+  it.each([
+    ["a save that fails", () => useOnlineSaves.setState({ unsaved: 1 }), UNSAVED],
+    ["a session that begins", () => useClassroom.setState({ phase: "live" }), UPDATE_BLOCKED],
+  ])("%s while Android installs without a question takes the update back", async (_, happens, why) => {
+    const { calls, installs } = android();
+    renderWithMantine(<PhoneUpdate />);
+    act(() => void updatePhone());
+    await waitFor(() => expect(installs).toHaveLength(1));
+    act(() => installs[0]?.percent(100));
+    await sees(/^Android is installing it/);
+    act(happens);
+    await sees(why);
+    expect(calls).toEqual(["check", "install", "cancel"]);
+    await act(async () => installs[0]?.fail("cancelled"));
+    await sees(why);
+  });
+
+  it("once Android asks, the answer to its question decides", async () => {
+    const { calls, installs } = android();
+    renderWithMantine(<PhoneUpdate />);
+    act(() => void updatePhone());
+    await waitFor(() => expect(installs).toHaveLength(1));
+    act(() => installs[0]?.percent(101));
+    await sees("Show Android's question");
+    act(() => useOnlineSaves.setState({ unsaved: 1 }));
+    await sees("Show Android's question");
+    expect(calls).toEqual(["check", "install"]);
+  });
 });
 
 describe("an old copy that wants to go online", () => {
