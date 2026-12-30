@@ -2918,6 +2918,11 @@ impl Session {
     /// taken in order, but two games have no order between them: a line could come before the
     /// Accept that opens its chat, and lose its words (#131).
     fn before_chat(&self, now: u64, next: &Out) -> Option<Out> {
+        // While the friend is away it would reach nobody, and go again with every token of the
+        // pacer, before anything that waits behind. All of it goes again, in order, on their return.
+        if !self.friend_here {
+            return None;
+        }
         let (Out::Fresh { game, seq } | Out::Again { game, seq, .. }) = next else {
             return None;
         };
