@@ -1,0 +1,13 @@
+/* The column of the buttons: the others pass under it when the list is wider than its window. */
+.buttons {
+  position: sticky;
+  right: 0;
+  background-color: inherit;
+  /* Never over the line under a row. */
+  background-clip: padding-box;
+}
+
+/* Rows without a colour of their own take the page's, for the buttons' column to have too. */
+.list :where(thead tr, tbody tr:nth-of-type(even)) {
+  background-color: var(--mantine-color-body);
+}

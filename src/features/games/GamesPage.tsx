@@ -29,6 +29,7 @@ import { gameOpen, useOnlineStore } from "@/features/online/onlineStore";
 import { commands, type GameOpponent, type GameSummary } from "@/lib/bindings";
 import { copyText } from "@/lib/clipboard";
 import { deleteGame, openSavedGame, stopOpening } from "./deleteGame";
+import classes from "./GamesPage.module.css";
 import { shownPages, useAutosaveStore } from "./savedGames";
 
 export const PAGE_SIZE = 50;
@@ -283,10 +284,15 @@ function GamesList({
             </Text>
           )
         ) : (
-          // Nothing is cut: the players' names and the buttons may wrap; in the smallest window the
-          // table scrolls sideways.
-          <Table.ScrollContainer minWidth={760}>
+          // The players' names and the buttons may wrap. A list that is still too wide scrolls sideways
+          // under its buttons, which stay in view (#167); an id reached with the keyboard is scrolled
+          // clear of them (`scrollPaddingRight`: the buttons on one line).
+          <Table.ScrollContainer
+            minWidth={0}
+            scrollAreaProps={{ viewportProps: { style: { scrollPaddingRight: "21rem" } } }}
+          >
             <Table
+              className={classes.list}
               striped
               highlightOnHover
               aria-label="Saved games"
@@ -300,7 +306,7 @@ function GamesList({
                   <Table.Th>Result</Table.Th>
                   <Table.Th>Moves</Table.Th>
                   <Table.Th>{chesscom ? "Opening and ID" : "Name and IDs"}</Table.Th>
-                  <Table.Th />
+                  <Table.Th className={classes.buttons} />
                 </Table.Tr>
               </Table.Thead>
               <Table.Tbody>
@@ -419,7 +425,7 @@ function GamesList({
                           )}
                         </Stack>
                       </Table.Td>
-                      <Table.Td>
+                      <Table.Td className={classes.buttons}>
                         <Group gap={6} justify="flex-end" wrap={wide ? "nowrap" : "wrap"}>
                           {/* An online game is played from Play (Return to your online game), a game from
                               Chess.com was played there; here they can be analysed. */}
