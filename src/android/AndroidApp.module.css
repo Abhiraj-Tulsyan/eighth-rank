@@ -183,10 +183,8 @@
   display: grid;
   height: 100%;
   grid-template-columns: minmax(0, 1fr);
-  grid-template-rows: minmax(0, 1fr) max(100px, min(calc(100cqw - 12px), 100cqh - 2 * var(--room))) minmax(
-      0,
-      1fr
-    );
+  --top: minmax(0, 1fr);
+  grid-template-rows: var(--top) max(100px, min(calc(100cqw - 12px), 100cqh - 2 * var(--room))) minmax(0, 1fr);
 }
 .app [data-board-top],
 .app [data-board-panel] {
@@ -265,7 +263,7 @@
 }
 @media (orientation: portrait) {
   .app :is([data-board-page="play"], [data-board-page="analysis"]):has([data-aside]) {
-    grid-template-rows: minmax(0, 1fr) max(
+    grid-template-rows: var(--top) max(
         100px,
         min(100cqw - 12px - var(--meter-space), 100cqh - 2 * var(--room))
       ) minmax(0, 1fr);
@@ -1080,14 +1078,16 @@
   }
 }
 
-/* Short portrait screens still fit all three lines above a centred board.
+/* Short portrait screens still fit all three lines above the board.
    The move list can scroll independently of the controls. */
 @container (height < 650px) and (orientation: portrait) {
   .app [data-board-page="play"][data-computer] {
     --room: 136px;
   }
+  /* What the heading and the lines leave free goes below the board: a coach's reason can take three lines. */
   .app [data-board-page="analysis"] {
     --room: 139px;
+    --top: 127px;
   }
   .app [data-board-page="analysis"] [data-steps] {
     padding-block: 5px 0;

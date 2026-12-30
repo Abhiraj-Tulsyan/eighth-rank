@@ -112,15 +112,14 @@ button.move {
 }
 .history + .coach {
   margin: 2px 10px;
+  padding-block: 2px;
   font-size: 13px;
+  line-height: 1.35;
 }
 
 @container (height < 650px) {
   .strip {
     padding-block: 0;
     line-height: 34px;
-  }
-  .history + .coach {
-    padding-block: 2px;
   }
 }
