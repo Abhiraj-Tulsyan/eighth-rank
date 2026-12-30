@@ -1222,6 +1222,23 @@ describe("the chat", () => {
     expect(oneBoard().session?.chat.unread).toBe(0);
   });
 
+  it("a tap on a phone alert during a class closes the alert and stays in the class", async () => {
+    await openApp();
+    fireEvent.click(screen.getByTestId("online-open"));
+    fireEvent.click(await screen.findByRole("button", { name: "Create game" }));
+    await screen.findByTestId("online-code-text");
+    fireEvent.click(screen.getByRole("button", { name: "Done" }));
+    const open = vi.fn();
+    renderWithMantine(<OnlineAlerts playing openPlay={open} />);
+    act(() => useClassroom.setState({ phase: "live" }));
+    await act(async () => hooks.friendJoins());
+    const alert = await screen.findByTestId("phone-online-alert");
+    expect(alert).toHaveTextContent("Your friend joined");
+    fireEvent.click(alert);
+    expect(screen.queryByTestId("phone-online-alert")).toBeNull();
+    expect(open).not.toHaveBeenCalled();
+  });
+
   it("tells you on the way back to the game that your friend wrote while you were away from it", async () => {
     await openApp();
     await startGame();

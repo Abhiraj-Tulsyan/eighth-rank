@@ -1,14 +1,12 @@
 import { UnstyledButton } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
 import { useNavigate } from "@tanstack/react-router";
-import { useCallback, useEffect } from "react";
+import { useCallback, useEffect, useRef } from "react";
 import type { GameId } from "./backend";
 import { useCallStore } from "./callStore";
 import { friendLabel } from "./friendName";
-import { chime, newsWords, useOnlineNews } from "./news";
+import { chime, type News, newsWords, stillNews, useOnlineNews } from "./news";
 import { boardsShown, useOnlineStore } from "./onlineStore";
-
-const noticeId = (id: GameId, call = false) => `online-${call ? "call-" : ""}${id}`;
 
 /**
  * The computer's notices of online boards not on the screen (news.ts), a few seconds at the top right: as
@@ -17,13 +15,20 @@ const noticeId = (id: GameId, call = false) => `online-${call ? "call-" : ""}${i
  */
 export function OnlineNews({ pathname }: { pathname: string }) {
   const navigate = useNavigate();
+  // The notice each board shows now, and the one of its call. Each has an id of its own: with the id of
+  // the one before it would go when that one's time is up.
+  const notices = useRef(new Map<string, { id: string; news: News | "call" }>());
+  const hide = useCallback((board: GameId, call = false) => {
+    const now = notices.current.get(call ? `call ${board}` : board);
+    if (now) notifications.hide(now.id);
+  }, []);
   const open = useOnlineStore(boardsShown);
   const onScreen = open && pathname === "/online";
   const shown = useOnlineStore((s) => (onScreen ? s.main : null));
   // You went to its board: seen.
   useEffect(() => {
-    if (shown) notifications.hide(noticeId(shown));
-  }, [shown]);
+    if (shown) hide(shown);
+  }, [shown, hide]);
   const ringing = useCallStore((s) =>
     Object.keys(s.calls).find((id) => s.calls[id]?.view?.phase === "ringing"),
   );
@@ -33,20 +38,20 @@ export function OnlineNews({ pathname }: { pathname: string }) {
   );
 
   const notice = useCallback(
-    (id: GameId, words: string, call = false) => {
-      const own = noticeId(id, call);
+    (board: GameId, words: string, news: News | "call") => {
+      const call = news === "call";
+      const key = call ? `call ${board}` : board;
       // One a board, and one for its call: the newest takes the place of the one before.
-      notifications.hide(own);
-      notifications.show({
-        id: own,
+      hide(board, call);
+      const id = notifications.show({
         message: (
           <UnstyledButton
             fz="sm"
             w="100%"
             onClick={() => {
-              notifications.hide(own);
+              hide(board, call);
               const store = useOnlineStore.getState();
-              store.show(id);
+              store.show(board);
               if (store.hidden) void store.returnToGame();
               void navigate({ to: "/online" });
             }}
@@ -56,11 +61,13 @@ export function OnlineNews({ pathname }: { pathname: string }) {
         ),
         // A call as long as it rings (callStore plays the ring).
         autoClose: call ? false : 4_000,
+        onClose: () => notices.current.delete(key),
         position: "top-right",
         style: { width: 210, marginLeft: "auto" },
       });
+      notices.current.set(key, { id, news });
     },
-    [navigate],
+    [navigate, hide],
   );
   useOnlineNews(
     useCallback(
@@ -69,17 +76,17 @@ export function OnlineNews({ pathname }: { pathname: string }) {
         const board = boards[id];
         if (!board || (onScreen && (id === main || news !== "joined"))) return;
         if (!onScreen) chime();
-        notice(id, newsWords(news, board));
+        // A move does not take the place of a draw offer that is still open.
+        const offer = notices.current.get(id)?.news === "draw" && stillNews("draw", board);
+        if (news !== "move" || !offer) notice(id, newsWords(news, board), news);
       },
       [onScreen, notice],
     ),
   );
   useEffect(() => {
     if (!call || !caller) return;
-    notice(call, `${caller} is calling`, true);
-    return () => {
-      notifications.hide(noticeId(call, true));
-    };
-  }, [call, caller, notice]);
+    notice(call, `${caller} is calling`, "call");
+    return () => hide(call, true);
+  }, [call, caller, notice, hide]);
   return null;
 }

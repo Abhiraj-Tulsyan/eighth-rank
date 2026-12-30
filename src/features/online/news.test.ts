@@ -91,6 +91,20 @@ it("a draw you offered and the friend agreed to", async () => {
   ]);
 });
 
+it("the end you made yourself is no news: you resigned, agreed to a draw, or left", async () => {
+  await start("white");
+  await you("e2", "e4");
+  expect(await after(() => oneBoard().resign())).toEqual([]);
+  expect(newsOf(board(), board())).toBeNull();
+  await start("white");
+  await you("e2", "e4");
+  await after(() => hooks.friendOffersDraw());
+  expect(await after(() => void oneBoard().answerDraw(true))).toEqual([]);
+  await start("white");
+  await you("e2", "e4");
+  expect(await after(() => void oneBoard().leave())).toEqual([]);
+});
+
 it("a friend who leaves in the middle of the game", async () => {
   await start("white");
   await you("e2", "e4");

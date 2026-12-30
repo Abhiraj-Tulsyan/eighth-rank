@@ -92,6 +92,52 @@ test("from another page: joined, your move, a draw offer, a call, the result, a 
   expect(await played(page, "chime")).toBe(5);
 });
 
+/** An online game in progress, White, after 1. e4, and another page open. */
+async function awayFromGame(page: Page) {
+  await openApp(page);
+  await goTo(page, "Online");
+  await page.getByTestId("online-open").click();
+  const dialog = page.getByRole("dialog", { name: /^Play a friend online/ });
+  await dialog.getByText("White", { exact: true }).click();
+  await dialog.getByRole("button", { name: "Create game" }).click();
+  await expect(dialog.getByTestId("online-code-text")).toBeVisible();
+  await friend(page, "friendJoins");
+  await play(page, "e2", "e4");
+  await goTo(page, "Games");
+}
+
+test("a call that ends before you answer takes its notice with it", async ({ page }) => {
+  await awayFromGame(page);
+  await friend(page, "friendCalls");
+  await expect(notices(page)).toHaveText("Friend is calling");
+  await friend(page, "friendHangsUp");
+  await expect(notices(page)).toHaveCount(0);
+});
+
+test("a second notice has its own four seconds", async ({ page }) => {
+  await page.clock.install();
+  await awayFromGame(page);
+  await friend(page, "friendMove", "e7e5");
+  await expect(notices(page)).toHaveText("Your move against your friend");
+  await page.clock.runFor(3_000);
+  await friend(page, "friendResigns");
+  await expect(notices(page)).toHaveText(/^You won!/);
+  // The first one's time is over now, not the second one's.
+  await page.clock.runFor(3_000);
+  await expect(notices(page)).toHaveText(/^You won!/);
+  await page.clock.runFor(2_000);
+  await expect(notices(page)).toHaveCount(0);
+});
+
+test("a draw offer still open is not hidden by the friend's move", async ({ page }) => {
+  await awayFromGame(page);
+  await friend(page, "friendOffersDraw");
+  await expect(notices(page)).toHaveText("Your friend offers a draw");
+  await friend(page, "friendMove", "e7e5");
+  await expect(page.getByTestId("nav-online-your-move")).toHaveCount(1);
+  await expect(notices(page)).toHaveText("Your friend offers a draw");
+});
+
 test("with the boards on the screen a friend who joins another one is told, without a sound", async ({
   page,
 }) => {

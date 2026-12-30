@@ -108,6 +108,8 @@ export function OnlineAlerts({ playing, openPlay }: { playing: boolean; openPlay
         data-testid="phone-online-alert"
         onClick={() => {
           const store = useOnlineStore.getState();
+          // A class is not left by a tap: the notice only goes.
+          if (useClassroom.getState().phase !== "idle") setNotice(null);
           if (useClassroom.getState().phase !== "idle" || !store.order.includes(id)) return;
           store.show(id);
           if (store.hidden) void store.returnToGame();

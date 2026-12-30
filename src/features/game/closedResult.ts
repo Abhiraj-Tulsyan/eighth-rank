@@ -1,6 +1,6 @@
 /**
- * The games whose result window was closed. It stays closed for that game when you leave the page and
- * come back (#175); a page forgets its own state when it is left.
+ * Phone and online games: the result window that was closed stays closed when you leave the page and
+ * come back (#175). Play on a computer shows it again: only there it leads to "Review this game".
  */
 import { create } from "zustand";
 import { onTestReset } from "@/lib/resettable";

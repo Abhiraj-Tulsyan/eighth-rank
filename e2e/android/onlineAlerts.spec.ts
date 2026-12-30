@@ -99,6 +99,18 @@ test("the screen left in the middle of a game: the friend's move is said on Play
   await expect(page.getByTestId("online-game")).toBeVisible();
 });
 
+test("a draw offer still open is not hidden by the friend's move", async ({ page }) => {
+  await open(page, [], "./?online=none");
+  await onlineGame(page);
+  await play(page, "e2", "e4");
+  await tab(page, "Games").click();
+  await friend(page, "friendOffersDraw");
+  await says(page, "Your friend offers a draw", 1);
+  await friend(page, "friendMove", "e7e5");
+  await marked(page);
+  await expect(alert(page)).toHaveText("Your friend offers a draw");
+});
+
 test("a game found at the start: its old moves are not news, the friend's next one is", async ({ page }) => {
   await open(page, [], "./?online=running");
   await expect(page.getByText("White to move")).toBeVisible();
