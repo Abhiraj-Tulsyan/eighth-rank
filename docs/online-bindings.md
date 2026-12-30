@@ -589,9 +589,9 @@ type OnlineLogEntry = {
 ### Flags and the horizon
 
 `horizon` answers "could a friend's message I have not seen yet be stamped
-before time D?". Rust guarantees: **every message of the friend stamped at or
-before `horizon` is already in `entries`**. It is `null` when nothing can be
-promised yet.
+before time D?". Rust guarantees: on a settled log, **every message of the friend
+placed before `horizon` is already in `entries`** (one at that very moment may still
+come). It is `null` when nothing can be promised yet.
 
 - A flag (or any decision from the friend's silence) at deadline `D` may be
   decided only when `D < horizon`. Until then show "flag pending confirmation";

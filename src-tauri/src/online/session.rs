@@ -3188,8 +3188,8 @@ impl Session {
         }
     }
 
-    /// Every friend's frame stamped at or before this relay time is held
-    /// (docs/online-bindings.md, "Flags and the horizon").
+    /// Every friend's frame placed before this relay time is held, once the log is settled
+    /// (docs/online-bindings.md, "Flags and the horizon"; the simulation checks it, `check_horizon`).
     pub fn horizon(&self, game: u32) -> Option<u64> {
         let log = self.logs.get(&game)?;
         let from_friend = log.peer_horizon();
