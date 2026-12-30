@@ -606,7 +606,9 @@ a required update (any check)
   only call the `update_…` commands of src-tauri/src/updates.rs, so every install is
   verified and backed up first. A failed download or signature check takes no backup and installs
   nothing; a failed backup installs nothing unless the person then chooses "Install without a
-  backup" (the new version still backs up before it changes the schema).
+  backup" (the new version still backs up before it changes the schema). Why it failed is shown at
+  once, also when GitHub is asked again after it. A version that is installed and waits for "Restart
+  now" is not downloaded a second time.
 - **Signed by the release key.** The release workflow signs every update file with the
   update-signing key (repository secrets) and writes `latest.json` in one job after all builds,
   checking every signature against the public key in tauri.conf.json (scripts/updater-manifest.mjs).
@@ -642,8 +644,9 @@ a required update (any check)
   the download page and Quit. It waits while a game is in progress, then blocks, but for an online
   game that comes back on its board (after the start, say) or a rematch that a friend accepts during
   the download: that is shown, and played to its end first. A later check that finds another version,
-  or none, ends it. Not confirmed (offline, a failed download, signature or HEAD request), it falls
-  back to the critical dialog; a build from source is never blocked. `update_quit` closes the app.
+  or none, ends it; the check of online play counts too. Not confirmed (offline, a failed download,
+  signature or HEAD request), it falls back to the critical dialog; a build from source is never
+  blocked. `update_quit` closes the app.
 - **Links.** The Releases page, a version's page and the Support page open in the browser through
   tauri-plugin-opener, scoped to exactly those addresses (src/lib/links.ts checks them too).
 - **Going back** in this version is the pre-update backup plus the previous version's release page
