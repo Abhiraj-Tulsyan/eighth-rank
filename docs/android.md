@@ -92,15 +92,16 @@ failed. Offline play stays available. Settings checks the same GitHub release.
 ## Updating
 
 **Update** opens the Google Play page for a copy that came from Google Play. Every other copy
-downloads the release's APK (`8th.Rank_VERSION_android.apk`, about 200 MB) and hands it to
-Android's own installer (`UpdatesPlugin.kt`). The user decides when: nothing downloads by itself,
-and an online game, a call (also one with your voice off), a session or a game whose clock runs must
-end first; if a friend
-joins a waiting code during the download, the download stops. Android closes the app for an update, so
-nothing is downloaded while a game is being saved, and a game that could not be saved must be saved
-first (**Retry save**). **Cancel** stops the download too. It names the update it stops (the window
-gives each a number), so it counts also when it arrives before the download began, and never stops an
-update started after it. A Cancel in the very instant Android gets the file takes it back from Android
+downloads the release's APK (`8th.Rank_VERSION_android.apk`, about 200 MB) and hands it to Android's
+own installer (`UpdatesPlugin.kt`). The user decides when: nothing downloads by itself, and an
+online game, a call (also one with your voice off), a session or a game whose clock runs must end
+first; if a friend joins a waiting code during the download, the download stops. Android closes the
+app for an update, so nothing is downloaded while a game is being saved, and a game that could not
+be saved must be saved first (**Retry save**). The window keeps looking for both while Android
+installs without a question, and takes the update back; once Android asks, the user's answer
+decides. **Cancel** stops the download too. It names the update it stops (the window gives each a
+number), so it counts also when it arrives before the download began, and never stops an update
+started after it. A Cancel in the very instant Android gets the file takes it back from Android
 (`Cancellation`). The APK is written straight into the installer, so a stopped or refused one leaves
 nothing behind; a half that is left because the app ended is dropped when 8th Rank starts again.
 Android refuses a file that is broken, older or signed with another key, and keeps the installed app

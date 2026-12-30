@@ -75,10 +75,14 @@ export async function updatePhone() {
   const first = inTheWay();
   if (first) return show(first);
   show({ kind: "checking" });
-  // A friend who joins a waiting code keeps the game, as long as Android does not have the file.
+  // A friend who joins a waiting code keeps the game, and a save that fails can be tried again. Also
+  // while Android installs without a question, which takes a moment: Cancel takes the file back
+  // (UpdatesPlugin.kt). Once Android asks, the answer to its question decides.
   const watch = () => {
-    const at = usePhoneUpdate.getState().step?.kind;
-    if (mine !== run || (at !== "checking" && at !== "downloading")) return;
+    const at = usePhoneUpdate.getState().step;
+    const canStop =
+      at?.kind === "checking" || at?.kind === "downloading" || (at?.kind === "installing" && !at.asks);
+    if (mine !== run || !canStop) return;
     const step = inTheWay();
     if (!step) return;
     cancel();
