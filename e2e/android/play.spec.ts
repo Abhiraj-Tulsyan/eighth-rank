@@ -1,7 +1,7 @@
 import type { Page } from "@playwright/test";
 import { expect, test } from "../fixtures";
 import { clickMove } from "../helpers";
-import { box, friend, onlineGame, onTab, open, play, press, tab } from "./phone";
+import { box, friend, onlineGame, onTab, open, play, press, problems, tab } from "./phone";
 
 /** Play and the other tabs: what you left is as you left it when you come back (#175). */
 const result = (page: Page) => page.getByTestId("game-over");
@@ -64,4 +64,53 @@ test("online: a closed result stays closed too, Game result shows it, and an off
   await tab(page, "Play").click();
   await expect(again).toBeVisible();
   expect(await result(page).count()).toBe(0);
+});
+
+test("the chart button never throws your analysis away without a question", async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 640 });
+  await open(page);
+  const chart = "Analyse this position";
+  // A move can have its mark behind it.
+  const moves = page.locator("[data-node]");
+  const question = box(page, "Replace your analysis?");
+  await tab(page, "Analysis").click();
+  await clickMove(page, "d2", "d4");
+  await expect(moves).toHaveText([/^d4/]);
+
+  // Nothing on the board in Play: Analysis opens as you left it.
+  await tab(page, "Play").click();
+  await press(page, chart);
+  await onTab(page, "Analysis");
+  await expect(moves).toHaveText([/^d4/]);
+
+  // Moves in Play: it asks first, and Cancel keeps both boards.
+  await tab(page, "Play").click();
+  await local(page, "e2", "e4", "Black to move");
+  await press(page, chart);
+  await expect(question).toHaveCSS("opacity", "1");
+  expect(await problems(page, '[role="dialog"]')).toEqual([]);
+  await question.getByRole("button", { name: "Cancel" }).click();
+  await expect(question).toHaveCount(0);
+  await onTab(page, "Play");
+  await tab(page, "Analysis").click();
+  await expect(moves).toHaveText([/^d4/]);
+  await tab(page, "Play").click();
+  await press(page, chart);
+  await question.getByRole("button", { name: "Replace" }).click();
+  await onTab(page, "Analysis");
+  await expect(moves).toHaveText([/^e4/]);
+
+  // Nothing of your own was added to that game: the next one opens at once.
+  await tab(page, "Play").click();
+  await press(page, "Reset board");
+  await local(page, "c2", "c4", "Black to move");
+  await press(page, chart);
+  await onTab(page, "Analysis");
+  await expect(moves).toHaveText([/^c4/]);
+  // A move added to it is yours.
+  await clickMove(page, "g8", "f6");
+  await expect(moves).toHaveCount(2);
+  await tab(page, "Play").click();
+  await press(page, chart);
+  await expect(question).toBeVisible();
 });

@@ -23,12 +23,13 @@ import { useEffect, useMemo, useState } from "react";
 import { RetrySave } from "@/app/AppProviders";
 import { useAppStore } from "@/app/appStore";
 import logoUrl from "@/assets/logo.svg";
+import { useQuestion } from "@/features/analysis/AnalysisPage";
 import { hintReady, useAnalysisStore, useEngineHelp } from "@/features/analysis/analysis";
 import { EngineLines } from "@/features/analysis/EngineLines";
 import { EngineSettingsFields, useMoveFeedback } from "@/features/analysis/EngineSettings";
 import { EvalBar, evalBarState } from "@/features/analysis/EvalBar";
 import { badgeMoveIndex, judgeGame, positionKey, QUALITY_LABEL } from "@/features/analysis/moveQuality";
-import { AnalysisTab, loadInAnalysis } from "@/features/analysis/openInAnalysis";
+import { AnalysisTab, loadInAnalysis, ownMovesInAnalysis } from "@/features/analysis/openInAnalysis";
 import { mainLineGame, newTree, playLine, ROOT } from "@/features/analysis/tree";
 import { BlindfoldMoves } from "@/features/blindfold/BlindfoldMoves";
 import { useBlindfoldStore } from "@/features/blindfold/blindfold";
@@ -278,6 +279,7 @@ function LocalBoard({ analyse, join }: { analyse: () => void; join: () => void }
     null,
   );
   const [resultClosed, closeResult] = useClosedResult(game);
+  const question = useQuestion();
   const computer = store.mode === "vs_engine";
   const friend = store.mode === "vs_friend";
   const practice = !computer && !friend;
@@ -373,8 +375,16 @@ function LocalBoard({ analyse, join }: { analyse: () => void; join: () => void }
   }, [qualities, game, shown.ply, shown.live]);
   const canMove = shown.live && !pendingPromotion && isHumanTurn(store);
   function openAnalysis() {
-    loadInAnalysis(branch?.game ?? game, shown.ply, store.orientation);
-    analyse();
+    const played = branch?.game ?? game;
+    // Nothing to analyse on an empty board: Analysis opens as you left it.
+    if (!played.moves.length) return analyse();
+    const act = () => {
+      loadInAnalysis(played, shown.ply, store.orientation);
+      analyse();
+    };
+    if (!ownMovesInAnalysis()) return act();
+    const text = "This removes all the moves on the Analysis board.";
+    question.ask({ title: "Replace your analysis?", text, yes: "Replace", act });
   }
   const canHint = visibleComputer && canMove && !store.thinking && !outcome;
   const step = canHint ? analysis.hintStep : 0;
@@ -742,6 +752,7 @@ function LocalBoard({ analyse, join }: { analyse: () => void; join: () => void }
           }
         />
       </PhoneBoard>
+      {question.dialog}
       <Modal
         opened={confirmHome}
         onClose={() => setConfirmHome(false)}

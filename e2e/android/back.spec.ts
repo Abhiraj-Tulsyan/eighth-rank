@@ -127,8 +127,15 @@ test("Analysis: its menu, windows and question close, and the moves stay", async
   await clickMove(page, "e2", "e4");
   await press(page, "New board");
   await closes(page, box(page, "Start a new board?"));
+  await press(page, "Delete move");
+  await closes(page, box(page, "Delete e4?"));
   await expect(page.locator("[data-node]")).toHaveCount(1);
   await back(page);
+  await onTab(page, "Play");
+  await clickMove(page, "d2", "d4");
+  await expect(page.getByText("Black to move")).toBeVisible();
+  await press(page, "Analyse this position");
+  await closes(page, box(page, "Replace your analysis?"));
   await onTab(page, "Play");
 });
 

@@ -76,7 +76,7 @@ interface Question {
 }
 
 /** Asks before moves are thrown away. The focus is on Cancel: Enter keeps them. */
-function useQuestion() {
+export function useQuestion() {
   const [open, setOpen] = useState(false);
   const [question, setQuestion] = useState<Question | null>(null);
   const close = () => setOpen(false);

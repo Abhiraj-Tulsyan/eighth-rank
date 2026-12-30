@@ -315,6 +315,10 @@ Only a live match at its latest position allows resignation. In Computer games,
 Take back also requires a live position. After a game, **Analyse** opens its
 moves in Analysis without running a full-game scan.
 
+The chart button (and **Analyse** on the result) opens the moves of the board in Analysis. With no
+moves on the board it opens Analysis as you left it. It asks first when that would remove moves of
+your own from the Analysis board. A game opened there and left as it was is replaced at once.
+
 ## Blindfold and speech
 
 In a computer game, tap **Blindfold** to hide the pieces. Tap two squares
