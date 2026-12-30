@@ -1,10 +1,18 @@
 /**
  * The computer's strength levels, for Stockfish.
  *
- * Levels 1–3 use Stockfish's "Skill Level" with a shallow search (Stockfish's
- * Elo setting cannot go below 1320). Levels 4–7 use its calibrated
- * UCI_LimitStrength + UCI_Elo. Level 8 is full strength. The ratings are
- * approximate and only meant as a guide.
+ * Levels 2–7 use Stockfish's own rating setting (UCI_LimitStrength + UCI_Elo),
+ * and the rating shown is the one asked for. Its scale starts at 1320: level 1
+ * is the weakest Stockfish there is. Level 8 is full strength.
+ *
+ * Stockfish chooses a weakened move at a small depth (1 at 1400, 7 at 2400).
+ * The depth limit stops it just after that. Thinking on for the whole time
+ * leaves deep results in its memory, which the next move's choice then uses:
+ * levels 3, 4 and 5 came out almost equally strong that way, and a fast
+ * computer's would be stronger than a phone's. The time is only a cap.
+ *
+ * Measured on 2026-12-30, 100 games each: levels 2 to 7 scored 59, 84, 74, 63,
+ * 62 and 85 percent against the level below.
  *
  * A test checks every option and value here against the options Stockfish 19
  * actually announces, and another plays each level with the real engine.
@@ -35,7 +43,7 @@ export const COMPUTER_LEVELS: readonly ComputerLevel[] = [
   {
     level: 1,
     name: "Beginner",
-    rating: "~800",
+    rating: "~1300",
     options: skill(0),
     limits: { depth: 1 },
     minThinkMs: 500,
@@ -44,45 +52,45 @@ export const COMPUTER_LEVELS: readonly ComputerLevel[] = [
   {
     level: 2,
     name: "Novice",
-    rating: "~1000",
-    options: skill(3),
-    limits: { depth: 3 },
+    rating: "~1400",
+    options: elo(1400),
+    limits: { depth: 2, movetime: 300 },
     minThinkMs: 600,
     use: "opponent",
   },
   {
     level: 3,
     name: "Casual",
-    rating: "~1200",
-    options: skill(6),
-    limits: { depth: 5, movetime: 300 },
+    rating: "~1550",
+    options: elo(1550),
+    limits: { depth: 3, movetime: 300 },
     minThinkMs: 700,
     use: "opponent",
   },
   {
     level: 4,
     name: "Club",
-    rating: "~1400",
-    options: elo(1400),
-    limits: { movetime: 400 },
+    rating: "~1700",
+    options: elo(1700),
+    limits: { depth: 4, movetime: 400 },
     minThinkMs: 700,
     use: "opponent",
   },
   {
     level: 5,
     name: "Intermediate",
-    rating: "~1700",
-    options: elo(1700),
-    limits: { movetime: 500 },
+    rating: "~1850",
+    options: elo(1850),
+    limits: { depth: 5, movetime: 500 },
     minThinkMs: 700,
     use: "opponent",
   },
   {
     level: 6,
     name: "Advanced",
-    rating: "~2000",
-    options: elo(2000),
-    limits: { movetime: 600 },
+    rating: "~2050",
+    options: elo(2050),
+    limits: { depth: 6, movetime: 600 },
     minThinkMs: 700,
     use: "opponent",
   },
@@ -91,7 +99,7 @@ export const COMPUTER_LEVELS: readonly ComputerLevel[] = [
     name: "Expert",
     rating: "~2400",
     options: elo(2400),
-    limits: { movetime: 800 },
+    limits: { depth: 8, movetime: 800 },
     minThinkMs: 700,
     use: "opponent",
   },
