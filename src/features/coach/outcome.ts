@@ -23,18 +23,22 @@ export interface Outcome {
   /** What `side` lost and won by then, equal pieces struck out against each other, most valuable first. */
   lost: Taken[];
   won: Taken[];
-  /** A pawn that became a queen (or another piece) by then, and is still there; `plies` ends at that move. */
-  promoted: { color: Color; role: Role; plies: number } | null;
+  /** A pawn that became a queen by then, and is still there; `plies` ends at that move. */
+  promoted: { color: Color; plies: number } | null;
+}
+
+/** The most the side to move can win with a capture (0: there is nothing to win). */
+function toWin(pos: Chess): number {
+  let most = 0;
+  for (const square of pos.board[opposite(pos.turn)]) {
+    if (pos.board.getRole(square) !== "king") most = Math.max(most, seeSquare(pos, square)?.gain ?? 0);
+  }
+  return most;
 }
 
 /** Nothing is left to take: the side to move is not in check and no capture wins anything. */
 export function isQuiet(pos: Chess): boolean {
-  if (pos.isCheck()) return false;
-  for (const square of pos.board[opposite(pos.turn)]) {
-    if (pos.board.getRole(square) === "king") continue;
-    if ((seeSquare(pos, square)?.gain ?? 0) > 0) return false;
-  }
-  return true;
+  return !pos.isCheck() && toWin(pos) === 0;
 }
 
 /** Strikes out pieces of the same worth on both sides (a fair trade says nothing). */
@@ -57,8 +61,11 @@ const PIECE = 3;
  * The result of `line` for `side`: at the last point of it where nothing is
  * left to take, told at the first moment from which it never got better (for a
  * loss) or worse (for a gain) again. Null when no point of the line is quiet.
- * `plies` ends at the last capture (or new queen) that counts. Pieces are
- * named where they stand after the line's first `begin` moves.
+ * `plies` ends at the last capture (or new queen) that counts: what the other
+ * side can take straight back there has not been won. The line is read no
+ * further than a pawn that becomes less than a queen: the engine plays that
+ * when it no longer matters. Pieces are named where they stand after the
+ * line's first `begin` moves.
  */
 export function outcomeOfLine(
   start: Chess,
@@ -73,10 +80,12 @@ export function outcomeOfLine(
   for (const s of pos.board.occupied) from.set(s, s);
   const lost: Taken[] = [];
   const won: Taken[] = [];
-  let promoted: (Outcome["promoted"] & { square: Square }) | null = null;
+  let promoted: { color: Color; plies: number; square: Square } | null = null;
   let told = 0;
+  let settled = true;
   const points: Outcome[] = [];
-  line.slice(0, plies).forEach((move, i) => {
+  for (const [i, move] of line.slice(0, plies).entries()) {
+    if (move.promotion && move.promotion !== "queen") break;
     const mover = pos.turn;
     const own = pos.board.get(move.to)?.color === mover; // castling
     let taken: Square | undefined;
@@ -93,17 +102,22 @@ export function outcomeOfLine(
     }
     from.set(move.to, i < begin ? move.to : null);
     from.delete(move.from);
-    if (move.promotion) promoted = { color: mover, role: move.promotion, plies: i + 1, square: move.to };
-    else if (promoted?.square === move.from) promoted = { ...promoted, square: move.to };
-    if (taken !== undefined || move.promotion) told = i + 1;
+    if (move.promotion) promoted = { color: mover, plies: i + 1, square: move.to };
+    else if (promoted?.square === move.from) promoted.square = move.to;
     pos.play(move);
-    if (isQuiet(pos)) {
-      const [l, w] = strikeOut(lost, won);
-      points.push({ net: materialBalance(pos, side) - base, plies: told, lost: l, won: w, promoted });
+    const net = materialBalance(pos, side) - base;
+    if (taken !== undefined || move.promotion) {
+      told = i + 1;
+      const loserMoves = net > 0 === (mover === side);
+      settled = !loserMoves || toWin(pos) <= (Math.abs(net) >= PIECE ? 1 : 0);
     }
-  });
+    if (settled && isQuiet(pos)) {
+      const [l, w] = strikeOut(lost, won);
+      points.push({ net, plies: told, lost: l, won: w, promoted });
+    }
+  }
   const last = points[points.length - 1];
-  if (!last) return null;
+  if (!last || last.net === 0) return last ?? null;
   const sign = Math.sign(last.net);
   const enough = Math.abs(last.net) - (Math.abs(last.net) > PIECE ? 1 : 0);
   let k = points.length - 1;

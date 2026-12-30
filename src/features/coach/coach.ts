@@ -109,8 +109,9 @@ const OUTCOME_PLIES = 9;
 /**
  * Such a line is only believed when the score fell with it: a mistake by
  * winning chances (10 points of 100), or three pawns when the game was decided
- * already. Checked against searches to depth 18 on 1,327 bad moves of real
- * games: with this 94 in 100 of the claims hold (89 on a phone's depth 9), without it 89 (78).
+ * already. Checked on 1,327 bad moves of real games against searches to depth
+ * 18: of 121 claims 110 hold in full and 11 in part (on a phone's depth 9: 76
+ * and 7 of 85).
  */
 const AGREES_POINTS = 10;
 const AGREES_CP = 300;
@@ -234,11 +235,11 @@ const TEMPLATES: Record<CoachKey, (p: CoachParams) => string> = {
   missedTactic: (p) => MISSED_PHRASE[String(p.motif)]?.(p) ?? `${p.best} would have won material.`,
   losesLater: (p) =>
     p.promoted
-      ? `${p.opponent} can now ${p.promoted === "queen" ? "get a new" : "turn a pawn into a"} ${p.promoted}: ${p.line}.`
+      ? `${p.opponent} can now get a new ${p.promoted}: ${p.line}.`
       : `${p.opponent} can now win ${pieces(p.lost, "your")}${p.won ? ` for ${pieces(p.won)}` : ""}: ${p.line}.`,
   missedWin: (p) =>
     p.promoted
-      ? `You could have ${p.promoted === "queen" ? "got a new" : "turned a pawn into a"} ${p.promoted}: ${p.line}.`
+      ? `You could have got a new ${p.promoted}: ${p.line}.`
       : p.lost
         ? `You could have won ${pieces(p.won)} for ${pieces(p.lost)}: ${p.line}.`
         : `You could have won ${pieces(p.won, `${p.opponent}'s`)}: ${p.line}.`,
@@ -469,6 +470,8 @@ function hangingSentence(f: Facts): CoachExplanation | null {
   // and a queen lost for a knight is told as that (10).
   const took = capturedSquare(f.pos, f.move);
   const tookValue = took === undefined ? 0 : PIECE_VALUE[f.pos.board.getRole(took) as Role];
+  // A queen that took a knight and goes: what the line loses then says nothing about another piece.
+  const movedIsLost = tookValue > 1 && (seeSquare(f.after, f.move.to)?.gain ?? 0) > tookValue;
   const candidates: { square: Square; role: Role; capture: NormalMove }[] = [];
   for (const square of f.after.board[f.us]) {
     const role = f.after.board.getRole(square);
@@ -476,7 +479,7 @@ function hangingSentence(f: Facts): CoachExplanation | null {
     const exchange = seeSquare(f.after, square);
     const back = square === f.move.to ? tookValue : 0;
     if (!exchange || exchange.gain <= back || back > 1) continue;
-    const agreed = replyTakes === square || lost >= PIECE_VALUE[role];
+    const agreed = replyTakes === square || (!movedIsLost && lost >= PIECE_VALUE[role]);
     if (agreed) candidates.push({ square, role, capture: exchange.move });
   }
   if (candidates.length === 0) return null;
@@ -604,8 +607,25 @@ function outcomes(f: Facts): { ours: Outcome | null; best: Outcome | null } {
   };
 }
 
-/** The result of a line is worth telling: the score bears it out, and it is not just a far-off pawn. */
-function isReason(f: Facts, outcome: Outcome): boolean {
+/** The better move would have won more than this one loses, by the scores and the pieces there are now. */
+function missedMore(f: Facts): boolean {
+  const ours = ourScoreAfter(f.afterEval);
+  if (f.before.score.kind !== "cp" || ours?.kind !== "cp") return false;
+  return f.before.score.value + ours.value > 200 * materialBalance(f.pos, f.us);
+}
+
+/** The side whose moves are at `first`, `first` + 2… gets a new queen in the line. */
+const promotes = (line: readonly NormalMove[], first: 0 | 1) =>
+  line.some((move, i) => i % 2 === first && move.promotion !== undefined);
+
+/**
+ * The result of a line is worth telling: the scores bear it out (`score`: that
+ * of the line itself), and it is not just a far-off pawn.
+ */
+function isReason(f: Facts, outcome: Outcome, score: Score | null): boolean {
+  // By the score the winning side is no better off than its pieces are now: it pays for what it takes.
+  const now = 100 * materialBalance(f.pos, f.us);
+  if (score?.kind === "cp" && (score.value - now) * outcome.net < 0) return false;
   const cost = costCp(f);
   const ours = ourScoreAfter(f.afterEval);
   const agrees =
@@ -623,10 +643,11 @@ function isReason(f: Facts, outcome: Outcome): boolean {
 function losesLaterSentence(f: Facts): CoachExplanation | null {
   const { ours, best } = outcomes(f);
   if (!ours || !best || ours.net >= 0 || best.net <= ours.net) return null;
-  if (ours.promoted?.color === f.us || !isReason(f, ours)) return null;
+  if (ours.promoted?.color === f.us || !isReason(f, ours, ourScoreAfter(f.afterEval))) return null;
+  if (ours.promoted && promotes(f.best, 1)) return null; // they get it after the better move too
   const line = lineText(f.after, f.reply.slice(0, (ours.promoted ?? ours).plies - 1));
   const params: CoachParams = { opponent: colorName(f.them), line };
-  if (ours.promoted) return explanation(sentence("losesLater", { ...params, promoted: ours.promoted.role }));
+  if (ours.promoted) return explanation(sentence("losesLater", { ...params, promoted: "queen" }));
   if (ours.lost.length === 0) return null;
   params.lost = takenParam(ours.lost);
   if (ours.won.length > 0) params.won = takenParam(ours.won.map((t) => ({ ...t, square: null })));
@@ -637,10 +658,11 @@ function losesLaterSentence(f: Facts): CoachExplanation | null {
 function missedWinSentence(f: Facts): CoachExplanation | null {
   const { ours, best } = outcomes(f);
   if (!best || best.net <= 0 || (ours && ours.net >= best.net)) return null;
-  if (best.promoted?.color === f.them || !isReason(f, best)) return null;
+  if (best.promoted?.color === f.them || !isReason(f, best, f.before.score)) return null;
+  if (best.promoted && promotes([f.move, ...f.reply], 0)) return null; // we still get it
   const line = lineText(f.pos, f.best.slice(0, (best.promoted ?? best).plies));
   const params: CoachParams = { opponent: colorName(f.them), line };
-  if (best.promoted) return explanation(sentence("missedWin", { ...params, promoted: best.promoted.role }));
+  if (best.promoted) return explanation(sentence("missedWin", { ...params, promoted: "queen" }));
   if (best.won.length === 0) return null;
   params.won = takenParam(best.lost.length > 0 ? best.won.map((t) => ({ ...t, square: null })) : best.won);
   if (best.lost.length > 0) params.lost = takenParam(best.lost.map((t) => ({ ...t, square: null })));
@@ -668,12 +690,14 @@ function purposesOf(pos: Chess, move: NormalMove): CoachParams[] {
   const piece = after.board.get(move.to) as Piece;
   const taken = pos.board.getRole(move.to);
   if (taken) {
-    const fair = taken !== "pawn" && taken === piece.role && capturesOn(after, move.to).length > 0;
+    const fair = taken !== "pawn" && taken === piece.role && seeCapture(pos, move) === 0;
     return fair ? [{ why: "swap", piece: taken }] : [];
   }
   if ((seeSquare(after, move.to)?.gain ?? 0) > 0) return []; // it can simply be taken there
   const mover = pos.board.get(move.from) as Piece;
   const old = attacks(mover, move.from, pos.board.occupied);
+  const passed = nullMove(after); // null: the move gives check
+  const takes = passed?.dests(move.to); // a pinned piece attacks nothing, a king no defended piece
   const purposes: CoachParams[] = [
     ...attacks(piece, move.to, after.board.occupied).intersect(after.board[after.turn]),
   ]
@@ -683,6 +707,7 @@ function purposesOf(pos: Chess, move: NormalMove): CoachParams[] {
         role !== "king" &&
         role !== "pawn" &&
         !old.has(s) &&
+        (takes?.has(s) ?? true) &&
         (PIECE_VALUE[role] > PIECE_VALUE[piece.role] ||
           after.kingAttackers(s, after.turn, after.board.occupied).isEmpty()),
     )
@@ -780,6 +805,8 @@ export function explainMove(input: CoachInput): CoachExplanation | null {
     reply: typeof input.after === "string" ? [] : legalLine(after, input.after.line ?? [input.after.best]),
     best,
   };
+  // Of what the move lost and what it missed, the bigger comes first.
+  const missed = () => missedTacticSentence(facts) ?? missedWinSentence(facts);
   return (
     mateSentences(facts) ??
     stalemateSentence(facts) ??
@@ -788,9 +815,7 @@ export function explainMove(input: CoachInput): CoachExplanation | null {
     freePieceSentence(facts) ??
     motifSentence(facts) ??
     backRankSentence(facts) ??
-    losesLaterSentence(facts) ??
-    missedTacticSentence(facts) ??
-    missedWinSentence(facts) ??
+    (missedMore(facts) ? (missed() ?? losesLaterSentence(facts)) : (losesLaterSentence(facts) ?? missed())) ??
     noCastlingSentence(facts) ??
     betterSentence(facts)
   );

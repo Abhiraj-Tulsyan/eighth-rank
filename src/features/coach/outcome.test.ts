@@ -87,11 +87,31 @@ describe("the result of a line", () => {
     });
   });
 
+  it("does not count what the other side can take straight back, even when the line waits with it", () => {
+    // Black's pawn takes on d4, White develops first and the queen takes it back later, or never.
+    const fen = "4k3/2p3p1/8/2p5/3P4/8/8/3QK1N1 b - - 0 1";
+    expect(outcome(fen, "c5d4 g1f3 g7g6 d1d4")).toMatchObject({ net: 0, plies: 4 });
+    expect(outcome(fen, "c5d4 g1f3 g7g6")).toBeNull();
+  });
+
+  it("ends even when the pieces came back: nothing was won", () => {
+    const line = "d2d4 e4d3 e1d2 e8d7 d2d3";
+    expect(outcome("4k3/8/8/8/4p3/8/3P4/4K3 w - - 0 1", line)).toMatchObject({ net: 0, lost: "", won: "" });
+  });
+
+  it("reads no further than a pawn that becomes less than a queen", () => {
+    expect(outcome("8/P6k/8/8/8/8/8/4K3 w - - 0 1", "a7a8r h7g7")).toBeNull();
+    expect(outcome("8/P6k/8/8/8/8/8/4K3 w - - 0 1", "e1e2 h7g7 a7a8r")).toMatchObject({
+      net: 0,
+      promoted: null,
+    });
+  });
+
   it("tells of a new queen, and of a pawn when the new queen is taken again", () => {
     expect(outcome("8/P6k/8/8/8/8/8/4K3 w - - 0 1", "a7a8q h7g7")).toMatchObject({
       net: 8,
       plies: 1,
-      promoted: { color: "white", role: "queen" },
+      promoted: { color: "white" },
     });
     expect(outcome("1r6/P6k/8/8/8/8/8/4K3 w - - 0 1", "a7a8q b8a8 e1e2")).toMatchObject({
       net: -1,
