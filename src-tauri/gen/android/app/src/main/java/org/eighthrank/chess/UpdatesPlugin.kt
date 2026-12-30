@@ -11,6 +11,7 @@ import android.content.pm.PackageInstaller.SessionParams
 import android.os.Build
 import android.util.Log
 import android.view.WindowManager
+import android.webkit.WebView
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import androidx.core.content.IntentCompat
@@ -54,6 +55,20 @@ class UpdatesPlugin(private val host: Activity) : Plugin(host) {
     private var question: Intent? = null
     private var unasked = false
 
+    /**
+     * When 8th Rank starts: a download that was cut off because the app ended left up to 200 MB. One that
+     * Android has already goes on, as Android 11 closes the app while it asks.
+     */
+    override fun load(webView: WebView) {
+        // Only once: later, a session that Android does not have yet is a download of this app.
+        if (!BuildConfig.SELF_UPDATE || started) return
+        started = true
+        runCatching {
+            val installer = host.packageManager.packageInstaller
+            for (old in installer.mySessions) if (!old.isCommitted) installer.abandonSession(old.sessionId)
+        }
+    }
+
     @Command
     fun installer(invoke: Invoke) {
         // The Google Play bundle knows no other way, however it came to this phone.
@@ -75,7 +90,7 @@ class UpdatesPlugin(private val host: Activity) : Plugin(host) {
         if (!BuildConfig.SELF_UPDATE) return refuse(invoke, "not in this copy", "failed")
         val version = invoke.parseArgs(NewVersion::class.java)
         if (version.id in cancelled) return refuse(invoke, "before the download began", "cancelled")
-        running?.cancelled = true
+        running?.cancellation?.ask()
         running = Download(version, invoke).also { it.start() }
         host.runOnUiThread { host.window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
     }
@@ -85,7 +100,7 @@ class UpdatesPlugin(private val host: Activity) : Plugin(host) {
         val id = invoke.parseArgs(Cancelled::class.java).id
         cancelled += id
         // Another update that began since goes on.
-        running?.let { if (it.version.id == id) it.cancelled = true }
+        running?.let { if (it.version.id == id) it.cancellation.ask() }
         invoke.resolve()
     }
 
@@ -123,7 +138,10 @@ class UpdatesPlugin(private val host: Activity) : Plugin(host) {
         private val invoke: Invoke,
     ) : Thread("update") {
         private val progress = version.onProgress
-        @Volatile var cancelled = false
+        val cancellation = Cancellation { session ->
+            // It answers as cancelled, however far Android was with it.
+            runCatching { host.packageManager.packageInstaller.abandonSession(session) }
+        }
         /** The window's code when the step it is at now fails. */
         private var failure = "network"
 
@@ -154,23 +172,24 @@ class UpdatesPlugin(private val host: Activity) : Plugin(host) {
                         copy(download, file, size)
                         session.fsync(file)
                     }
-                    if (cancelled) throw IOException("cancelled")
+                    cancellation.look()
                     failure = "failed"
                     progress.sendObject(100) // Before Android's question (101), which can come at once.
-                    listen(id, invoke, progress)
+                    listen(id, invoke, progress, cancellation)
                     val answer = PendingIntent.getBroadcast(
                         host,
                         id,
                         Intent(ANSWER + id).setPackage(host.packageName),
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) PendingIntent.FLAG_MUTABLE else 0,
                     )
+                    cancellation.handOver(id)
                     session.commit(answer.intentSender)
                 }
             } catch (e: Exception) {
                 if (id >= 0) runCatching { installer.abandonSession(id) }
                 // Someone who looks after this phone does not allow installing.
                 if (e is SecurityException) failure = "blocked"
-                refuse(invoke, e.toString(), if (cancelled) "cancelled" else failure)
+                refuse(invoke, e.toString(), if (cancellation.asked) "cancelled" else failure)
             } finally {
                 connection?.disconnect() // Closes the download too, wherever it stopped.
             }
@@ -182,18 +201,19 @@ class UpdatesPlugin(private val host: Activity) : Plugin(host) {
         private fun copy(from: InputStream, to: OutputStream, size: Long) {
             var told = -1
             copyUpdate(from, to, size, { failure = it }) { percent ->
-                if (cancelled) throw IOException("cancelled")
+                cancellation.look()
                 if (percent != told) progress.sendObject(percent)
                 told = percent
             }
         }
     }
 
-    private fun listen(id: Int, invoke: Invoke, progress: Channel) {
+    private fun listen(id: Int, invoke: Invoke, progress: Channel, cancellation: Cancellation) {
         val answers = object : BroadcastReceiver() {
             override fun onReceive(context: Context, answer: Intent) {
                 val status = answer.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE)
                 if (status == PackageInstaller.STATUS_PENDING_USER_ACTION) {
+                    if (cancellation.asked) return // Nothing to ask any more: its end comes next.
                     question = IntentCompat.getParcelableExtra(answer, Intent.EXTRA_INTENT, Intent::class.java)
                     unasked = true
                     progress.sendObject(101) // The window can show it again.
@@ -203,7 +223,7 @@ class UpdatesPlugin(private val host: Activity) : Plugin(host) {
                 question = null
                 if (status == PackageInstaller.STATUS_SUCCESS) return invoke.resolve()
                 val why = answer.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE) ?: "status $status"
-                refuse(invoke, why, updateRefusal(status, why))
+                refuse(invoke, why, if (cancellation.asked) "cancelled" else updateRefusal(status, why))
             }
         }
         ContextCompat.registerReceiver(
@@ -217,6 +237,34 @@ class UpdatesPlugin(private val host: Activity) : Plugin(host) {
     private companion object {
         const val ANSWER = "org.eighthrank.chess.UPDATE_ANSWER."
         const val TIMEOUT_MS = 20_000
+        /** `load` ran in this process. */
+        var started = false
+    }
+}
+
+/**
+ * The Cancel of one download. It comes on another thread, also in the very instant Android gets the
+ * file: whichever of the two is last sees the other, so no Cancel is missed.
+ */
+internal class Cancellation(private val giveBack: (session: Int) -> Unit) {
+    @Volatile var asked = false
+        private set
+    @Volatile private var session: Int? = null
+
+    fun ask() {
+        asked = true
+        session?.let(giveBack)
+    }
+
+    /** Stops the download when it is cancelled. */
+    fun look() {
+        if (asked) throw IOException("cancelled")
+    }
+
+    /** The last look, right before Android gets this session. */
+    fun handOver(session: Int) {
+        this.session = session
+        look()
     }
 }
 

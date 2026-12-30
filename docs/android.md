@@ -100,9 +100,11 @@ joins a waiting code during the download, the download stops. Android closes the
 nothing is downloaded while a game is being saved, and a game that could not be saved must be saved
 first (**Retry save**). **Cancel** stops the download too. It names the update it stops (the window
 gives each a number), so it counts also when it arrives before the download began, and never stops an
-update started after it. The APK is written straight into the installer, so a stopped or refused one leaves nothing behind. Android
-refuses a file that is broken, older or signed with another key, and keeps the installed app and
-its data.
+update started after it. A Cancel in the very instant Android gets the file takes it back from Android
+(`Cancellation`). The APK is written straight into the installer, so a stopped or refused one leaves
+nothing behind; a half that is left because the app ended is dropped when 8th Rank starts again.
+Android refuses a file that is broken, older or signed with another key, and keeps the installed app
+and its data.
 
 What Android asks, tried by hand on emulators with Android 10, 11, 14 and 16:
 
@@ -130,8 +132,8 @@ back and compares it with that file.
 `Update from inside the app keeps the games` in `scripts/android-ui.mjs` tests all of this on the
 emulator with this computer in GitHub's place: an APK that is missing, cut short, broken,
 cancelled half-way, cancelled before it began, a Cancel meant for another update, whole with Android's
-question left and answered No, and whole. By hand, the local test build looks for releases at
-`http://127.0.0.1:18428` (`adb reverse tcp:18428 tcp:18428`).
+question left and answered No, cut off half-way because the app ended, and whole. By hand, the local
+test build looks for releases at `http://127.0.0.1:18428` (`adb reverse tcp:18428 tcp:18428`).
 
 That test runs with the debug build. The release build is shrunk by R8, which could drop code the
 updater needs, so run the same test with it by hand before a release that changes the updater: in a
