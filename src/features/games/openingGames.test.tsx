@@ -299,6 +299,37 @@ describe("Games, open while a game is saved", () => {
     await waitFor(() => expect(whites()).toEqual(rows.map((r) => r.white)));
   });
 
+  it("lists no game twice when older ones are asked for while a save's new list is being read", async () => {
+    const rows = Array.from({ length: 120 }, (_, i) => ({
+      ...untimed,
+      id: `game-${i}`,
+      white: `Player ${i}`,
+    }));
+    let answer = Promise.resolve();
+    const save = listed(rows, {
+      gamesList: async ({ limit, offset }) => {
+        const page = rows.slice(offset, offset + limit);
+        await answer;
+        return page;
+      },
+    });
+    const older = await screen.findByRole("button", { name: "Show older games" });
+    let read = () => {};
+    answer = new Promise((done) => {
+      read = done;
+    });
+    act(() => useAutosaveStore.setState({ saving: true }));
+    save("new", { status: "in_progress", result: "*" });
+    act(() => useAutosaveStore.setState({ saving: false }));
+    await userEvent.click(older);
+    await act(async () => read());
+    const whites = () => screen.getAllByRole("row").map((r) => r.querySelectorAll("td")[1]?.textContent);
+    await waitFor(() => expect(whites().slice(1)).toEqual(rows.slice(0, 50).map((r) => r.white)));
+    // Once it has been read, the older ones come as always.
+    await userEvent.click(older);
+    await waitFor(() => expect(whites().slice(1)).toEqual(rows.slice(0, 100).map((r) => r.white)));
+  });
+
   it("asks for no more games than Rust gives at once: the list never seems to end there", () => {
     // `list` in db/games.rs: at most 500.
     expect([0, 50, 51, 500, 550].map((shown) => shownPages(50, shown))).toEqual([50, 50, 100, 500, 500]);
