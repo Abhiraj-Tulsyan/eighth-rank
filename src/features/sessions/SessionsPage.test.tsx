@@ -126,7 +126,7 @@ describe("Sessions", () => {
     act(() => channels[0]?.({ type: "chat", line: { from: 0, to: 2, text: "Ready?" } }));
     const roster = screen.getByRole("button", { name: "Participants" });
     expect(roster).toHaveAttribute("data-unread", "true");
-    expect(notificationsStore.getState().notifications[0]?.position).toBe("top-center");
+    expect(notificationsStore.getState().notifications[0]?.position).toBe("bottom-right");
     fireEvent.click(roster);
     expect(await screen.findByTestId("session-people")).toHaveTextContent("Asha");
     fireEvent.click(screen.getByTestId("chat-open-0"));

@@ -267,18 +267,21 @@ function clearNotice(topic: Topic) {
 
 function notifySession(title: Topic, message: string, color = "teal") {
   clearNotice(title);
-  const { mobile } = useClassroom.getState();
+  const { mobile, thread } = useClassroom.getState();
+  // On a phone over the bar at the bottom, which can still be pressed: at the top it hid the board.
+  // The chat fills the phone's screen and has its message box at the bottom: there it comes at the top.
+  const top = mobile && thread !== null;
   const id = notifications.show({
-    position: mobile ? "top-center" : "bottom-right",
+    position: top ? "top-center" : "bottom-right",
     title,
     message,
     color,
     autoClose: 3000,
     withCloseButton: false,
     style: {
-      width: mobile ? "100%" : 300,
-      marginBottom: mobile ? 0 : 64,
-      marginInline: mobile ? "auto" : "auto 0",
+      width: top ? "100%" : mobile ? 280 : 300,
+      marginBottom: top ? 0 : mobile ? "env(safe-area-inset-bottom)" : 64,
+      marginInline: top ? "auto" : "auto 0",
       pointerEvents: "none",
     },
   });
