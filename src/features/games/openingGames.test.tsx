@@ -3,7 +3,7 @@
  * last goes on the board, unless anything was done there meanwhile. Nobody's move, clock or new game
  * is undone by an answer that comes late.
  */
-import { act, fireEvent, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { SavedGames } from "@/android/SavedGames";
@@ -23,8 +23,8 @@ import { installOnlineMock } from "@/test/e2e/onlineMock";
 import { oneBoard } from "@/test/onlineOneBoard";
 import { renderApp, renderWithMantine } from "@/test/render";
 import { isolate } from "@/test/setup";
-import { askForBoard, deleteGame, openSavedGame, stopOpening } from "./deleteGame";
-import { fromRecord, startAutosave, useAutosaveStore } from "./savedGames";
+import { askForBoard, deleteGame, openSavedGame, readSavedGame, stopOpening } from "./deleteGame";
+import { fromRecord, shownPages, startAutosave, useAutosaveStore } from "./savedGames";
 
 const A = "01a272c0-5394-7035-9207-7dcb8bd8ad59";
 const B = "01a272c0-5394-7035-9207-7dcb8bd8ad60";
@@ -294,6 +294,46 @@ describe("Games, open while a game is saved", () => {
     await waitFor(() => expect(whites()).toEqual(rows.slice(0, 100).map((r) => r.white)));
     expect(whites()[0]).toBe("Player 110");
     expect(screen.getByText(/^That game could not be opened/)).toBeInTheDocument();
+    // The oldest ones can still be asked for.
+    await press("Show older games");
+    await waitFor(() => expect(whites()).toEqual(rows.map((r) => r.white)));
+  });
+
+  it("asks for no more games than Rust gives at once: the list never seems to end there", () => {
+    // `list` in db/games.rs: at most 500.
+    expect([0, 50, 51, 500, 550].map((shown) => shownPages(50, shown))).toEqual([50, 50, 100, 500, 500]);
+  });
+
+  it("says that its games, or one of them, could not be read until they can be or it is closed", async () => {
+    let gone = true;
+    const read = <T,>(value: T) => {
+      if (gone) throw new Error("the disk is gone");
+      return value;
+    };
+    app({ gamesList: () => read([timed]), gamesGet: () => read(timed) });
+    const saved = () => {
+      act(() => useAutosaveStore.setState({ saving: true }));
+      act(() => useAutosaveStore.setState({ saving: false }));
+    };
+    const close = async () => userEvent.click(within(screen.getByRole("alert")).getByRole("button"));
+    const list = /^Your games could not be loaded/;
+    const one = /^That game could not be opened/;
+    expect(await screen.findByText(list)).toBeInTheDocument();
+    expect(screen.queryByText(/^No games yet/)).toBeNull(); // Nobody knows that now.
+    gone = false;
+    saved();
+    await screen.findByRole("button", { name: "Continue" });
+    expect(screen.queryByText(list)).toBeNull();
+    gone = true;
+    saved();
+    await screen.findByText(list);
+    await press("Continue");
+    expect(await screen.findByText(one)).toBeInTheDocument();
+    await close();
+    expect(screen.queryByText(one)).toBeNull();
+    expect(screen.getByText(list)).toBeInTheDocument();
+    await close();
+    expect(screen.queryByText(list)).toBeNull();
   });
 });
 
@@ -322,47 +362,98 @@ describe("the phone's Games", () => {
     expect(game()).toMatchObject({ savedId: null, clock: null });
   });
 
-  it.each(["Continue", "Analyse"])(
+  /** Continue on one game and Analyse on another, `first` first, before either is read. */
+  async function twoChosen(first: "Continue" | "Analyse") {
+    const online = { ...untimed, white: "Asha", online: true, onlineGameId: "f".repeat(32) };
+    const [friends, asha] = [held<GameRecord | null>(), held<GameRecord | null>()];
+    mockCommands({
+      gamesList: ({ opponent }) => [opponent === "online" ? online : timed],
+      gamesGet: async ({ id }) => {
+        const row = await (id === A ? friends : asha).wait();
+        if (!row) throw new Error("the disk is gone");
+        return row;
+      },
+    });
+    const opened: unknown[] = [];
+    renderWithMantine(
+      <SavedGames
+        onOpen={(analysis) => opened.push(analysis ? "Analysis" : "Play")}
+        onSettings={() => {}}
+        start={first === "Continue" ? "friend" : "online"}
+      />,
+    );
+    const choose = {
+      Continue: async () => {
+        await press("Local Friend");
+        await userEvent.click(await screen.findByRole("button", { name: /White vs Black/ }));
+        await waitFor(() => expect(friends.asked()).toBe(true));
+        return (ok: boolean) => friends.answer(ok ? timed : null);
+      },
+      Analyse: async () => {
+        await press("Online");
+        await userEvent.click(await screen.findByRole("button", { name: /Asha vs Black/ }));
+        await waitFor(() => expect(asha.asked()).toBe(true));
+        return (ok: boolean) => asha.answer(ok ? online : null);
+      },
+    };
+    const early = await choose[first]();
+    const last = await choose[first === "Continue" ? "Analyse" : "Continue"]();
+    return { opened, early, last };
+  }
+  const FIRST = ["Continue", "Analyse"] as const;
+
+  it.each(FIRST)(
     "%s, then the other on another game before the first is read: only that one opens",
     async (first) => {
-      const online = { ...untimed, white: "Asha", online: true, onlineGameId: "f".repeat(32) };
-      const reads: Record<string, ReturnType<typeof held<GameRecord>>> = { [A]: held(), [B]: held() };
-      mockCommands({
-        gamesList: ({ opponent }) => [opponent === "online" ? online : timed],
-        gamesGet: ({ id }) => (reads[id] as ReturnType<typeof held<GameRecord>>).wait(),
-      });
-      const opened: unknown[] = [];
-      renderWithMantine(
-        <SavedGames
-          onOpen={(analysis) => opened.push(analysis ? "Analysis" : "Play")}
-          onSettings={() => {}}
-          start={first === "Continue" ? "friend" : "online"}
-        />,
-      );
-      const choose = {
-        Continue: async () => {
-          await press("Local Friend");
-          await userEvent.click(await screen.findByRole("button", { name: /White vs Black/ }));
-          await waitFor(() => expect(reads[A]?.asked()).toBe(true));
-        },
-        Analyse: async () => {
-          await press("Online");
-          await userEvent.click(await screen.findByRole("button", { name: /Asha vs Black/ }));
-          await waitFor(() => expect(reads[B]?.asked()).toBe(true));
-        },
-      };
-      await choose[first as keyof typeof choose]();
-      await choose[first === "Continue" ? "Analyse" : "Continue"]();
-      const [early, last] = first === "Continue" ? [A, B] : [B, A];
-      await reads[early]?.answer(early === A ? timed : online);
+      const { opened, early, last } = await twoChosen(first);
+      await early(true);
       await act(later);
       expect(opened).toEqual([]);
       expect(game().savedId).toBeNull();
-      await reads[last]?.answer(last === A ? timed : online);
-      await waitFor(() => expect(opened).toEqual([last === A ? "Play" : "Analysis"]));
-      expect(game().savedId).toBe(last === A ? A : null);
+      await last(true);
+      await waitFor(() => expect(opened).toEqual([first === "Continue" ? "Analysis" : "Play"]));
+      expect(game().savedId).toBe(first === "Continue" ? null : A);
     },
   );
+
+  it.each(FIRST)("%s, then the other, and neither can be read: only that one is said", async (first) => {
+    const { opened, early, last } = await twoChosen(first);
+    const said = () => screen.queryByText(/^Could not complete that action/);
+    await early(false);
+    await act(later);
+    expect(said()).toBeNull();
+    await last(false);
+    await waitFor(() => expect(said()).toBeInTheDocument());
+    expect(opened).toEqual([]);
+  });
+
+  it("a game to analyse gives way to a new game on the board, and the list goes on", async () => {
+    const read = held<GameRecord>();
+    const row = { ...timed, online: true, onlineGameId: "f".repeat(32) };
+    mockCommands({ gamesList: () => [row], gamesGet: read.wait });
+    const onOpen = vi.fn();
+    renderWithMantine(<SavedGames onOpen={onOpen} onSettings={() => {}} start="online" />);
+    const button = await screen.findByRole("button", { name: /White vs Black/ });
+    await userEvent.click(button);
+    await waitFor(() => expect(read.asked()).toBe(true));
+    expect(button).toBeDisabled();
+    act(() => game().newBoard());
+    await read.answer(row);
+    await waitFor(() => expect(button).toBeEnabled());
+    expect(onOpen).not.toHaveBeenCalled();
+  });
+
+  it("a game asked for while it is being deleted is not analysed", async () => {
+    const [read, deletion] = [held<GameRecord>(), held<boolean>()];
+    mockCommands({ gamesGet: read.wait, gamesDelete: deletion.wait });
+    const deleted = deleteGame({ id: A });
+    await waitFor(() => expect(deletion.asked()).toBe(true));
+    const reading = readSavedGame(A);
+    await deletion.answer(true);
+    await deleted;
+    await read.answer(timed);
+    expect(await reading).toBeNull();
+  });
 });
 
 describe("in every order", () => {
