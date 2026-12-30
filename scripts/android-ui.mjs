@@ -1080,7 +1080,7 @@ await exercise("puzzle hints, reveal and send to Analysis", async ({ p, click, b
   ]);
   await expect(p.locator('svg.cg-shapes line[stroke="#f5c400"]')).toHaveCount(1);
   await expect(p.getByTestId("puzzle-last-move")).toHaveCount(0);
-  await expect(p.getByText(/Your turn: find the best move/)).toHaveCount(0);
+  await expect(p.getByTestId("puzzle-feedback")).toHaveText(/^(White|Black) to move: find the best move$/);
   const skip = button("Skip puzzle");
   await expect(skip.locator("svg")).toBeVisible();
   await expect(skip).toBeInViewport({ ratio: 0.98 });

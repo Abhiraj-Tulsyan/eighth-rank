@@ -20,6 +20,26 @@ test("Puzzles on a phone keeps the phase chosen last, and a theme that is gone l
   await expect(phase).toHaveValue("Middlegame");
 });
 
+test("Puzzles on a phone say whose move it is, and nothing moves while a puzzle is played", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 360, height: 640 });
+  await open(page, [["puzzles.choice", '{"level":"easy","phase":"middlegame","theme":null}']]);
+  await page.getByRole("button", { name: "Puzzles", exact: true }).click();
+  const text = page.getByTestId("puzzle-feedback");
+  const hint = page.getByRole("button", { name: "Hint" });
+  await expect(text).toHaveText("White to move: find the best move");
+  const place = await hint.boundingBox();
+  await clickMove(page, "e6", "e5");
+  await expect(text).toHaveText("That's not the move. Try again.");
+  expect(await hint.boundingBox()).toEqual(place);
+  await clickMove(page, "e6", "e7");
+  await expect(text).toHaveText("Correct! Keep going.");
+  expect(await hint.boundingBox()).toEqual(place);
+  await expect(text).toHaveText("White to move: find the best move");
+  expect(await hint.boundingBox()).toEqual(place);
+});
+
 for (const [width, height] of [
   [360, 640],
   [320, 568],
