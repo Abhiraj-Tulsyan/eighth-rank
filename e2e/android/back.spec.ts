@@ -13,6 +13,18 @@ const back = (page: Page) => page.evaluate(() => window.__eighthRankE2e?.back())
 const leftApp = (page: Page) => page.evaluate(() => window.__eighthRankE2e?.leftApp());
 const button = (page: Page, name: Name) => page.getByRole("button", { name, exact: true });
 
+/** What Rust answers to `command` from now on. */
+const answer = (page: Page, command: string, value: unknown) =>
+  page.evaluate(
+    ([name, result]) => {
+      const tauri = (window as unknown as { __TAURI_INTERNALS__: { invoke: (...a: unknown[]) => unknown } })
+        .__TAURI_INTERNALS__;
+      const { invoke } = tauri;
+      tauri.invoke = (...call) => (call[0] === name ? Promise.resolve(result) : invoke(...call));
+    },
+    [command, value] as const,
+  );
+
 /** Back closes `window` (a window, menu or list) and nothing else. */
 async function closes(page: Page, window: Locator) {
   await expect(window).toBeVisible();
@@ -170,8 +182,14 @@ test("Settings: each part goes back to Settings, and its windows close", async (
     await page.getByRole("navigation", { name: "Settings" }).getByRole("button", { name: part }).click();
     await expect(button(page, "Back to Settings")).toBeVisible();
     if (part === "General") {
-      await page.getByRole("combobox", { name: "Keep finished games for" }).click();
+      await answer(page, "games_count_older_than", 3);
+      const keep = page.getByRole("combobox", { name: "Keep finished games for" });
+      await keep.click();
       await closes(page, page.getByRole("listbox"));
+      await keep.click();
+      await page.getByRole("option", { name: "1 year" }).click();
+      await closes(page, box(page, "Remove old games?"));
+      await expect(keep).toHaveValue("Forever");
     }
     if (part === "Accounts") {
       await page.getByLabel("Chess.com username").fill("erik");
@@ -208,6 +226,22 @@ test("a child: the question at the first start stays, Play safely and Parent con
   await tab(page, "Settings").click();
   await press(page, "Manage");
   await closes(page, box(page, "Parent controls"));
+});
+
+test("a child's online game: the windows that say a parent decides close", async ({ page }) => {
+  await page.goto("./?online=none");
+  await press(page, "No", "Online");
+  await page.getByLabel("I understand").check();
+  await press(page, "Continue");
+  await page.getByTestId("online-create").click();
+  await friend(page, "friendJoins");
+  await friend(page, "friendInvitesChat");
+  await press(page, "Chat");
+  await closes(page, box(page, "Game chat"));
+  // A call opens its window by itself.
+  await friend(page, "friendCalls");
+  await closes(page, box(page, "Voice call"));
+  await leaves(page);
 });
 
 for (const [key, title] of [
@@ -247,6 +281,7 @@ test("an update on its way: Back is its Cancel, and later its Close", async ({ p
         onProgress: { onmessage(n: number): void };
       };
       if (!install) return Promise.resolve("available");
+      if (list.length) return Promise.reject("space");
       onProgress.onmessage(42);
       return new Promise(() => {});
     };
@@ -258,6 +293,9 @@ test("an update on its way: Back is its Cancel, and later its Close", async ({ p
   await expect(box(page, "Update 8th Rank")).toContainText("Downloading, 42%");
   await closes(page, box(page, "Update 8th Rank"));
   expect(await cancelled.evaluate((list) => list.length)).toBe(1);
+  await press(page, "Update");
+  await expect(box(page, "Update 8th Rank")).toContainText("not enough free space");
+  await closes(page, box(page, "Update 8th Rank"));
   await expect(button(page, "Back to Settings")).toBeVisible();
 });
 

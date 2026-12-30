@@ -19,19 +19,16 @@ const last = (selector: string) =>
  * Android closes the keyboard first by itself.
  */
 export function goBack(): void {
-  const lists = ".mantine-Menu-dropdown, .mantine-Popover-dropdown, .mantine-Select-dropdown";
-  const list = last(lists);
-  if (list) {
-    // As a touch beside it: in the menu it is part of, if any.
-    const beside = list.parentElement?.closest(lists) ?? document.body;
-    beside.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
+  if (last(".mantine-Menu-dropdown, .mantine-Popover-dropdown, .mantine-Select-dropdown")) {
+    // As a touch beside it.
+    document.body.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
     return;
   }
   const box = last('[role="dialog"]');
   const button = box
     ? (box.querySelector<HTMLElement>("[data-back]") ??
       box.querySelector<HTMLElement>(".mantine-Modal-close, .mantine-Drawer-close"))
-    : (last("main [data-back]:enabled") ?? last("nav [data-back]"));
+    : (last("main [data-back]") ?? last("nav [data-back]"));
   if (button) button.click();
   else if (!box) void invoke("leave_app").catch(() => {});
 }
