@@ -65,6 +65,8 @@ for (const [width, height] of [
       expect(await problems(page, "[data-board-panel]")).toEqual([]);
     };
     await clickMove(page, "b1", "b7");
+    // The piece has to be back before a robot takes it again: it clicks within milliseconds.
+    await expect(page.getByTestId("puzzle-feedback")).toHaveAttribute("data-feedback", "wrong");
     await clickMove(page, "b1", "b8");
     await inView("failed");
     await page.getByRole("button", { name: "Next puzzle" }).click();
