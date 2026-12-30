@@ -15,7 +15,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { EngineConnection } from "@/engine/engineService";
 import { applySizes, engineSizes } from "@/engine/resources";
 import type { InfoLine } from "@/engine/uciInfo";
-import { JUDGE_DEPTH, judgeMove, type PositionEval } from "@/features/analysis/moveQuality";
+import { JUDGE_DEPTH, judgeMove, LINE_PLIES, type PositionEval } from "@/features/analysis/moveQuality";
 import { currentFen, gameOutcome, positionFromFen } from "@/features/game/game";
 import { gameFromPgn } from "@/features/game/pgn";
 import { NodeTransport, stockfishAvailable, thisComputer } from "@/test/nodeStockfish";
@@ -51,7 +51,7 @@ async function evaluate(fen: string): Promise<PositionEval> {
     turn: positionFromFen(fen).turn,
     depth: found.depth,
     best: found.pv[0],
-    line: found.pv.slice(0, 6),
+    line: found.pv.slice(0, LINE_PLIES),
     final: true,
   };
 }
@@ -103,5 +103,20 @@ describe.skipIf(!stockfishAvailable)("the coach with the real Stockfish 19", () 
     expect(explanation?.text).toBe(
       "Nc6+ uncovers a check from the queen on e2 and attacks your queen on d8 (a discovered attack).",
     );
+  }, 60_000);
+
+  // A bishop put where a check uncovers the queen's attack on it (from a real game), and the same chance missed.
+  const BISHOP_FALLS = "r1bq1rk1/pp3ppp/2np1n2/2bNp3/2B5/4P3/PPP2PPP/R1BQK1NR b KQ - 1 8";
+
+  it("8...Bg4?? loses the bishop after a check on f6", async () => {
+    const { quality, explanation } = await coachOnLastMove(`[FEN "${BISHOP_FALLS}"]\n\n8... Bg4`);
+    expect(quality).toBe("blunder");
+    expect(explanation?.text).toMatch(/^White can now win your bishop on g4: Nxf6\+ [Qg]xf6, Qxg4\+?\.$/);
+  }, 60_000);
+
+  it("9.Nf3?? lets that bishop go", async () => {
+    const { quality, explanation } = await coachOnLastMove(`[FEN "${BISHOP_FALLS}"]\n\n8... Bg4 9. Nf3`);
+    expect(quality).toBe("blunder");
+    expect(explanation?.text).toMatch(/^You could have won Black's bishop on g4: Nxf6\+ [Qg]xf6, Qxg4\+?\.$/);
   }, 60_000);
 });

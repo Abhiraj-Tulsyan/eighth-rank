@@ -7,34 +7,43 @@
  * Sentences, highest priority first (the first whose check holds is used):
  *  1. allowsMate / allowsForcedMate: after the move the opponent can mate.
  *  2. missedMateInOne / missedMate: the mover had a forced mate and let it go.
+ *     Then stalemate: the move left the opponent without a legal move.
  *  3. allowsMateThreat: the opponent's best reply threatens mate in one.
- *  4. hangs: a piece of the mover can be taken for free (an exact exchange that
- *     wins more than the move itself just took), and the engine's reply takes
- *     it or the line loses at least its value.
+ *  4. hangs: a piece of the mover can be taken for free (an exact exchange wins
+ *     it, and the move itself took a pawn at most), and the engine's reply
+ *     takes it or the line loses at least its value.
  *  5. leftUnprotected / exposed: as 4, for a piece that was safe before the move.
  *  6. freePiece: the engine's best move took a piece with no legal recapture.
  *  7. fork / skewer / discovered / pin / trapped: the opponent's reply makes
  *     the pattern, and their line wins 2+ points within 4 plies (new threats).
  *  8. missedThreat: as 7, but that reply was already threatened before the move.
  *  9. backRank: taking back would allow a back-rank mate, and the line wins material.
- * 10. missedTactic: the engine's best move made a pattern winning 2+ points.
- * 11. better / betterEval: the engine's best move and the winning chances lost.
+ * 10. losesLater: the engine's line loses material a few moves on, counted once
+ *     nothing is left to take (outcome.ts), the best line does not, and the
+ *     score fell enough to bear it out.
+ * 11. missedTactic: the engine's best move made a pattern winning 2+ points.
+ * 12. missedWin: as 10, for material the best line wins and this move does not.
+ * 13. noCastling: the move gave up the right to castle.
+ * 14. better / betterEval: the engine's best move, what it does (when that can
+ *     be seen on the board), and how the game stands now in words.
  */
 import { attacks } from "chessops/attacks";
 import type { Chess } from "chessops/chess";
 import { normalizeMove } from "chessops/chess";
 import { makeSan } from "chessops/san";
 import type { Color, NormalMove, Piece, Role, Square } from "chessops/types";
-import { makeSquare, opposite, parseUci } from "chessops/util";
+import { makeSquare, opposite, parseUci, squareRank } from "chessops/util";
 import { type Score, winningChances } from "@/engine/uciInfo";
 import type { AfterMove, PositionEval } from "@/features/analysis/moveQuality";
 import { materialLost } from "@/features/analysis/moveQuality";
 import { positionFromFen } from "@/features/game/game";
 import { type Motif, motifsOf, recapturesAllowingBackRankMate } from "./motifs";
+import { type Outcome, outcomeOfLine, type Taken } from "./outcome";
 import { capturesOn, materialBalance, nullMove, PIECE_VALUE, seeCapture, seeSquare } from "./see";
 import { matesInOne } from "./threats";
 
 export type CoachKey =
+  | "stalemate"
   | "allowsMate"
   | "allowsForcedMate"
   | "missedMateInOne"
@@ -52,7 +61,10 @@ export type CoachKey =
   | "trapped"
   | "missedThreat"
   | "backRank"
+  | "losesLater"
   | "missedTactic"
+  | "missedWin"
+  | "noCastling"
   | "better"
   | "betterEval"
   | "takesIt";
@@ -91,6 +103,20 @@ const MOTIF_GAIN = 2;
 /** Motifs must win their material within this many plies of the line. */
 const MOTIF_PLIES = 4;
 
+/** How far a line is read to see what it wins or loses: the move itself and 8 more. */
+const OUTCOME_PLIES = 9;
+/**
+ * Such a line is only believed when the score fell with it: a mistake by
+ * winning chances (10 points of 100), or three pawns when the game was decided
+ * already. Checked against searches to depth 18 on 1,327 bad moves of real
+ * games: with this 94 in 100 of the claims hold (89 on a phone's depth 9), without it 89 (78).
+ */
+const AGREES_POINTS = 10;
+const AGREES_CP = 300;
+/** A single pawn is a reason only when it goes soon, and the move did not cost much more than that. */
+const PAWN_PLIES = 5;
+const PAWN_COST_CP = 300;
+
 const MOTIF_PHRASE: Record<string, (p: CoachParams) => string> = {
   fork: (p) => `it attacks your ${target(p, "a")} and ${target(p, "b")} at once`,
   skewer: (p) => `it attacks your ${target(p, "a")} and wins your ${target(p, "b")} behind it`,
@@ -120,7 +146,62 @@ function target(p: CoachParams, name: string): string {
   return piece === "king" ? "king" : `${piece} on ${p[`${name}Square`]}`;
 }
 
+const NUMBER = ["no", "a", "two", "three", "four", "five", "six", "seven", "eight"];
+
+/**
+ * Pieces (as `takenParam` writes them: "rook on d8, knight, pawn") in words.
+ * With an owner ("your", "White's"): "your rook on d8 and knight", "both of
+ * your bishops", "two of your pawns"; without: "a rook and two pawns".
+ */
+function pieces(param: unknown, owner?: string): string {
+  const all = String(param).split(", ");
+  const pawns = all.filter((x) => x.startsWith("pawn"));
+  const officers = all.filter((x) => !x.startsWith("pawn"));
+  const roles = officers.map((x) => x.split(" ")[0]);
+  const pair = officers.length === 2 && roles[0] === roles[1];
+  if (owner) {
+    if (pair) return `both of ${owner} ${roles[0]}s`;
+    if (officers.length > 0) return `${owner} ${officers.join(" and ")}`;
+    return pawns.length === 1 ? `${owner} ${pawns[0]}` : `${NUMBER[pawns.length]} of ${owner} pawns`;
+  }
+  const words = pair ? [`two ${roles[0]}s`] : officers.map((x) => `a ${x}`);
+  if (pawns.length > 0) words.push(`${NUMBER[pawns.length]} pawn${pawns.length > 1 ? "s" : ""}`);
+  return words.join(" and ");
+}
+
+/** Your winning chances (0-100%) in words. */
+function standing(percent: number): string {
+  if (percent >= 78) return "winning";
+  if (percent >= 65) return "clearly better";
+  if (percent >= 55) return "a little better";
+  if (percent > 45) return "equal";
+  if (percent > 35) return "a little worse";
+  if (percent > 22) return "clearly worse";
+  return "losing";
+}
+
+/** What a move did to the game, in words: "You were clearly better, and now it is about equal." */
+export function standingChange(from: number, to: number, drawn = false): string {
+  const [was, is] = [standing(from), standing(to)];
+  const before = was === "equal" ? "The game was about equal" : `You were ${was}`;
+  if (drawn) return `${before}, and now it is a draw.`;
+  if (was !== is) return `${before}, and now ${is === "equal" ? "it is about equal" : `you are ${is}`}.`;
+  if (is === "equal") return "The game is still about equal.";
+  if (is === "losing") return "You were already losing.";
+  if (is.endsWith("worse")) return `You were already ${is}.`;
+  return `You are still ${is}, but by less.`;
+}
+
+/** What the better move does, when it can be seen on the board. */
+const PURPOSE: Record<string, (p: CoachParams) => string> = {
+  castle: () => ": it brings your king to safety",
+  attack: (p) => `: it attacks the ${p.piece} on ${p.square}`,
+  swap: (p) => `: it swaps ${p.piece}s`,
+  develop: (p) => `: it brings your ${p.piece} into the game`,
+};
+
 const TEMPLATES: Record<CoachKey, (p: CoachParams) => string> = {
+  stalemate: (p) => `${p.move} is stalemate: ${p.opponent} has no legal move, so the game is a draw.`,
   allowsMate: (p) => `After ${p.move}, ${p.opponent} can checkmate with ${p.mate}.`,
   allowsForcedMate: (p) => `After ${p.move}, ${p.opponent} can force mate in ${p.n}.`,
   missedMateInOne: (p) => `You had checkmate in one: ${p.best}.`,
@@ -143,8 +224,23 @@ const TEMPLATES: Record<CoachKey, (p: CoachParams) => string> = {
     `You missed the threat ${p.reply}: ${MOTIF_PHRASE[String(p.motif)]?.(p) ?? "it wins material"}.`,
   backRank: (p) => `Your king has no escape square; a check on rank ${p.rank} would be mate.`,
   missedTactic: (p) => MISSED_PHRASE[String(p.motif)]?.(p) ?? `${p.best} would have won material.`,
-  better: (p) => `${p.best} was better: your winning chances went from ${p.from}% to ${p.to}%.`,
-  betterEval: (p) => `${p.best} was better: your evaluation went from ${p.from} to ${p.to}.`,
+  losesLater: (p) =>
+    p.promoted
+      ? `${p.opponent} can now ${p.promoted === "queen" ? "get a new" : "turn a pawn into a"} ${p.promoted}: ${p.line}.`
+      : p.won
+        ? `You now lose ${pieces(p.lost, "your")} for ${pieces(p.won)}: ${p.line}.`
+        : `${p.opponent} can now win ${pieces(p.lost, "your")}: ${p.line}.`,
+  missedWin: (p) =>
+    p.promoted
+      ? `You could have ${p.promoted === "queen" ? "got a new" : "turned a pawn into a"} ${p.promoted}: ${p.line}.`
+      : p.lost
+        ? `You could have won ${pieces(p.won)} for ${pieces(p.lost)}: ${p.line}.`
+        : `You could have won ${pieces(p.won, `${p.opponent}'s`)}: ${p.line}.`,
+  noCastling: (p) => `After ${p.move} you can no longer castle. ${p.best} was better.`,
+  better: (p) =>
+    `${p.best} was better${PURPOSE[String(p.why)]?.(p) ?? ""}. ${standingChange(Number(p.from), Number(p.to), p.drawn !== undefined)}`,
+  betterEval: (p) =>
+    `${p.best} was better, but you ${/^#?-/.test(String(p.from)) ? "were already losing" : "are still winning"}.`,
   takesIt: (p) => `${p.capture} wins it.`,
 };
 
@@ -297,6 +393,12 @@ function ourScoreAfter(afterEval: AfterMove): Score | null {
   return { kind: afterEval.score.kind, value: -afterEval.score.value };
 }
 
+/** The opponent has no legal move and is not in check. */
+function stalemateSentence(f: Facts): CoachExplanation | null {
+  if (!f.after.isStalemate()) return null;
+  return explanation(sentence("stalemate", { move: f.san, opponent: colorName(f.them) }));
+}
+
 function mateSentences(f: Facts): CoachExplanation | null {
   // 1. The opponent can mate now.
   const mates = matesInOne(f.after);
@@ -357,7 +459,8 @@ function hangingSentence(f: Facts): CoachExplanation | null {
   const reply = f.reply[0];
   const replyTakes = reply ? capturedSquare(f.after, reply) : undefined;
   const lost = typeof f.afterEval === "string" ? 0 : materialLost(f.fenBefore, f.played, f.afterEval.line);
-  // What the move itself took counts: a piece taken back after a fair swap was not free.
+  // What the move itself took counts: a piece taken back after a fair swap was not free,
+  // and a queen lost for a knight is told as that (10).
   const took = capturedSquare(f.pos, f.move);
   const tookValue = took === undefined ? 0 : PIECE_VALUE[f.pos.board.getRole(took) as Role];
   const candidates: { square: Square; role: Role; capture: NormalMove }[] = [];
@@ -365,7 +468,8 @@ function hangingSentence(f: Facts): CoachExplanation | null {
     const role = f.after.board.getRole(square);
     if (!role || role === "king") continue;
     const exchange = seeSquare(f.after, square);
-    if (!exchange || exchange.gain <= (square === f.move.to ? tookValue : 0)) continue;
+    const back = square === f.move.to ? tookValue : 0;
+    if (!exchange || exchange.gain <= back || back > 1) continue;
     const agreed = replyTakes === square || lost >= PIECE_VALUE[role];
     if (agreed) candidates.push({ square, role, capture: exchange.move });
   }
@@ -445,7 +549,7 @@ function backRankSentence(f: Facts): CoachExplanation | null {
   return explanation(sentence("backRank", { rank: f.us === "white" ? 1 : 8 }));
 }
 
-/** 10. The engine's best move made a pattern that wins material. */
+/** 11. The engine's best move made a pattern that wins material. */
 function missedTacticSentence(f: Facts): CoachExplanation | null {
   const best = f.best[0];
   if (!best) return null;
@@ -465,8 +569,135 @@ function missedTacticSentence(f: Facts): CoachExplanation | null {
   return null;
 }
 
-function percent(score: Score): number {
-  return Math.round(50 + 50 * winningChances(score, Number.POSITIVE_INFINITY));
+/** Pieces as a parameter: "rook on d8, knight" (a piece that had moved in the line has no square). */
+function takenParam(taken: readonly Taken[]): string {
+  return taken.map((t) => (t.square === null ? t.role : `${t.role} on ${makeSquare(t.square)}`)).join(", ");
+}
+
+/** A line in notation, the two sides' moves in pairs: "Nf7+ Kg8, Nxd8". */
+function lineText(start: Chess, line: readonly NormalMove[]): string {
+  const at = start.clone();
+  const sans = line.map((move) => {
+    const san = makeSan(at, move);
+    at.play(move);
+    return san;
+  });
+  const pairs: string[] = [];
+  for (let i = 0; i < sans.length; i += 2) pairs.push(sans.slice(i, i + 2).join(" "));
+  return pairs.join(", ");
+}
+
+/** The cost of the move in centipawns, or null with a mate in either score. */
+function costCp(f: Facts): number | null {
+  const after = ourScoreAfter(f.afterEval);
+  if (after?.kind !== "cp" || f.before.score.kind !== "cp") return null;
+  return f.before.score.value - after.value;
+}
+
+/** What the game's line and the best line do to our material, each once nothing is left to take. */
+function outcomes(f: Facts): { ours: Outcome | null; best: Outcome | null } {
+  return {
+    ours: outcomeOfLine(f.pos, [f.move, ...f.reply], f.us, OUTCOME_PLIES, 1),
+    best: outcomeOfLine(f.pos, f.best, f.us, OUTCOME_PLIES),
+  };
+}
+
+/** The result of a line is worth telling: the score bears it out, and it is not just a far-off pawn. */
+function isReason(f: Facts, outcome: Outcome): boolean {
+  const cost = costCp(f);
+  const ours = ourScoreAfter(f.afterEval);
+  const agrees =
+    cost === null ||
+    cost >= AGREES_CP ||
+    (ours !== null && chances(f.before.score) - chances(ours) >= AGREES_POINTS);
+  if (!agrees || Math.abs(outcome.net) > 1) return agrees;
+  // One pawn explains only a small mistake, and only when it goes soon, where it stands.
+  const [gone] = outcome.net < 0 ? outcome.lost : outcome.won;
+  if (gone?.role === "pawn" && gone.square === null) return false;
+  return outcome.plies <= PAWN_PLIES && cost !== null && cost < PAWN_COST_CP;
+}
+
+/** 10. The engine's line after the move loses material, and its best line does not lose as much. */
+function losesLaterSentence(f: Facts): CoachExplanation | null {
+  const { ours, best } = outcomes(f);
+  if (!ours || !best || ours.net >= 0 || best.net <= ours.net) return null;
+  if (ours.promoted?.color === f.us || !isReason(f, ours)) return null;
+  const line = lineText(f.after, f.reply.slice(0, (ours.promoted ?? ours).plies - 1));
+  const params: CoachParams = { opponent: colorName(f.them), line };
+  if (ours.promoted) return explanation(sentence("losesLater", { ...params, promoted: ours.promoted.role }));
+  if (ours.lost.length === 0) return null;
+  params.lost = takenParam(ours.lost);
+  if (ours.won.length > 0) params.won = takenParam(ours.won.map((t) => ({ ...t, square: null })));
+  return explanation(sentence("losesLater", params));
+}
+
+/** 12. The engine's best line wins material, and the line after this move wins less. */
+function missedWinSentence(f: Facts): CoachExplanation | null {
+  const { ours, best } = outcomes(f);
+  if (!best || best.net <= 0 || (ours && ours.net >= best.net)) return null;
+  if (best.promoted?.color === f.them || !isReason(f, best)) return null;
+  const line = lineText(f.pos, f.best.slice(0, (best.promoted ?? best).plies));
+  const params: CoachParams = { opponent: colorName(f.them), line };
+  if (best.promoted) return explanation(sentence("missedWin", { ...params, promoted: best.promoted.role }));
+  if (best.won.length === 0) return null;
+  params.won = takenParam(best.lost.length > 0 ? best.won.map((t) => ({ ...t, square: null })) : best.won);
+  if (best.lost.length > 0) params.lost = takenParam(best.lost.map((t) => ({ ...t, square: null })));
+  return explanation(sentence("missedWin", params));
+}
+
+const isCastling = (pos: Chess, move: NormalMove) =>
+  pos.board.getRole(move.from) === "king" && pos.board[pos.turn].has(move.to);
+
+/** 13. The move gave up the right to castle, which we still had. */
+function noCastlingSentence(f: Facts): CoachExplanation | null {
+  const best = f.best[0];
+  if (!best || isCastling(f.pos, f.move)) return null;
+  const rights = (pos: Chess) => pos.castles.castlingRights.intersect(f.pos.board[f.us]).nonEmpty();
+  if (!rights(f.pos) || rights(f.after)) return null;
+  const kept = played(f.pos, best);
+  if (!isCastling(f.pos, best) && !rights(kept)) return null;
+  return explanation(sentence("noCastling", { move: f.san, best: makeSan(f.pos, best) }));
+}
+
+/** What the best move does that anyone can see on the board, or nothing. */
+function purposeOf(pos: Chess, best: NormalMove): CoachParams {
+  if (isCastling(pos, best)) return { why: "castle" };
+  const after = played(pos, best);
+  const piece = after.board.get(best.to) as Piece;
+  const taken = pos.board.getRole(best.to);
+  if (taken) {
+    const fair = taken !== "pawn" && taken === piece.role && capturesOn(after, best.to).length > 0;
+    return fair ? { why: "swap", piece: taken } : {};
+  }
+  const mover = pos.board.get(best.from) as Piece;
+  const old = attacks(mover, best.from, pos.board.occupied);
+  const target = [...attacks(piece, best.to, after.board.occupied).intersect(after.board[after.turn])]
+    .filter((s) => {
+      const role = after.board.getRole(s) as Role;
+      if (role === "king" || role === "pawn" || old.has(s)) return false;
+      return (
+        PIECE_VALUE[role] > PIECE_VALUE[piece.role] ||
+        after.kingAttackers(s, after.turn, after.board.occupied).isEmpty()
+      );
+    })
+    .sort(
+      (a, b) => PIECE_VALUE[after.board.getRole(b) as Role] - PIECE_VALUE[after.board.getRole(a) as Role],
+    )[0];
+  const safe = (seeSquare(after, best.to)?.gain ?? 0) <= 0;
+  if (target !== undefined && safe) {
+    return { why: "attack", piece: after.board.getRole(target) as Role, square: makeSquare(target) };
+  }
+  const home = pos.turn === "white" ? 0 : 7;
+  const minor = mover.role === "knight" || mover.role === "bishop";
+  if (minor && safe && squareRank(best.from) === home && squareRank(best.to) !== home) {
+    return { why: "develop", piece: mover.role };
+  }
+  return {};
+}
+
+/** Winning chances, 0 to 100 (uncapped, as moves are judged). */
+function chances(score: Score): number {
+  return 50 + 50 * winningChances(score, Number.POSITIVE_INFINITY);
 }
 
 /**
@@ -481,15 +712,18 @@ function formatOurs(score: Score, afterOurMove = false): string {
   return `${pawns > 0 ? "+" : ""}${pawns.toFixed(1)}`;
 }
 
-/** 11. The engine's move, and what this one cost. */
+/** 14. The engine's move, what it does, and what this one cost. */
 function betterSentence(f: Facts): CoachExplanation | null {
   const best = f.best[0];
   const ours = ourScoreAfter(f.afterEval);
   if (!best || !ours) return null;
-  const from = percent(f.before.score);
-  const to = percent(ours);
+  const from = Math.round(chances(f.before.score));
+  const to = Math.round(chances(ours));
   const san = makeSan(f.pos, best);
-  if (from > to) return explanation(sentence("better", { best: san, from, to }));
+  if (from > to) {
+    const drawn: CoachParams = f.afterEval === "draw" ? { drawn: 1 } : {};
+    return explanation(sentence("better", { best: san, from, to, ...drawn, ...purposeOf(f.pos, best) }));
+  }
   const a = formatOurs(f.before.score);
   const b = formatOurs(ours, true);
   if (a === b) return null;
@@ -540,12 +774,16 @@ export function explainMove(input: CoachInput): CoachExplanation | null {
   };
   return (
     mateSentences(facts) ??
+    stalemateSentence(facts) ??
     mateThreatSentence(facts) ??
     hangingSentence(facts) ??
     freePieceSentence(facts) ??
     motifSentence(facts) ??
     backRankSentence(facts) ??
+    losesLaterSentence(facts) ??
     missedTacticSentence(facts) ??
+    missedWinSentence(facts) ??
+    noCastlingSentence(facts) ??
     betterSentence(facts)
   );
 }

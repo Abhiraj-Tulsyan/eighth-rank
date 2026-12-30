@@ -20,6 +20,7 @@ import type { Platform } from "@/lib/bindings";
 import { onTestReset } from "@/lib/resettable";
 import {
   JUDGE_DEPTH,
+  LINE_PLIES,
   MIN_JUDGE_DEPTH,
   type MoveQuality,
   moveFeedbackEnabled,
@@ -146,7 +147,7 @@ export function hintReady(best: InfoLine | undefined, finished: boolean): best i
 export function positionEval(turn: Color, info: InfoLine): PositionEval | null {
   const best = info.pv[0];
   if (!best || info.multipv !== 1 || info.bound !== null) return null;
-  return { score: info.score, turn, depth: info.depth, best, line: info.pv.slice(0, 6) };
+  return { score: info.score, turn, depth: info.depth, best, line: info.pv.slice(0, LINE_PLIES) };
 }
 
 /** Prefer a completed search to a provisional line, even after lowering the requested depth. */

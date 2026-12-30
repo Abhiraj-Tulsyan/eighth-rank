@@ -373,7 +373,7 @@ describe("Puzzles → My puzzles", () => {
     const timeMs = (record?.args as { timeMs?: number } | undefined)?.timeMs ?? -1;
     expect(timeMs).toBeGreaterThanOrEqual(0);
     expect(screen.getByTestId("my-puzzle-explanation")).toHaveTextContent(
-      "Nc7+ was better: your winning chances went from 81% to 34%.",
+      "Nc7+ was better. You were winning, and now you are clearly worse.",
     );
     await waitFor(() => expect(screen.queryByTestId("nav-puzzles-due")).toBeNull());
   });

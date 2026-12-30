@@ -38,13 +38,16 @@ import { type Game, gameOutcome, positionFromFen } from "@/features/game/game";
 
 export type MoveQuality = "best" | "excellent" | "good" | "inaccuracy" | "miss" | "mistake" | "blunder";
 
+/** Moves (plies) of the engine's best line that are kept: enough for the coach to see what it wins or loses. */
+export const LINE_PLIES = 8;
+
 /** The engine's view of a position: its best line's score (side to move) and first move. */
 export interface PositionEval {
   score: Score;
   turn: Color;
   depth: number;
   best: string;
-  /** The engine's best line from here (UCI, a few moves), when known. */
+  /** The engine's best line from here (UCI, up to LINE_PLIES moves), when known. */
   line?: string[];
   /** The search completed at the requested depth. */
   final?: boolean;

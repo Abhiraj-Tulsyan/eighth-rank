@@ -14,7 +14,7 @@ import type { Score } from "@/engine/uciInfo";
 import type { AfterMove, PositionEval } from "@/features/analysis/moveQuality";
 import { positionFromFen } from "@/features/game/game";
 import { forcedMate, mirrorFen, mirrorText, mirrorUci } from "@/test/chessMirror";
-import { type CoachKey, explainMove, lineGain, renderCoach } from "./coach";
+import { type CoachKey, explainMove, lineGain, renderCoach, standingChange } from "./coach";
 
 interface Case {
   name: string;
@@ -453,17 +453,6 @@ describe("4. a piece can be taken for free", () => {
       },
     ],
   );
-
-  it("still says so when the piece you took was worth less", () => {
-    const result = explain({
-      name: "the queen takes a knight, and the bishop on f3 takes the queen",
-      fen: "8/p1k1q3/2np4/1Q6/8/5bP1/PP1BN2P/2R1KBR1 w - - 3 33",
-      played: "b5c6",
-      best: "b5a5",
-      reply: ["f3c6"],
-    });
-    expect(result?.text).toBe("Your queen on c6 can be taken for free. Bxc6 wins it.");
-  });
 });
 
 describe("5. the move left a piece unprotected", () => {
@@ -979,7 +968,7 @@ describe("9. the back rank", () => {
   );
 });
 
-describe("10. a winning pattern was missed", () => {
+describe("11. a winning pattern was missed", () => {
   says([
     {
       name: "Nc7+ would have forked king and rook",
@@ -1087,7 +1076,240 @@ describe("10. a winning pattern was missed", () => {
   );
 });
 
-describe("11. the better move, in numbers", () => {
+describe("2b. stalemate", () => {
+  says([
+    {
+      name: "the queen takes the last square away: the king is not in check and cannot move",
+      fen: "7k/8/8/8/8/6Q1/8/K7 w - - 0 1",
+      played: "g3g6",
+      best: "g3g5",
+      before: cp(900),
+      after: "draw",
+      key: "stalemate",
+      text: "Qg6 is stalemate: Black has no legal move, so the game is a draw.",
+    },
+  ]);
+});
+
+const NO_LATER: CoachKey[] = ["losesLater", "missedWin"];
+/** 1.e4 f6 2.d4 e5 3.dxe5, Black to move: taking back loses the rook to Qh5+ (Black's queen gets the pawn on e4). */
+const DAMIANO = "rnbqkbnr/pppp2pp/5p2/4P3/4P3/8/PPP2PPP/RNBQKBNR b KQkq - 0 3";
+const ROOK_FALLS = ["d1h5", "g7g6", "h5e5", "d8e7", "e5h8", "e7e4", "e1d1"];
+/** White's knight takes on e5; when the pawn takes back, the bishop on e2 takes the knight that just went to h5. */
+const PAWN_FALLS = {
+  fen: "rnbqk2r/ppp1bpp1/3p1n1p/4p3/4P3/3P1N1P/PPPQBPP1/RNB1K2R b KQkq - 3 8",
+  played: "f6h5",
+  best: "e8g8",
+  reply: ["f3e5", "d6e5", "e2h5"],
+  before: cp(0),
+};
+/** The pawn on a5 runs, and White's king cannot catch it whatever White does. */
+const PAWN_RUNS = "6k1/4Kp1p/4p1p1/p7/1r6/6PP/8/8 w - - 2 34";
+
+describe("10. material goes a few moves later", () => {
+  says([
+    {
+      name: "3...fxe5: a check, then a check that also attacks the rook",
+      fen: DAMIANO,
+      played: "f6e5",
+      best: "b8c6",
+      bestLine: ["b8c6", "e5f6", "g8f6"],
+      reply: ROOK_FALLS,
+      key: "losesLater",
+      text: "You now lose your rook on h8 for a pawn: Qh5+ g6, Qxe5+ Qe7, Qxh8 Qxe4+.",
+    },
+    {
+      name: "the bishop is caught by the pawns, for a pawn (moves after the last capture are left out)",
+      fen: "rnbq1b1r/pppp1kpp/8/8/4np2/5N2/PPPP2PP/RNBQ1RK1 b - - 1 6",
+      played: "f8c5",
+      best: "d7d5",
+      reply: ["d2d4", "c5b6", "c2c4", "h8f8", "c4c5", "f7g8", "c5b6", "a7b6"],
+      key: "losesLater",
+      text: "You now lose your bishop for a pawn: d4 Bb6, c4 Rf8, c5 Kg8, cxb6 axb6.",
+    },
+    {
+      name: "at once: the queen takes a knight, and the bishop on f3 takes the queen",
+      fen: "8/p1k1q3/2np4/1Q6/8/5bP1/PP1BN2P/2R1KBR1 w - - 3 33",
+      played: "b5c6",
+      best: "b5a5",
+      bestLine: ["b5a5", "c7b8"],
+      reply: ["f3c6"],
+      after: cp(900),
+      key: "losesLater",
+      text: "You now lose your queen on c6 for a knight: Bxc6.",
+    },
+    {
+      name: "both bishops for a rook",
+      fen: "r4rk1/2N1ppbp/p2p1np1/2pb4/8/3BP3/1B3PPP/R1R3K1 b - - 1 21",
+      played: "a8b8",
+      best: "a8a7",
+      bestLine: ["a8a7", "b2f6", "a7c7", "f6g7", "g8g7", "h2h3", "d5e6", "d3a6"],
+      reply: ["b2f6", "g7f6", "c7d5", "f6a1", "d5e7", "g8g7", "c1a1", "b8b3"],
+      key: "losesLater",
+      text: "You now lose both of your bishops for a rook: Bxf6 Bxf6, Nxd5 Bxa1, Nxe7+ Kg7, Rxa1.",
+    },
+    {
+      name: "a pawn runs to the last rank",
+      fen: PAWN_RUNS,
+      played: "e7f6",
+      best: "e7d6",
+      reply: ["a5a4", "f6e7", "a4a3", "e7d6", "a3a2", "d6d7", "a2a1q"],
+      key: "losesLater",
+      text: "Black can now get a new queen: a4 Ke7, a3 Kd6, a2 Kd7, a1=Q.",
+    },
+    {
+      name: "two pawns",
+      fen: "rn2kbnB/p4p2/2p1p1p1/3pN2p/1pPP4/8/PP2BPPP/RN1QK2R b KQq - 0 11",
+      played: "c6c5",
+      best: "g8e7",
+      reply: ["c4d5", "f8d6", "e2b5", "e8e7", "d4c5", "d6e5", "h8e5"],
+      key: "losesLater",
+      text: "White can now win two of your pawns: cxd5 Bd6, Bb5+ Ke7, dxc5 Bxe5, Bxe5.",
+    },
+    {
+      ...PAWN_FALLS,
+      name: "one pawn, soon, after a mistake of about a pawn",
+      after: cp(120),
+      key: "losesLater",
+      text: "White can now win your pawn on e5: Nxe5 dxe5, Bxh5.",
+    },
+  ]);
+
+  neverSays(NO_LATER, [
+    {
+      name: "the line stops before the rook is taken: nothing is claimed",
+      fen: DAMIANO,
+      played: "f6e5",
+      best: "b8c6",
+      reply: ROOK_FALLS.slice(0, 4),
+    },
+    {
+      name: "the best line loses as much",
+      fen: PAWN_RUNS,
+      played: "e7f6",
+      best: "e7d6",
+      bestLine: ["e7d6", "a5a4", "d6d7", "a4a3", "d7d6", "a3a2", "d6d7", "a2a1q"],
+      reply: ["a5a4", "f6e7", "a4a3", "e7d6", "a3a2", "d6d7", "a2a1q"],
+    },
+    { ...PAWN_FALLS, name: "one pawn does not explain a blunder of four pawns", after: cp(400) },
+    { ...PAWN_FALLS, name: "the score hardly fell: the line is not to be trusted", after: cp(60) },
+    {
+      ...PAWN_FALLS,
+      name: "a pawn that is safe for three moves more",
+      reply: ["a2a3", "a7a6", ...PAWN_FALLS.reply],
+      after: cp(120),
+    },
+    {
+      name: "a pawn that had moved on before it was taken (it is not where the reader looks for it)",
+      fen: "4k3/4p3/8/8/8/8/7P/4R1K1 b - - 0 1",
+      played: "e8d8",
+      best: "e8f7",
+      reply: ["h2h3", "e7e5", "e1e5"],
+      after: cp(120),
+    },
+    {
+      name: "a fair trade: a bishop for a knight",
+      fen: "r1bqkbnr/1ppp1ppp/p1n5/1B2p3/4P3/5N2/PPPP1PPP/RNBQK2R w KQkq - 0 4",
+      played: "b5c6",
+      best: "b5a4",
+      reply: ["d7c6", "d2d3", "f8d6"],
+    },
+  ]);
+});
+
+describe("12. the best move would have won material", () => {
+  says([
+    {
+      name: "a free bishop was not the only way: the reply to Rc5 shows the rook on e8 falls",
+      fen: "4r3/2pk1ppp/3b4/3p4/8/2Q5/3N3P/1RR3K1 w - - 2 24",
+      played: "b1b7",
+      best: "c3c6",
+      bestLine: ["c3c6", "d7e7", "c1e1", "e7f6", "c6e8"],
+      reply: ["d6e5"],
+      key: "missedWin",
+      text: "You could have won Black's rook on e8: Qc6+ Ke7, Re1+ Kf6, Qxe8.",
+    },
+    {
+      name: "a rook for a bishop",
+      fen: "r4rk1/ppp2pp1/2n2n1p/8/1bP1q1P1/1P2B2P/PQ2BP2/3RR1K1 b - - 1 20",
+      played: "h6h5",
+      best: "b4e1",
+      bestLine: ["b4e1", "d1e1"],
+      reply: ["g4g5"],
+      key: "missedWin",
+      text: "You could have won a rook for a bishop: Bxe1 Rxe1.",
+    },
+    {
+      name: "a new queen",
+      fen: "8/8/3PK3/8/8/8/k7/8 w - - 0 1",
+      played: "e6e5",
+      best: "d6d7",
+      bestLine: ["d6d7", "a2b2", "d7d8q"],
+      reply: ["a2b3"],
+      key: "missedWin",
+      text: "You could have got a new queen: d7 Kb2, d8=Q.",
+    },
+  ]);
+
+  neverSays(NO_LATER, [
+    {
+      name: "the new queen is taken at once: it was only a pawn",
+      fen: "2r5/3P4/4K3/8/8/8/k7/8 w - - 0 1",
+      played: "e6e5",
+      best: "d7d8q",
+      bestLine: ["d7d8q", "c8d8"],
+      reply: ["c8d8"],
+    },
+    {
+      name: "the move played wins as much: either rook can be taken, and the knight is taken back",
+      fen: "4k3/8/p5p1/1r3r2/3N4/8/8/4K3 w - - 0 1",
+      played: "d4b5",
+      best: "d4f5",
+      bestLine: ["d4f5", "g6f5", "e1e2"],
+      reply: ["a6b5", "e1e2"],
+      before: cp(200),
+      after: cp(0),
+    },
+  ]);
+});
+
+const ITALIAN = "r1bqk1nr/pppp1ppp/2n5/2b1p3/2B1P3/5N2/PPPP1PPP/RNBQK2R w KQkq - 4 4";
+
+describe("13. the right to castle is gone", () => {
+  says([
+    {
+      name: "Ke2 when castling was possible",
+      fen: ITALIAN,
+      played: "e1e2",
+      best: "e1g1",
+      reply: ["g8f6"],
+      key: "noCastling",
+      text: "After Ke2 you can no longer castle. O-O was better.",
+    },
+  ]);
+  neverSays(
+    ["noCastling"],
+    [
+      { name: "castling itself", fen: ITALIAN, played: "e1g1", best: "c2c3", reply: ["g8f6"] },
+      {
+        name: "one side is still open",
+        fen: "r3k2r/pppppppp/8/8/8/8/PPPPPPPP/R3K2R w KQkq - 0 1",
+        played: "h1g1",
+        best: "e2e4",
+        reply: ["e7e5"],
+      },
+      {
+        name: "the best move gives it up too",
+        fen: "4k3/8/8/8/8/8/PPP5/R3K3 w Q - 0 1",
+        played: "e1f2",
+        best: "e1d2",
+        reply: ["e8d7"],
+      },
+    ],
+  );
+});
+
+describe("14. the better move, in words", () => {
   says([
     {
       name: "a3 instead of e4 (winning chances on lichess's curve: +0.30 is 53%, -0.20 is 48%)",
@@ -1098,10 +1320,55 @@ describe("11. the better move, in numbers", () => {
       after: cp(20),
       reply: ["e7e5"],
       key: "better",
-      text: "e4 was better: your winning chances went from 53% to 48%.",
+      text: "e4 was better. The game is still about equal.",
     },
     {
-      name: "far ahead, the chances stay at 100%: the evaluation is given instead",
+      name: "castling",
+      fen: ITALIAN,
+      played: "a2a3",
+      best: "e1g1",
+      before: cp(100),
+      after: cp(0),
+      reply: ["g8f6"],
+      key: "better",
+      text: "O-O was better: it brings your king to safety. You were a little better, and now it is about equal.",
+    },
+    {
+      name: "a knight that was still at home",
+      fen: "rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 2",
+      played: "h2h4",
+      best: "b1c3",
+      before: cp(0),
+      after: cp(100),
+      reply: ["g8f6"],
+      key: "better",
+      text: "Nc3 was better: it brings your knight into the game. The game was about equal, and now you are a little worse.",
+    },
+    {
+      name: "a pawn that attacks a piece",
+      fen: "rnbqkb1r/pppppppp/5n2/8/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 1 2",
+      played: "h2h4",
+      best: "e4e5",
+      before: cp(250),
+      after: cp(250),
+      reply: ["e7e5"],
+      key: "better",
+      text: "e5 was better: it attacks the knight on f6. You were clearly better, and now you are clearly worse.",
+    },
+    {
+      name: "a swap of queens",
+      fen: "3qk3/8/8/8/8/8/8/3QK3 w - - 0 1",
+      played: "e1e2",
+      best: "d1d8",
+      bestLine: ["d1d8", "e8d8"],
+      before: cp(0),
+      after: cp(500),
+      reply: ["d8a5"],
+      key: "better",
+      text: "Qxd8+ was better: it swaps queens. The game was about equal, and now you are losing.",
+    },
+    {
+      name: "far ahead, the chances stay at 100%",
       fen: "4k3/8/8/8/8/8/8/QQ2K3 w - - 0 1",
       played: "e1e2",
       best: "a1a8",
@@ -1109,7 +1376,7 @@ describe("11. the better move, in numbers", () => {
       after: cp(-1500),
       reply: ["e8e7"],
       key: "betterEval",
-      text: "Qa8+ was better: your evaluation went from +20.0 to +15.0.",
+      text: "Qa8+ was better, but you are still winning.",
     },
     {
       name: "a mate made longer: mate in 2 became mate in 5 (counted from before the move)",
@@ -1121,9 +1388,34 @@ describe("11. the better move, in numbers", () => {
       after: mate(-4),
       reply: ["h1g1"],
       key: "betterEval",
-      text: "Rb2 was better: your evaluation went from #2 to #5.",
+      text: "Rb2 was better, but you are still winning.",
     },
   ]);
+
+  it("does not say that a piece attacks something when it can simply be taken there", () => {
+    const result = explain({
+      name: "Ng5 would attack nothing for long: the pawn on h6 takes it",
+      fen: "4k3/5r2/7p/8/8/5N2/8/4K3 w - - 0 1",
+      played: "e1e2",
+      best: "f3g5",
+      before: cp(100),
+      after: cp(0),
+      reply: ["f7f3"],
+    });
+    expect(result?.text).not.toContain("attacks");
+  });
+
+  it.each([
+    [90, 85, "You are still winning, but by less."],
+    [90, 70, "You were winning, and now you are clearly better."],
+    [60, 50, "You were a little better, and now it is about equal."],
+    [50, 10, "The game was about equal, and now you are losing."],
+    [43, 37, "You were already a little worse."],
+    [30, 25, "You were already clearly worse."],
+    [4, 1, "You were already losing."],
+  ])("%i%% to %i%%: %s", (from, to, text) => {
+    expect(standingChange(from, to)).toBe(text);
+  });
 
   neverSays(
     ["better", "betterEval"],
@@ -1233,7 +1525,7 @@ describe("the coach's answer", () => {
       before: cp(300),
       after: "draw",
     });
-    expect(result?.text).toBe("e4 was better: your winning chances went from 75% to 50%.");
+    expect(result?.text).toBe("e4 was better. You were clearly better, and now it is a draw.");
   });
 
   it("accepts castling written as the king's move or as king-takes-rook", () => {
@@ -1306,6 +1598,19 @@ describe("saying a stored explanation again", () => {
     ],
     ["hangs", { piece: "knight", square: "f6" }, "Your knight on f6 can be taken for free."],
     ["takesIt", { capture: "exf6" }, "exf6 wins it."],
+    // Saved by 0.9.9 and before: the same params, now in words.
+    [
+      "better",
+      { best: "Nf3", from: 60, to: 40 },
+      "Nf3 was better. You were a little better, and now you are a little worse.",
+    ],
+    ["betterEval", { best: "Nf3", from: "+13.0", to: "+10.0" }, "Nf3 was better, but you are still winning."],
+    ["betterEval", { best: "Nf3", from: "#-6", to: "#-3" }, "Nf3 was better, but you were already losing."],
+    [
+      "losesLater",
+      { opponent: "Black", lost: "queen on d1, rook, pawn", won: "bishop, pawn, pawn", line: "Bg4 h3, Bxd1" },
+      "You now lose your queen on d1 and rook for a bishop and two pawns: Bg4 h3, Bxd1.",
+    ],
   ] as const)("%s", (key, params, text) => {
     expect(renderCoach(key, params)).toBe(text);
   });

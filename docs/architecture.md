@@ -223,7 +223,13 @@ UI (move list, board badge, eval bar, engine lines, safety view)
   what the opponent could do with a pass (never while in check);
   `coach/motifs.ts` finds forks, pins, skewers, discovered attacks, trapped
   pieces and back-rank mates on the board. A sentence that says material is
-  lost also needs the engine's line to agree. `explainMove()` in
+  lost also needs the engine's line to agree. When none of these fits,
+  `coach/outcome.ts` plays the engine's line on the board and counts what is
+  won or lost once nothing is left to take; that is only said when the score
+  fell with it, and the moves are shown ("White can now win your rook on f8:
+  Qh8+ Kf7, Rh7+ Ke8, Qxf8+ Kxf8, Rxd7."). Otherwise the better move is named,
+  with what it does if that can be seen on the board, and how the game stands
+  in words, not percentages. `explainMove()` in
   `coach/coach.ts` is the entry point for other features (the "mistakes
   become puzzles" review); its result is `{ key, params, text }`, so it can be
   stored and said again with `renderCoach()`. The safety view

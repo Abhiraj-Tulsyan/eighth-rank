@@ -4,7 +4,7 @@ import { explainForPuzzle, explanationText } from "./explain";
 const fen = "r1bqkbnr/pppp1ppp/2n5/4p2Q/4P3/8/PPPP1PPP/RNB1KBNR w KQkq - 2 3";
 
 describe("the explanation of a turning point", () => {
-  it("says which move was better and how your winning chances changed", () => {
+  it("says which move was better and how the game changed", () => {
     const e = explainForPuzzle({
       fen,
       playedSan: "Qxf7+",
@@ -17,7 +17,7 @@ describe("the explanation of a turning point", () => {
     expect(e).toEqual({
       key: "betterMove",
       params: { best: "Bc4", played: "Qxf7+", before: 47, after: 5 },
-      text: "Bc4 was better: your winning chances went from 47% to 5%.",
+      text: "Bc4 was better. The game was about equal, and now you are losing.",
     });
   });
 
@@ -61,7 +61,7 @@ describe("the explanation of a turning point", () => {
 
   it("writes a stored key and params again, and something plain for a key it does not know", () => {
     expect(explanationText("betterMove", { best: "Nf3", before: 60, after: 40 })).toBe(
-      "Nf3 was better: your winning chances went from 60% to 40%.",
+      "Nf3 was better. You were a little better, and now you are a little worse.",
     );
     expect(explanationText("coach.forkedPieces", { best: "Nc7+" })).toBe("Nc7+ was better.");
     expect(explanationText("coach.somethingNew", {})).toBe("There was a better move.");
@@ -106,7 +106,7 @@ describe("the coach's reason, when it has one", () => {
     // The engine's own move: the coach says nothing about it.
     const e = explainForPuzzle({ ...input, coach: { ...input.coach, played: "d4a1" } });
     expect(e.key).toBe("betterMove");
-    expect(e.text).toBe("Qa1 was better: your winning chances went from 82% to 12%.");
+    expect(e.text).toBe("Qa1 was better. You were winning, and now you are losing.");
   });
 
   it("a coach sentence this version does not know is still shown plainly", () => {

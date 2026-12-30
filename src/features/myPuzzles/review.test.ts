@@ -107,7 +107,9 @@ describe("the review", () => {
     expect(first?.depth).toBe(RECHECK_DEPTH);
     expect(first?.lines).toHaveLength(2);
     expect(first?.puzzle?.kind).toBe("safe"); // two moves about as good: no single winning answer
-    expect(first?.explanation.text).toMatch(/was better: your winning chances went from 53% to 28%\.$/);
+    expect(first?.explanation.text).toMatch(
+      /was better.*\. The game was about equal, and now you are clearly worse\.$/,
+    );
     expect(second?.moveNumber).toBe("9.");
     // The closer look asks for the best lines before the move, and for the position after it.
     const closer = engine.requests.filter((r) => r.depth === RECHECK_DEPTH);

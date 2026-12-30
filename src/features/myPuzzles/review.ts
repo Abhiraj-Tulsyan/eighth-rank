@@ -21,6 +21,7 @@ import { lineToSan } from "@/features/analysis/analysis";
 import {
   type AfterMove,
   judgeMove,
+  LINE_PLIES,
   type MoveQuality,
   materialLost,
   newJudgements,
@@ -97,7 +98,7 @@ const toEval = (line: EngineLine, turn: Color): PositionEval => ({
   turn,
   depth: line.depth,
   best: line.move,
-  line: line.pv.slice(0, 6),
+  line: line.pv.slice(0, LINE_PLIES),
   final: true,
 });
 

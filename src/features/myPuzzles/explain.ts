@@ -10,7 +10,13 @@
  * the coach's keys as "coach.<key>", its supporting "… wins it." as `takes`.
  */
 import type { Score } from "@/engine/uciInfo";
-import { type CoachInput, type CoachKey, explainMove, renderCoach } from "@/features/coach/coach";
+import {
+  type CoachInput,
+  type CoachKey,
+  explainMove,
+  renderCoach,
+  standingChange,
+} from "@/features/coach/coach";
 
 export interface Explanation {
   /** Which sentence: "betterMove", "missedMate". */
@@ -58,7 +64,7 @@ export function explanationText(key: string, params: Readonly<Record<string, unk
         ? `${word("best")} was checkmate.`
         : `${word("best")} started a forced checkmate in ${word("mateIn")} moves.`;
     case "betterMove":
-      return `${word("best")} was better: your winning chances went from ${word("before")}% to ${word("after")}%.`;
+      return `${word("best")} was better. ${standingChange(Number(params.before), Number(params.after))}`;
     default:
       return params.best ? `${word("best")} was better.` : "There was a better move.";
   }
