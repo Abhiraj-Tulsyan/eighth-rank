@@ -27,11 +27,12 @@ import {
   IconTrash,
 } from "@tabler/icons-react";
 import { useNavigate } from "@tanstack/react-router";
+import { opposite } from "chessops/util";
 import { type ReactNode, useCallback, useEffect, useMemo, useState } from "react";
 import { useAppStore } from "@/app/appStore";
 import { Board, type BoardArrow, type BoardBadge, type SquareSvg } from "@/features/board/Board";
 import { PromotionDialog } from "@/features/board/PromotionDialog";
-import { coachForMove } from "@/features/coach/moveCoach";
+import { coachForMove, reasonSeenFrom } from "@/features/coach/moveCoach";
 import { SafetySwitch } from "@/features/coach/SafetySwitch";
 import { freeMark, safetyView } from "@/features/coach/safetyView";
 import {
@@ -321,8 +322,10 @@ export function AnalysisBoardPage({
       here.fen,
       quality,
     );
-    return reason ? { id: current, text: reason.text, key: reason.key } : undefined;
-  }, [qualityOf, current, here, tree, analysis.evals]);
+    if (!reason) return undefined;
+    const text = reasonSeenFrom(reason.text, opposite(pos.turn), orientation);
+    return { id: current, text, key: reason.key };
+  }, [qualityOf, current, here, tree, analysis.evals, pos.turn, orientation]);
 
   // Safety view, for the side at the bottom of the board.
   const safety = useMemo(

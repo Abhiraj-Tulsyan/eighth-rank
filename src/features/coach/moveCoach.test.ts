@@ -3,7 +3,7 @@
  */
 import { describe, expect, it } from "vitest";
 import { type MoveQuality, type PositionEval, positionKey } from "@/features/analysis/moveQuality";
-import { coachForMove, coachMoveIndex, EXPLAINED } from "./moveCoach";
+import { coachForMove, coachMoveIndex, EXPLAINED, reasonSeenFrom } from "./moveCoach";
 
 const QA7_BEFORE = "r5k1/8/8/8/3Q4/8/8/7K w - - 0 1";
 const QA7_AFTER = "r5k1/Q7/8/8/8/8/8/7K b - - 1 1";
@@ -19,6 +19,14 @@ const evals: Record<string, PositionEval> = {
 };
 
 describe("the coach for a judged move", () => {
+  it("says whom it means when the move is not by the player at the bottom of the board (#180)", () => {
+    const text = "Kg7 was better.";
+    expect(reasonSeenFrom(text, "white", "white")).toBe(text);
+    expect(reasonSeenFrom(text, "black", "black")).toBe(text);
+    expect(reasonSeenFrom(text, "black", "white")).toBe("For Black: Kg7 was better.");
+    expect(reasonSeenFrom(text, "white", "black")).toBe("For White: Kg7 was better.");
+  });
+
   it("explains inaccuracies, misses, mistakes and blunders only", () => {
     expect([...EXPLAINED].sort()).toEqual(["blunder", "inaccuracy", "miss", "mistake"]);
     expect(coachForMove(evals, QA7_BEFORE, "d4a7", QA7_AFTER, "blunder")?.text).toBe(
