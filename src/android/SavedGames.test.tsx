@@ -185,23 +185,29 @@ const computerGames = (n: number) =>
     name: null,
   }));
 
-it("a game saved while a long list is open goes to the top: every game is listed once", async () => {
-  const all = computerGames(70);
-  mockCommands({ gamesList: ({ limit, offset }) => all.slice(offset, offset + limit) as never });
-  renderWithMantine(<SavedGames onOpen={() => {}} onSettings={() => {}} />);
-  const listed = () => screen.getAllByRole("button", { name: /^Player/ }).map((b) => b.textContent);
-  const inOrder = (n: number) => all.slice(0, n).map((g) => expect.stringContaining(`${g.white} vs`));
-  await press("More games");
-  await waitFor(() => expect(listed()).toEqual(inOrder(60)));
-  // One further down is saved: its last change had failed, and Retry save was pressed.
-  act(() => useAutosaveStore.setState({ saving: true }));
-  all.unshift(...all.splice(65, 1));
-  act(() => useAutosaveStore.setState({ saving: false }));
-  await waitFor(() => expect(listed()).toEqual(inOrder(60)));
-  expect(listed()[0]).toContain("Player 65 vs");
-  await press("More games");
-  await waitFor(() => expect(listed()).toEqual(inOrder(70)));
-});
+it.each([
+  ["computer", (saving: boolean) => useAutosaveStore.setState({ saving })],
+  ["online", (saving: boolean) => useOnlineSaves.setState({ saving })], // Its friend moved, or resigned.
+] as const)(
+  "a game saved while a long list is open goes to the top: every game is listed once (%s)",
+  async (start, save) => {
+    const all = computerGames(70);
+    mockCommands({ gamesList: ({ limit, offset }) => all.slice(offset, offset + limit) as never });
+    renderWithMantine(<SavedGames onOpen={() => {}} onSettings={() => {}} start={start} />);
+    const listed = () => screen.getAllByRole("button", { name: /^Player/ }).map((b) => b.textContent);
+    const inOrder = (n: number) => all.slice(0, n).map((g) => expect.stringContaining(`${g.white} vs`));
+    await press("More games");
+    await waitFor(() => expect(listed()).toEqual(inOrder(60)));
+    // One further down is saved: its last change had failed, and Retry save was pressed.
+    act(() => save(true));
+    all.unshift(...all.splice(65, 1));
+    act(() => save(false));
+    await waitFor(() => expect(listed()).toEqual(inOrder(60)));
+    expect(listed()[0]).toContain("Player 65 vs");
+    await press("More games");
+    await waitFor(() => expect(listed()).toEqual(inOrder(70)));
+  },
+);
 
 it("a page of the list is never added twice, also when Continue cannot save the game first", async () => {
   const all = computerGames(70);

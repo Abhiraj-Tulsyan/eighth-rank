@@ -8,6 +8,7 @@ import { ChesscomSyncBar } from "@/features/imports/ChesscomSyncBar";
 import { type ChesscomDetails, chesscomDetails, outcomeFor } from "@/features/imports/chesscomGames";
 import { timeControlLabel, useChesscomStore } from "@/features/imports/chesscomStore";
 import { OutcomeMark } from "@/features/imports/OutcomeMark";
+import { useOnlineSaves } from "@/features/online/onlineService";
 import { boardsShown, gameOpen, useOnlineStore } from "@/features/online/onlineStore";
 import { commands, type GameSummary_Serialize as Summary } from "@/lib/bindings";
 import { copyText } from "@/lib/clipboard";
@@ -47,11 +48,14 @@ export function SavedGames({
    */
   start?: Filter;
 }) {
-  const saving = useAutosaveStore((s) => s.saving);
   // Games from Chess.com are asked for over the network: for a child, only when a parent allows going online.
   const chesscomAllowed = useFamily(allowed);
   const filters = (Object.keys(opponents) as Filter[]).filter((key) => key !== "chesscom" || chesscomAllowed);
   const [opponent, setOpponent] = useState<Filter>(start);
+  // An online game is saved by its own board, also while this list is open: the friend moves or resigns.
+  const savingHere = useAutosaveStore((s) => s.saving);
+  const savingOnline = useOnlineSaves((s) => s.saving);
+  const saving = opponent === "online" ? savingOnline : savingHere;
   // The list is read again after each sync.
   const syncs = useChesscomStore((s) => s.syncs);
   const [search, setSearch] = useState("");
