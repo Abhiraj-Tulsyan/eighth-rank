@@ -564,6 +564,20 @@ describe("6. an opponent's piece was free", () => {
     ["freePiece"],
     [
       {
+        name: "the best move was castling: the king goes onto its own rook in the notation, nothing is taken",
+        fen: "r1bqk2r/ppppnppp/2n5/2b1p3/2B1P3/P1N2N2/1PPP1PPP/R1BQK2R b KQkq - 4 5",
+        played: "a7a6",
+        best: "e8g8",
+        reply: ["f3g5"],
+      },
+      {
+        name: "castling on the queen's side, written as king takes rook",
+        fen: "rn1qk1nr/pp2b1pp/2p2p2/3p1b2/2B1p2B/2N5/PPP1QPPP/R3K1NR w KQkq - 0 9",
+        played: "a1d1",
+        best: "e1a1",
+        reply: ["b8d7"],
+      },
+      {
         name: "defended: Bxe5 dxe5",
         fen: "4k3/8/3p4/4n3/8/2B5/8/6K1 w - - 0 1",
         played: "g1g2",

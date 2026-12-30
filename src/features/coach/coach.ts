@@ -217,7 +217,8 @@ export function lineGain(
 
 /** The piece that would be captured by `move` (en passant included): its square, or undefined. */
 function capturedSquare(pos: Chess, move: NormalMove): Square | undefined {
-  if (pos.board.get(move.to)) return move.to;
+  // Castling is written as the king moving onto its own rook: nothing is taken.
+  if (pos.board[opposite(pos.turn)].has(move.to)) return move.to;
   if (pos.board.getRole(move.from) === "pawn" && move.to === pos.epSquare) {
     return move.to + (pos.turn === "white" ? -8 : 8);
   }
