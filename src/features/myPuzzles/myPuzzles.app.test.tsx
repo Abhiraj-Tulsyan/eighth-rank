@@ -372,8 +372,9 @@ describe("Puzzles → My puzzles", () => {
     expect(record?.args).toMatchObject({ id: forkPuzzle().id, result: "first_try", today });
     const timeMs = (record?.args as { timeMs?: number } | undefined)?.timeMs ?? -1;
     expect(timeMs).toBeGreaterThanOrEqual(0);
+    // Just solved: "now" is the moment in the game, so the move played there comes first.
     expect(screen.getByTestId("my-puzzle-explanation")).toHaveTextContent(
-      "Nc7+ was better. You were winning, and now you are clearly worse.",
+      /^In the game you played 1\. g3\. Nc7\+ was better\. You were winning, and now you are clearly worse\.$/,
     );
     await waitFor(() => expect(screen.queryByTestId("nav-puzzles-due")).toBeNull());
   });

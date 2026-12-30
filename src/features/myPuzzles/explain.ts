@@ -10,6 +10,7 @@
  * the coach's keys as "coach.<key>", its supporting "… wins it." as `takes`.
  */
 import type { Score } from "@/engine/uciInfo";
+import { lineToSan } from "@/features/analysis/analysis";
 import {
   type CoachInput,
   type CoachKey,
@@ -17,6 +18,8 @@ import {
   renderCoach,
   standingChange,
 } from "@/features/coach/coach";
+import { numberLine } from "@/features/game/game";
+import type { PersonalPuzzle_Serialize } from "@/lib/bindings";
 
 export interface Explanation {
   /** Which sentence: "betterMove", "missedMate". */
@@ -68,6 +71,17 @@ export function explanationText(key: string, params: Readonly<Record<string, unk
     default:
       return params.best ? `${word("best")} was better.` : "There was a better move.";
   }
+}
+
+/**
+ * The explanation shown once a puzzle is done, after the move you played in
+ * the game: "and now you are clearly worse" is about that move, not about the
+ * solution you have just found.
+ */
+export function puzzleExplanation(puzzle: PersonalPuzzle_Serialize): string {
+  const why = explanationText(puzzle.explanationKey, JSON.parse(puzzle.explanationParamsJson || "{}"));
+  const played = numberLine(puzzle.fen, lineToSan(puzzle.fen, [puzzle.played]));
+  return played ? `In the game you played ${played}. ${why}` : why;
 }
 
 /** Why your move was a turning point, from the engine's view of it. */

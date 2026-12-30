@@ -715,7 +715,7 @@ function purposesOf(pos: Chess, move: NormalMove): CoachParams[] {
     .map(({ s, role }) => ({ why: "attack", piece: role, square: makeSquare(s) }));
   const home = pos.turn === "white" ? 0 : 7;
   const minor = mover.role === "knight" || mover.role === "bishop";
-  if (minor && squareRank(move.from) === home && squareRank(move.to) !== home) {
+  if (minor && squareRank(move.from) === home) {
     purposes.push({ why: "develop", piece: mover.role });
   }
   return purposes;

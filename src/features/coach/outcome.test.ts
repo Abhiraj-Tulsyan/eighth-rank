@@ -71,6 +71,14 @@ describe("the result of a line", () => {
     expect(outcome(fen, "c3d5 c6d5", 1)).toMatchObject({ net: -3, lost: "knight d5" });
   });
 
+  it("names the most valuable piece first, whatever fell first", () => {
+    const line = "d1d5 e8f8 d5a8 f8e7 a8h8";
+    expect(outcome("4k2r/8/8/3n4/8/8/8/3QK3 w - - 0 1", line)).toMatchObject({
+      net: 8,
+      won: "rook h8, knight d5",
+    });
+  });
+
   it("counts a pawn taken in passing", () => {
     expect(outcome("4k3/8/8/3pP3/8/8/8/4K3 w - d6 0 1", "e5d6 e8f7 e1e2")).toMatchObject({
       net: 1,
@@ -114,6 +122,12 @@ describe("the result of a line", () => {
       promoted: { color: "white" },
     });
     expect(outcome("1r6/P6k/8/8/8/8/8/4K3 w - - 0 1", "a7a8q b8a8 e1e2")).toMatchObject({
+      net: -1,
+      promoted: null,
+      lost: "pawn",
+    });
+    // The same when it is taken after a move of its own.
+    expect(outcome("8/P6k/4b3/8/8/8/8/4K3 w - - 0 1", "a7a8q h7g7 a8a2 e6a2 e1e2")).toMatchObject({
       net: -1,
       promoted: null,
       lost: "pawn",

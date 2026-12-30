@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { explainForPuzzle, explanationText } from "./explain";
+import { personalPuzzle } from "@/test/myPuzzleFixtures";
+import { explainForPuzzle, explanationText, puzzleExplanation } from "./explain";
 
 const fen = "r1bqkbnr/pppp1ppp/2n5/4p2Q/4P3/8/PPPP1PPP/RNB1KBNR w KQkq - 2 3";
 
@@ -111,5 +112,36 @@ describe("the coach's reason, when it has one", () => {
 
   it("a coach sentence this version does not know is still shown plainly", () => {
     expect(explanationText("coach.someFutureKey", { best: "Nf3" })).toBe("Nf3 was better.");
+  });
+});
+
+describe("the explanation beside a solved puzzle", () => {
+  it("begins with the move of the game: the sentence was written for the position after it", () => {
+    // Saved by 0.9.9, with the percentages it stored.
+    expect(puzzleExplanation(personalPuzzle())).toBe(
+      "In the game you played 3. Qxf7+. Bc4 was better. The game was about equal, and now you are losing.",
+    );
+    const black = personalPuzzle({
+      fen: "r1bq1rk1/pp3ppp/2np1n2/2bNp3/2B5/4P3/PPP2PPP/R1BQK1NR b KQ - 1 8",
+      played: "c8g4",
+      explanationKey: "coach.losesLater",
+      explanationParamsJson: JSON.stringify({
+        opponent: "White",
+        lost: "bishop on g4",
+        line: "9. Nxf6+ Qxf6 10. Qxg4",
+      }),
+    });
+    expect(puzzleExplanation(black)).toBe(
+      "In the game you played 8... Bg4. White can now win your bishop on g4: 9. Nxf6+ Qxf6 10. Qxg4.",
+    );
+  });
+
+  it("is the sentence alone when there are no params or no such move", () => {
+    expect(puzzleExplanation(personalPuzzle({ explanationKey: "later", explanationParamsJson: "" }))).toBe(
+      "In the game you played 3. Qxf7+. There was a better move.",
+    );
+    expect(puzzleExplanation(personalPuzzle({ explanationKey: "later", played: "a1a8" }))).toBe(
+      "Bc4 was better.",
+    );
   });
 });

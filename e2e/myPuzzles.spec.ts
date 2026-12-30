@@ -100,7 +100,7 @@ test.describe("your mistakes become your puzzles", () => {
     await expect(feedback(page)).toHaveText("Solved, after a wrong move.");
     await expect.poll(tint).toEqual([]); // gone with the next try
     await expect(page.getByTestId("my-puzzle-explanation")).toHaveText(
-      "Your queen on d4 can be taken for free. exd4 wins it.",
+      "In the game you played 3. Nc3. Your queen on d4 can be taken for free. exd4 wins it.",
     );
     // Missed: back tomorrow, from the start.
     await expect(page.getByTestId("my-puzzle-next")).toHaveText("It comes back tomorrow.");

@@ -43,7 +43,7 @@ import { commands, type PersonalPuzzle_Serialize as PersonalPuzzle } from "@/lib
 import { useStillHere } from "@/lib/useStillHere";
 import { type Analyser, createAnalyser } from "./analyser";
 import { daysBetween, dueText, localDay, longDate } from "./days";
-import { explanationText } from "./explain";
+import { puzzleExplanation } from "./explain";
 import own from "./MyPuzzles.module.css";
 import { useMyPuzzlesStore } from "./myPuzzlesStore";
 import { checkSafeMove } from "./puzzleBuilder";
@@ -440,10 +440,7 @@ export function MyPuzzlesSection({ tabs, phone = false }: { tabs: ReactNode; pho
                 {done && (
                   <>
                     <Text size="sm" className={own.explanation} data-testid="my-puzzle-explanation">
-                      {explanationText(
-                        session.puzzle.explanationKey,
-                        JSON.parse(session.puzzle.explanationParamsJson || "{}"),
-                      )}
+                      {puzzleExplanation(session.puzzle)}
                     </Text>
                     <Text size="sm" data-testid="my-puzzle-next">
                       {practice

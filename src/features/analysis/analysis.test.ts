@@ -12,6 +12,7 @@ import {
   HINT_MIN_DEPTH,
   hintReady,
   lineToSan,
+  positionEval,
   startAnalysis,
   useAnalysisStore,
 } from "./analysis";
@@ -1369,6 +1370,21 @@ describe("when the engine stops answering as its number of lines is set", () => 
     await vi.advanceTimersByTimeAsync(5_100);
     expect(engines.map((e) => e.stopped)).toEqual([true]);
     expect(analysis().status).toBe("off");
+  });
+});
+
+describe("a position for the move marks and the coach", () => {
+  it("keeps the first 8 moves of the engine's line", () => {
+    const pv = "e2e4 e7e5 g1f3 b8c6 f1b5 a7a6 b5a4 g8f6 e1g1 f8e7".split(" ");
+    const info = {
+      score: { kind: "cp" as const, value: 30 },
+      pv,
+      multipv: 1,
+      bound: null,
+      nodes: 1,
+      depth: 20,
+    };
+    expect(positionEval("white", info)?.line).toEqual(pv.slice(0, 8));
   });
 });
 

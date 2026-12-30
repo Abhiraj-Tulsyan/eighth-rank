@@ -123,6 +123,20 @@ describe("the review", () => {
     ]);
   });
 
+  it("tells the coach enough of the engine's line to see a bishop fall on its seventh move", async () => {
+    const start = "rnbq1b1r/pppp1kpp/8/8/4np2/5N2/PPPP2PP/RNBQ1RK1 b - - 1 6";
+    const game = gameOf(["f8c5"], start);
+    const engine = new ScriptedAnalyser()
+      .set(start, [line("d7d5", 0), line("d7d6", -10)])
+      .set(game.moves[0]?.fenAfter ?? "", [
+        line("d2d4", 300, ["c5b6", "c2c4", "h8f8", "c4c5", "f7g8", "c5b6", "a7b6", "f3e5"]),
+      ]);
+    const [moment] = await reviewGame(game, "black", engine);
+    expect(moment?.explanation.text).toBe(
+      "White can now win a bishop for a pawn: 7. d4 Bb6 8. c4 Rf8 9. c5 Kg8 10. cxb6 axb6.",
+    );
+  });
+
   it("keeps at most 3, 4 plies apart; a dropped one does not keep its neighbours away", async () => {
     // Losses at plies 8 (biggest), 10, 14, 18 and 12 (smallest).
     const white = whiteView({
