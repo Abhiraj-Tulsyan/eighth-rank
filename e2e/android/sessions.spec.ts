@@ -56,8 +56,9 @@ for (const [width, height] of [
     await puzzle(1);
     await clear("New puzzle. Find the best move. Hints are available below your board.");
     await expect(page.getByTestId("round-hint")).toBeInViewport({ ratio: 1 });
-    await expect(page.getByRole("alert")).toHaveCount(0);
-    await page.getByTestId("chat-open-group").click();
+    // The notice is still there, and what it lies over can be pressed.
+    await page.getByTestId("chat-open-group").click({ timeout: 1000 });
+    await expect(page.getByRole("alert")).not.toHaveCount(0);
     await expect(page.getByRole("dialog", { name: "Group chat" })).toHaveCSS("opacity", "1");
     await puzzle(2);
     await clear("New puzzle. Find the best move.", page.getByPlaceholder("Message the group"));

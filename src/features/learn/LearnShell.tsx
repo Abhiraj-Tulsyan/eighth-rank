@@ -118,7 +118,19 @@ export function LearnShell({
           {!touch && controls}
         </div>
       )}
-      <Paper className={classes.panel} data-board-panel="" withBorder radius={0} data-testid="learn-panel">
+      <Paper
+        className={classes.panel}
+        data-board-panel=""
+        withBorder
+        radius={0}
+        data-testid="learn-panel"
+        // An answer can bring the button that goes on, or another choice, right under the finger:
+        // the second tap of a double tap would press it, unseen.
+        onClickCapture={(e) => {
+          const second = e.detail > 1 && (e.target as Element).closest("[data-go-on], [data-basics-choice]");
+          if (second) e.stopPropagation();
+        }}
+      >
         {!phoneBoard && heading}
         {children}
       </Paper>

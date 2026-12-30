@@ -49,4 +49,9 @@ test("the move on the board stays in the line of moves when the marks come (#174
   // Every move is marked, each a little wider than before.
   await expect(page.getByTestId("move-quality")).toHaveCount(20);
   await expect(shown).toBeInViewport({ ratio: 1 });
+  // The phone is turned: the line gets shorter.
+  await page.setViewportSize({ width: 712, height: 360 });
+  await expect(shown).toBeInViewport({ ratio: 1 });
+  await page.setViewportSize({ width: 360, height: 640 });
+  await expect(shown).toBeInViewport({ ratio: 1 });
 });

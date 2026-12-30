@@ -26,7 +26,8 @@ function moveNumber(fenBefore: string, forceBlack: boolean): string | null {
 /**
  * Scroll on selection changes, leaving manual scrolling alone between moves.
  * On a phone's one line, marks that come later make the moves wider and push
- * the selected one out: it is put back, unless the line was scrolled by hand.
+ * the selected one out, and so does turning the phone: it is put back, unless
+ * the line was scrolled by hand.
  */
 function useMoveViewport(selection: string | readonly string[], horizontal = false) {
   const viewport = useRef<HTMLDivElement>(null);
@@ -44,7 +45,13 @@ function useMoveViewport(selection: string | readonly string[], horizontal = fal
   }, [selection, horizontal]);
   useEffect(show, [show]);
   useEffect(() => {
-    if (horizontal && viewport.current?.scrollLeft === left.current) show();
+    if (!horizontal) return;
+    const putBack = () => {
+      if (viewport.current?.scrollLeft === left.current) show();
+    };
+    putBack();
+    window.addEventListener("resize", putBack); // the phone was turned
+    return () => window.removeEventListener("resize", putBack);
   });
   return viewport;
 }

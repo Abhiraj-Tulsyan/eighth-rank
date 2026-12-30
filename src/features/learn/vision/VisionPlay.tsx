@@ -387,6 +387,10 @@ function QuestionPanel({ session }: { session: VisionSession }) {
   const panel = useAnswerInView(
     answered && !goesOn ? String(session.answers.length) : tries ? `try ${tries}` : null,
   );
+  // biome-ignore lint/correctness/useExhaustiveDependencies: each new question starts at the top
+  useEffect(() => {
+    if (panel.current) panel.current.scrollTop = 0;
+  }, [q]);
   return (
     <ScrollArea className={classes.scroll} type="auto" viewportRef={panel}>
       <div className={classes.section}>
@@ -514,7 +518,6 @@ function Results({ session }: { session: VisionSession }) {
 
 /** A Board vision session: the question, the board, and the results at the end. */
 export function VisionPlay({ session }: { session: VisionSession }) {
-  const touch = useContext(TouchLessons);
   useVisionKeys(session);
   const left = useSprintClock(session);
   const done = session.status === "done";
@@ -555,7 +558,7 @@ export function VisionPlay({ session }: { session: VisionSession }) {
         </>
       }
     >
-      {done ? <Results session={session} /> : <QuestionPanel key={touch ? number : 0} session={session} />}
+      {done ? <Results session={session} /> : <QuestionPanel session={session} />}
     </LearnShell>
   );
 }

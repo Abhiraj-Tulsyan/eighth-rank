@@ -122,6 +122,15 @@ for (const [width, height, text] of [
       const next = page.getByRole("button", { name: /^Next/ });
       await expect(next).toBeInViewport({ ratio: 1 });
       expect(await page.getByTestId("board").boundingBox()).toEqual(board);
+
+      // By keyboard or switch: after a right answer the focus stays on the answers for the next question.
+      await next.click();
+      const second = (await page.getByTestId("vision-prompt").textContent()) ?? "";
+      const isLight = (second.charCodeAt(0) - 97 + Number(second[1]) - 1) % 2 === 1;
+      const right = page.getByRole("button", { name: isLight ? /^Light/ : /^Dark/ });
+      await right.press("Enter");
+      await expect(page.getByTestId("vision-counter")).toHaveText("3 / 10");
+      await expect(right).toBeFocused();
     });
 
     test("Checks and captures: the result and Next are in view, and the next position starts at the top", async ({
@@ -129,7 +138,8 @@ for (const [width, height, text] of [
     }) => {
       await learn(page, "Board vision", "Checks and captures", "Start");
       await page.getByRole("button", { name: "Done: no more checks" }).click();
-      await page.getByRole("button", { name: "Done: no more captures" }).click();
+      // The second tap of a double tap falls on Next, which has just come there: the result stays.
+      await page.getByRole("button", { name: "Done: no more captures" }).dblclick();
       const result = page.getByTestId("vision-feedback");
       await expect(result).toContainText("Not all found");
       await expect.poll(() => beginning(result)).toBe(true);
