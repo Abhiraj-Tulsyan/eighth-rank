@@ -8,8 +8,9 @@
  *  1. allowsMate / allowsForcedMate: after the move the opponent can mate.
  *  2. missedMateInOne / missedMate: the mover had a forced mate and let it go.
  *  3. allowsMateThreat: the opponent's best reply threatens mate in one.
- *  4. hangs: a piece of the mover can be taken for free (exact exchange > 0),
- *     and the engine's reply takes it or the line loses at least its value.
+ *  4. hangs: a piece of the mover can be taken for free (an exact exchange that
+ *     wins more than the move itself just took), and the engine's reply takes
+ *     it or the line loses at least its value.
  *  5. leftUnprotected / exposed: as 4, for a piece that was safe before the move.
  *  6. freePiece: the engine's best move took a piece with no legal recapture.
  *  7. fork / skewer / discovered / pin / trapped: the opponent's reply makes
@@ -356,12 +357,15 @@ function hangingSentence(f: Facts): CoachExplanation | null {
   const reply = f.reply[0];
   const replyTakes = reply ? capturedSquare(f.after, reply) : undefined;
   const lost = typeof f.afterEval === "string" ? 0 : materialLost(f.fenBefore, f.played, f.afterEval.line);
+  // What the move itself took counts: a piece taken back after a fair swap was not free.
+  const took = capturedSquare(f.pos, f.move);
+  const tookValue = took === undefined ? 0 : PIECE_VALUE[f.pos.board.getRole(took) as Role];
   const candidates: { square: Square; role: Role; capture: NormalMove }[] = [];
   for (const square of f.after.board[f.us]) {
     const role = f.after.board.getRole(square);
     if (!role || role === "king") continue;
     const exchange = seeSquare(f.after, square);
-    if (!exchange || exchange.gain <= 0) continue;
+    if (!exchange || exchange.gain <= (square === f.move.to ? tookValue : 0)) continue;
     const agreed = replyTakes === square || lost >= PIECE_VALUE[role];
     if (agreed) candidates.push({ square, role, capture: exchange.move });
   }
