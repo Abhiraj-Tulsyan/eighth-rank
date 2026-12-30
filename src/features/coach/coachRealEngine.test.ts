@@ -118,8 +118,7 @@ describe.skipIf(!stockfishAvailable)("the coach with the real Stockfish 19", () 
   it("9.Nf3?? lets that bishop go", async () => {
     const { quality, explanation } = await coachOnLastMove(`[FEN "${BISHOP_FALLS}"]\n\n8... Bg4 9. Nf3`);
     expect(quality).toBe("blunder");
-    expect(explanation?.text).toMatch(
-      /^You could have won Black's bishop on g4: 9\. Nxf6\+ [Qg]xf6 10\. Qxg4\b/,
-    );
+    expect(explanation?.key).toBe("missedWin");
+    expect(explanation?.text).toMatch(/^You could have won .*: 9\. Nxf6\+ [Qg]xf6 10\. Qxg4\b/);
   }, 60_000);
 });
