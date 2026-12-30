@@ -37,6 +37,19 @@ fn open_link(app: tauri::AppHandle, url: String) -> Result<(), CommandError> {
         .map_err(|e| crate::error::AppError::InvalidInput(e.to_string()).into())
 }
 
+/// Back on Play with nothing open (src/android/back.ts): the app goes to the background, as with
+/// Home, so that a game, a call or a session goes on.
+#[tauri::command]
+fn leave_app(webview: tauri::WebviewWindow) -> Result<(), String> {
+    webview
+        .with_webview(|view| {
+            view.jni_handle().exec(|env, activity, _| {
+                let _ = env.call_method(activity, "moveTaskToBack", "(Z)Z", &[true.into()]);
+            });
+        })
+        .map_err(|e| e.to_string())
+}
+
 fn resolve_engine_program(state: &AppState, engine_id: i64) -> Result<PathBuf, CommandError> {
     let engine = db::engines::get(&state.db()?.lock(), engine_id)?;
     if !engine.is_bundled || engine.path != db::engines::BUNDLED_STOCKFISH_PATH {
@@ -339,6 +352,7 @@ pub fn run() {
                     error_report_forget,
                     user_report_about,
                     open_link,
+                    leave_app,
                     android_update,
                     android_update_cancel,
                     android_update_ask,

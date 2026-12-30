@@ -2187,6 +2187,27 @@ describe("play page", () => {
     expect(board.orientation).toBe("black"); // seen from the player's side
   });
 
+  it("a closed result comes back with Play: only it leads to the review of that game", async () => {
+    backend();
+    const { router } = renderApp("/");
+    await screen.findByTestId("board");
+    // The second game's result shows too, though the first one's was closed.
+    for (const _game of [1, 2]) {
+      act(() => useGameStore.getState().startGame({ color: "white", level: 3 }));
+      act(() => void useGameStore.getState().tryMove("e2", "e4"));
+      await userEvent.click(await screen.findByRole("button", { name: "Resign" }));
+      const card = within(await screen.findByRole("alertdialog"));
+      await userEvent.click(card.getByRole("button", { name: "Close" }));
+      expect(screen.queryByRole("alertdialog")).toBeNull();
+    }
+    await act(async () => router.navigate({ to: "/games" }));
+    await waitFor(() => expect(screen.queryByTestId("board")).toBeNull());
+    await act(async () => router.navigate({ to: "/" }));
+    expect(
+      within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Review this game" }),
+    ).toBeVisible();
+  });
+
   it("plays the computer from the dialog, flips the board, and goes back to the free board", async () => {
     backend();
     renderApp("/");

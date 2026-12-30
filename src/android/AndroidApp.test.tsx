@@ -8,7 +8,7 @@ import { AnalysisBoardPage } from "@/features/analysis/AnalysisPage";
 import { useAnalysisStore } from "@/features/analysis/analysis";
 import { useAnalysisBoard } from "@/features/analysis/analysisBoard";
 import { positionKey } from "@/features/analysis/moveQuality";
-import { newTree, ROOT } from "@/features/analysis/tree";
+import { newTree, playLine, ROOT } from "@/features/analysis/tree";
 import { useGameStore } from "@/features/game/gameStore";
 import { toGameInput, useAutosaveStore } from "@/features/games/savedGames";
 import { useBasicsStore } from "@/features/learn/basics/basicsStore";
@@ -1121,6 +1121,52 @@ it.each([
   renderWithMantine(<AndroidApp />);
   await screen.findByText("White to move");
   expect(useSettingsStore.getState().settings.analysisDepth).toBe(expected);
+});
+
+it("the chart button asks before it replaces moves of your own on the Analysis board", async () => {
+  mockCommands({ settingsGetAll: () => [], gamesList: () => [], enginesList: () => [] });
+  renderWithMantine(<AndroidApp />);
+  await screen.findByText("White to move");
+  const press = (name: string) => fireEvent.click(screen.getByRole("button", { name }));
+  const analysed = () => Object.keys(useAnalysisBoard.getState().tree.nodes).at(-1);
+  const play = (from: "d2" | "e2", to: "d4" | "e4") =>
+    act(() => void useGameStore.getState().tryMove(from, to));
+  const onTab = (name: string) =>
+    expect(within(screen.getByRole("navigation")).getByRole("button", { name })).toHaveAttribute(
+      "aria-current",
+      "page",
+    );
+  // A pasted game: its moves are nowhere else in the app.
+  act(() => {
+    const { load } = useAnalysisBoard.getState();
+    load(playLine(newTree(), ROOT, ["c2c4"]).tree);
+  });
+  // Nothing on the board in Play: Analysis opens as it was left.
+  press("Analyse this position");
+  onTab("Analysis");
+  expect(analysed()).toBe("c2c4");
+  press("Play");
+  play("e2", "e4");
+  press("Analyse this position");
+  const question = await screen.findByRole("dialog", { name: "Replace your analysis?" });
+  onTab("Play");
+  expect(analysed()).toBe("c2c4");
+  fireEvent.click(within(question).getByRole("button", { name: "Replace" }));
+  onTab("Analysis");
+  expect(analysed()).toBe("e2e4");
+  // That game as it was opened: another one takes its place at once.
+  press("Play");
+  press("Reset board");
+  play("d2", "d4");
+  press("Analyse this position");
+  onTab("Analysis");
+  expect(analysed()).toBe("d2d4");
+  // Nothing on the Analysis board: nothing to ask about.
+  act(() => useAnalysisBoard.getState().load(newTree()));
+  press("Play");
+  press("Analyse this position");
+  onTab("Analysis");
+  expect(analysed()).toBe("d2d4");
 });
 
 it("confirms removal of just the selected Analysis branch and returns to its parent", async () => {

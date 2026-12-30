@@ -84,6 +84,7 @@ function SessionsStart({ studentOnly, onBack, onUpdate }: SessionProps) {
       {onBack ? (
         <Group gap={4}>
           <ActionIcon
+            data-back
             aria-label="Back to Play"
             variant="subtle"
             color="gray"
@@ -173,7 +174,7 @@ function SessionsStart({ studentOnly, onBack, onUpdate }: SessionProps) {
           <Text size="sm" role="status">
             Connecting…
           </Text>
-          <Button variant="default" onClick={() => leaveSession()}>
+          <Button data-back variant="default" onClick={() => leaveSession()}>
             Cancel
           </Button>
         </Group>

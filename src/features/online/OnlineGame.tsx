@@ -46,6 +46,7 @@ import {
 } from "@/features/game/boardView";
 import { ClockBar } from "@/features/game/ClockBar";
 import { timeControlName } from "@/features/game/clock";
+import { useClosedResult } from "@/features/game/closedResult";
 import { GameOverCard, type GameOverText } from "@/features/game/GameOverCard";
 import {
   type Color,
@@ -398,7 +399,6 @@ export function OnlineGameView({
   const coordinates = useSettingsStore((s) => s.settings.boardCoordinates);
   const view = useBoardView();
   const [orientation, setOrientation] = useState<Color>(session.you);
-  const [closedCardFor, setClosedCardFor] = useState<number | null>(null);
   // A tile (Parallel view): its call in one word, its chat pop-up, and Resign asked from its menu.
   const talk = TALK[useCallStore((c) => (tile || phone ? talkState(callOf(c, id).view) : "idle"))];
   const chatPopup = useOnlineStore((s) => s.chatPopup === id);
@@ -545,20 +545,19 @@ export function OnlineGameView({
     [phone, id],
   );
   const invited = !!rematch.offer && rematch.offer.by !== session.role;
-  // A same-length rematch has a different game number. Reopen for a new offer, too.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: each new game has its own result
-  useEffect(() => {
-    if (phone) setClosedCardFor(null);
-  }, [phone, session.game, invited]);
+  // Each game of the room has its own result. On a phone an offered rematch is asked there: it opens again.
+  const [resultClosed, closeResult] = useClosedResult(
+    `${id} ${session.game} ${game.moves.length}${phone && invited ? " rematch" : ""}`,
+  );
   const card =
-    over && shown.live && closedCardFor !== game.moves.length ? (
+    over && shown.live && !resultClosed ? (
       <GameOverCard
         text={over}
         onPlayAgain={canRematch && !(phone && invited) ? () => store.offerRematch(id) : undefined}
         playAgainLabel={rematch.offer && rematch.offer.by !== session.role ? "Accept rematch" : "Rematch"}
         onAnalyse={() => openInAnalysis(stamped.game, stamped.game.moves.length, orientation)}
         onLeave={() => store.askLeave(id)}
-        onClose={() => setClosedCardFor(game.moves.length)}
+        onClose={() => closeResult(true)}
         testIds={{ playAgain: "online-card-rematch", leave: "online-card-leave" }}
       >
         {rematchLine && (
@@ -999,7 +998,7 @@ export function OnlineGameView({
               {over && !card && (
                 <Group gap="xs" justify="space-between">
                   {statusText}
-                  <Button variant="subtle" size="compact-sm" onClick={() => setClosedCardFor(null)}>
+                  <Button variant="subtle" size="compact-sm" onClick={() => closeResult(false)}>
                     Game result
                   </Button>
                 </Group>
@@ -1317,7 +1316,7 @@ function LockedInvitation({
       {incoming && <Text fw={600}>{incoming}</Text>}
       <Text size="sm">{lockedMessage}</Text>
       <Group justify="flex-end">
-        <Button variant="subtle" color="gray" onClick={close}>
+        <Button data-back variant="subtle" color="gray" onClick={close}>
           Close
         </Button>
         {incoming && (
@@ -1365,7 +1364,7 @@ function PhoneDialog({
 
 function BackButton({ label, close }: { label: string; close: () => void }) {
   return (
-    <ActionIcon aria-label={label} onClick={close} variant="subtle" color="gray" size={48}>
+    <ActionIcon data-back aria-label={label} onClick={close} variant="subtle" color="gray" size={48}>
       <IconArrowLeft size={18} />
     </ActionIcon>
   );

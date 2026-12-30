@@ -59,6 +59,34 @@ analysis screen, local game database, puzzle practice and all seven Learn sectio
 It has its own navigation and layout. Its debug package is
 `org.eighthrank.chess.debug`. The preview uses a light theme.
 
+## The Back button
+
+Android's Back (the button or the swipe) does what the button on the screen that goes back does.
+[back.ts](../src/android/back.ts) decides, in this order:
+
+1. an open menu or list closes;
+2. the window on top closes, as with its X or its Cancel. A question about losing work is then
+   answered with no;
+3. a page goes one step up: a lesson to its list, the list to Learn, a part of Settings to Settings;
+4. any other tab goes to Play;
+5. on Play with nothing open the app goes to the background, as with Home (`leave_app` in
+   `src-tauri/src/android.rs`). It is not closed: a game, a call or a session goes on.
+
+A window without an X or a Cancel stays (the question at the first start, a report being sent).
+Android closes its keyboard first by itself.
+
+A new window needs nothing for this as long as it has Mantine's X. The page's own way back, and the
+Cancel of a window without an X or whose X would not do, are marked with `data-back`. Add every new
+window, menu and page to `e2e/android/back.spec.ts`.
+
+## Online games behind another tab
+
+When a friend does something on an online board that is not on the screen, a short notice says so
+at the top, with the chime ([OnlineAlerts.tsx](../src/android/OnlineAlerts.tsx)). A tap opens the
+board. The Play tab has a green mark while it is your move. The same news shows on a computer at the
+top right ([OnlineNews.tsx](../src/features/online/OnlineNews.tsx)). This works while the app is on the
+screen: there are no Android notifications.
+
 ## Build on Linux x86-64
 
 Use the project's Node, pnpm and Rust versions. Install JDK 21, the Android
@@ -286,6 +314,10 @@ Open an older local game labelled **Continue** to resume it.
 Only a live match at its latest position allows resignation. In Computer games,
 Take back also requires a live position. After a game, **Analyse** opens its
 moves in Analysis without running a full-game scan.
+
+The chart button (and **Analyse** on the result) opens the moves of the board in Analysis. With no
+moves on the board it opens Analysis as you left it. It asks first when that would remove moves of
+your own from the Analysis board. A game opened there and left as it was is replaced at once.
 
 ## Blindfold and speech
 

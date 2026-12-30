@@ -313,6 +313,38 @@ await exercise("centered Play, tap, drag, history and restore", async ({ p, rest
   await shot(reopened, "05-continued-friend");
   return reopened;
 });
+await exercise("Back closes a window, goes one step up, and leaves the app running", async (tools) => {
+  const { p, button, click, touch } = tools;
+  // Each page of the phone app has a browser test (e2e/android/back.spec.ts); this is Android's half.
+  const back = () => shell("input", "keyevent", "KEYCODE_BACK");
+  await touch("e2", "e4");
+  const strip = p.getByTestId("move-strip");
+  await expect(strip).toContainText("e4");
+  await click("Computer");
+  await expect(p.getByRole("dialog", { name: "Play the computer" })).toBeVisible();
+  back();
+  await expect(p.getByRole("dialog")).toHaveCount(0);
+  await click("Learn");
+  await click("Basics");
+  await click("The board");
+  for (const name of ["Back to the lessons", "Back to Learn"]) {
+    await expect(button(name)).toBeVisible();
+    back();
+    await expect(button(name)).toHaveCount(0);
+  }
+  await expect(button("Learn")).toHaveAttribute("aria-current", "page");
+  back();
+  await expect(button("Play")).toHaveAttribute("aria-current", "page");
+  assert(onTop().includes(pkg), "Back from Learn must not leave the app");
+  const running = shell("pidof", pkg);
+  back();
+  await expect.poll(onTop, { timeout: 60000 }).not.toContain(pkg);
+  launch();
+  await expect.poll(onTop, { timeout: 60000 }).toContain(pkg);
+  assert.equal(shell("pidof", pkg), running, "Back must not end the app");
+  // The same page went on: this board is not saved, so a page loaded again would have lost the move.
+  await expect(strip).toContainText("e4");
+});
 await exercise(
   "Computer Home confirms before move one and during a game",
   async ({ p, click, touch, button }) => {

@@ -166,7 +166,7 @@ export function CodeShown({
           Cancel
         </Button>
         {onDone && (
-          <Button onClick={onDone} data-testid="online-code-done">
+          <Button data-back onClick={onDone} data-testid="online-code-done">
             Done
           </Button>
         )}

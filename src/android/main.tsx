@@ -11,12 +11,14 @@ import { ErrorReportDialog } from "@/features/errors/ErrorReportDialog";
 import { setOnlineBackend } from "@/features/online/backend";
 import { UserReportDialog } from "@/features/report/UserReportDialog";
 import { AndroidApp } from "./AndroidApp";
+import { listenForBack } from "./back";
 import { directReports, phoneOnline } from "./phoneServices";
 import { installPromiseWithResolvers } from "./promiseWithResolvers";
 
 installPromiseWithResolvers(Promise);
 setOnlineBackend(phoneOnline());
 installErrorCapture();
+listenForBack();
 const root = document.getElementById("root");
 if (!root) throw new Error("Missing root element");
 createRoot(root).render(
