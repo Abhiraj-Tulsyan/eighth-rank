@@ -10,7 +10,7 @@ All notable changes are listed here. The format follows
 
 - The coach gives a reason for more of your mistakes. It now also says what you lose a few moves
   later, or what you could have won, and shows the moves: "White can now win your bishop on g4:
-  Nxf6+ Qxf6, Qxg4."
+  9. Nxf6+ Qxf6 10. Qxg4."
 - When there is no such reason, the coach says how the game changed in plain words instead of
   percentages, and what the better move does: "O-O was better: it brings your king to safety. You
   were a little better, and now it is about equal."

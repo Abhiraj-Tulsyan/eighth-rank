@@ -13,7 +13,7 @@ import { makeSquare, opposite, parseSquare, parseUci } from "chessops/util";
 import { describe, expect, it } from "vitest";
 import type { Score } from "@/engine/uciInfo";
 import { positionFromFen } from "@/features/game/game";
-import { mirrorFen, mirrorText, mirrorUci } from "@/test/chessMirror";
+import { mirrorFen, mirrorText, mirrorUci, unnumbered } from "@/test/chessMirror";
 import { explainMove } from "./coach";
 import { isQuiet, outcomeOfLine } from "./outcome";
 
@@ -104,7 +104,7 @@ describe("the result of a line", () => {
 const VALUE: Record<string, number> = { pawn: 1, knight: 3, bishop: 3, rook: 5, queen: 9, king: 0 };
 const NUMBER: Record<string, number> = { a: 1, two: 2, three: 3, four: 4, five: 5 };
 
-/** The worth of "your rook on d8 and knight", "a rook and two pawns", "two of your pawns". */
+/** The worth of "your rook on d8 and a knight", "a rook and two pawns", "two of your pawns". */
 function worth(words: string): number {
   const pawns = /\b(two|three|four|five)\b.* pawns/.exec(words);
   const rest = pawns ? words.replace(pawns[0], "") : words;
@@ -119,7 +119,7 @@ function points(pos: Chess, side: "white" | "black"): number {
 }
 
 const SENTENCE =
-  /^(?:(?:White|Black) can now win (?<lost>your .*|\w+ of your \w+s)|You now lose (?<swapLost>your .*|\w+ of your \w+s) for (?<swapWon>.*)|You could have won (?<won>(?:White|Black)'s .*|\w+ of (?:White|Black)'s \w+s)|You could have won (?<gain>an? .*|two \w+s.*|\w+ pawns.*) for (?<price>.*)|(?:White|Black) can now (?:get a new|turn a pawn into a) (?<theirNew>\w+)|You could have (?:got a new|turned a pawn into a) (?<ourNew>\w+)): (?<line>[^:]+)\.$/;
+  /^(?:(?:White|Black) can now win (?<lost>.+?)(?: for (?<swapWon>.+))?|You could have won (?<gain>.+) for (?<price>.+)|You could have won (?<won>.+)|(?:White|Black) can now (?:get a new|turn a pawn into a) (?<theirNew>\w+)|You could have (?:got a new|turned a pawn into a) (?<ourNew>\w+)): (?<line>[^:]+)\.$/;
 
 const score = (text: string): Score =>
   text.startsWith("#") ? { kind: "mate", value: Number(text.slice(1)) } : { kind: "cp", value: Number(text) };
@@ -151,13 +151,13 @@ describe("the coach's sentences about real games, counted on the board", () => {
       const said = SENTENCE.exec(reason?.text ?? "")?.groups;
       if (!said || !reason) throw new Error(`not a sentence about material: ${reason?.text}`);
       told[reason.key] = (told[reason.key] ?? 0) + 1;
-      expect(mirrorText(explain(row, true)?.text ?? "")).toBe(reason.text);
+      expect(unnumbered(mirrorText(explain(row, true)?.text ?? ""))).toBe(unnumbered(reason.text));
 
       const start = positionFromFen(row[0]);
       const us = start.turn;
       const at = start.clone();
       if (reason.key === "losesLater") at.play(normalizeMove(at, parseUci(row[1]) as NormalMove));
-      const names = said.lost ?? said.swapLost ?? said.won ?? "";
+      const names = said.lost ?? said.won ?? "";
       for (const [, role, square] of names.matchAll(/(\w+) on ([a-h][1-8])/g)) {
         const owner = said.won ? opposite(us) : us;
         expect(at.board.get(parseSquare(square as string) as number), reason.text).toMatchObject({
@@ -166,7 +166,7 @@ describe("the coach's sentences about real games, counted on the board", () => {
         });
       }
       let last = 0;
-      for (const san of (said.line as string).split(/[ ,]+/)) {
+      for (const san of unnumbered(said.line as string).split(" ")) {
         const move = parseSan(at, san);
         if (!move) throw new Error(`${san} is not legal: ${reason.text}`);
         at.play(move);
@@ -185,7 +185,7 @@ describe("the coach's sentences about real games, counted on the board", () => {
         expect(change, reason.text).toBe(worth(String(won)) - worth(String(lost)));
         // The words name the same pieces; next to a piece of yours, pawns that go too are left out.
         const wonWords = said.won ?? said.gain ?? said.swapWon ?? "";
-        const lostWords = said.lost ?? said.swapLost ?? said.price ?? "";
+        const lostWords = said.lost ?? said.price ?? "";
         const officers = (text: unknown) =>
           String(text)
             .replace(/\b(?:both of \S+|two) (knight|bishop|rook|queen)s/g, "$1 $1")

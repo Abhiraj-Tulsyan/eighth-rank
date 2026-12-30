@@ -1,8 +1,8 @@
 import { Badge, Group, Loader, Stack, Text, UnstyledButton } from "@mantine/core";
 import { formatScore, type InfoLine } from "@/engine/uciInfo";
-import { positionFromFen } from "@/features/game/game";
+import { numberLine, positionFromFen } from "@/features/game/game";
 import { useSettingsStore } from "@/features/settings/settingsStore";
-import { lineToSan, numberLine, useAnalysisStore } from "./analysis";
+import { lineToSan, useAnalysisStore } from "./analysis";
 import classes from "./EngineLines.module.css";
 
 export interface EngineLinesProps {

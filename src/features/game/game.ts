@@ -389,3 +389,18 @@ export function moveRows(game: Game): MoveRow[] {
   });
   return rows;
 }
+
+/** Moves of a line written with numbers: "12. Nf3 Nc6 13. d4" / "12... Nc6 13. d4". */
+export function numberLine(fen: string, sans: readonly string[]): string {
+  const pos = positionFromFen(fen);
+  let number = pos.fullmoves;
+  let white = pos.turn === "white";
+  const parts: string[] = [];
+  sans.forEach((san, i) => {
+    if (white) parts.push(`${number}. ${san}`);
+    else parts.push(i === 0 ? `${number}... ${san}` : san);
+    if (!white) number++;
+    white = !white;
+  });
+  return parts.join(" ");
+}

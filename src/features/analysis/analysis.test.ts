@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { EngineSizes } from "@/engine/resources";
 import { FakeEngineTransport } from "@/engine/testing/fakeEngine";
 import type { EngineTransport, TransportHandlers } from "@/engine/transport";
-import { currentFen, INITIAL_FEN, newGame, playUci } from "@/features/game/game";
+import { currentFen, INITIAL_FEN, newGame, numberLine, playUci } from "@/features/game/game";
 import { useGameStore } from "@/features/game/gameStore";
 import { DEFAULT_SETTINGS, type Settings, useSettingsStore } from "@/features/settings/settingsStore";
 import { mockCommands } from "@/lib/bindings";
@@ -12,7 +12,6 @@ import {
   HINT_MIN_DEPTH,
   hintReady,
   lineToSan,
-  numberLine,
   startAnalysis,
   useAnalysisStore,
 } from "./analysis";

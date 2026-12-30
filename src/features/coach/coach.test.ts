@@ -13,7 +13,7 @@ import { describe, expect, it } from "vitest";
 import type { Score } from "@/engine/uciInfo";
 import type { AfterMove, PositionEval } from "@/features/analysis/moveQuality";
 import { positionFromFen } from "@/features/game/game";
-import { forcedMate, mirrorFen, mirrorText, mirrorUci } from "@/test/chessMirror";
+import { forcedMate, mirrorFen, mirrorText, mirrorUci, unnumbered } from "@/test/chessMirror";
 import { type CoachKey, explainMove, lineGain, renderCoach, standingChange } from "./coach";
 
 interface Case {
@@ -77,10 +77,15 @@ function mirrored(c: Case): Case {
 
 /** Each positive case must give its sentence, in both colours. */
 function says(cases: Case[]) {
-  it.each(cases.flatMap((c) => [c, mirrored(c)]))("$name", (c) => {
+  it.each(cases)("$name", (c) => {
     const result = explain(c);
     expect(result?.key).toBe(c.key);
     expect(result?.text).toBe(c.text);
+  });
+  it.each(cases.map(mirrored))("$name", (c) => {
+    const result = explain(c);
+    expect(result?.key).toBe(c.key);
+    expect(unnumbered(result?.text ?? "")).toBe(unnumbered(c.text ?? ""));
   });
 }
 
@@ -1116,7 +1121,7 @@ describe("10. material goes a few moves later", () => {
       bestLine: ["b8c6", "e5f6", "g8f6"],
       reply: ROOK_FALLS,
       key: "losesLater",
-      text: "You now lose your rook on h8 for a pawn: Qh5+ g6, Qxe5+ Qe7, Qxh8 Qxe4+.",
+      text: "White can now win your rook on h8 for a pawn: 4. Qh5+ g6 5. Qxe5+ Qe7 6. Qxh8 Qxe4+.",
     },
     {
       name: "the bishop is caught by the pawns, for a pawn (moves after the last capture are left out)",
@@ -1125,7 +1130,7 @@ describe("10. material goes a few moves later", () => {
       best: "d7d5",
       reply: ["d2d4", "c5b6", "c2c4", "h8f8", "c4c5", "f7g8", "c5b6", "a7b6"],
       key: "losesLater",
-      text: "You now lose your bishop for a pawn: d4 Bb6, c4 Rf8, c5 Kg8, cxb6 axb6.",
+      text: "White can now win a bishop for a pawn: 7. d4 Bb6 8. c4 Rf8 9. c5 Kg8 10. cxb6 axb6.",
     },
     {
       name: "at once: the queen takes a knight, and the bishop on f3 takes the queen",
@@ -1136,7 +1141,7 @@ describe("10. material goes a few moves later", () => {
       reply: ["f3c6"],
       after: cp(900),
       key: "losesLater",
-      text: "You now lose your queen on c6 for a knight: Bxc6.",
+      text: "Black can now win your queen on c6 for a knight: 33... Bxc6.",
     },
     {
       name: "both bishops for a rook",
@@ -1146,7 +1151,7 @@ describe("10. material goes a few moves later", () => {
       bestLine: ["a8a7", "b2f6", "a7c7", "f6g7", "g8g7", "h2h3", "d5e6", "d3a6"],
       reply: ["b2f6", "g7f6", "c7d5", "f6a1", "d5e7", "g8g7", "c1a1", "b8b3"],
       key: "losesLater",
-      text: "You now lose both of your bishops for a rook: Bxf6 Bxf6, Nxd5 Bxa1, Nxe7+ Kg7, Rxa1.",
+      text: "White can now win both of your bishops for a rook: 22. Bxf6 Bxf6 23. Nxd5 Bxa1 24. Nxe7+ Kg7 25. Rxa1.",
     },
     {
       name: "a pawn runs to the last rank",
@@ -1155,7 +1160,7 @@ describe("10. material goes a few moves later", () => {
       best: "e7d6",
       reply: ["a5a4", "f6e7", "a4a3", "e7d6", "a3a2", "d6d7", "a2a1q"],
       key: "losesLater",
-      text: "Black can now get a new queen: a4 Ke7, a3 Kd6, a2 Kd7, a1=Q.",
+      text: "Black can now get a new queen: 34... a4 35. Ke7 a3 36. Kd6 a2 37. Kd7 a1=Q.",
     },
     {
       name: "two pawns",
@@ -1164,14 +1169,14 @@ describe("10. material goes a few moves later", () => {
       best: "g8e7",
       reply: ["c4d5", "f8d6", "e2b5", "e8e7", "d4c5", "d6e5", "h8e5"],
       key: "losesLater",
-      text: "White can now win two of your pawns: cxd5 Bd6, Bb5+ Ke7, dxc5 Bxe5, Bxe5.",
+      text: "White can now win two of your pawns: 12. cxd5 Bd6 13. Bb5+ Ke7 14. dxc5 Bxe5 15. Bxe5.",
     },
     {
       ...PAWN_FALLS,
       name: "one pawn, soon, after a mistake of about a pawn",
       after: cp(120),
       key: "losesLater",
-      text: "White can now win your pawn on e5: Nxe5 dxe5, Bxh5.",
+      text: "White can now win your pawn on e5: 9. Nxe5 dxe5 10. Bxh5.",
     },
   ]);
 
@@ -1227,7 +1232,7 @@ describe("12. the best move would have won material", () => {
       bestLine: ["c3c6", "d7e7", "c1e1", "e7f6", "c6e8"],
       reply: ["d6e5"],
       key: "missedWin",
-      text: "You could have won Black's rook on e8: Qc6+ Ke7, Re1+ Kf6, Qxe8.",
+      text: "You could have won Black's rook on e8: 24. Qc6+ Ke7 25. Re1+ Kf6 26. Qxe8.",
     },
     {
       name: "a rook for a bishop",
@@ -1237,7 +1242,7 @@ describe("12. the best move would have won material", () => {
       bestLine: ["b4e1", "d1e1"],
       reply: ["g4g5"],
       key: "missedWin",
-      text: "You could have won a rook for a bishop: Bxe1 Rxe1.",
+      text: "You could have won a rook for a bishop: 20... Bxe1 21. Rxe1.",
     },
     {
       name: "a new queen",
@@ -1247,7 +1252,7 @@ describe("12. the best move would have won material", () => {
       bestLine: ["d6d7", "a2b2", "d7d8q"],
       reply: ["a2b3"],
       key: "missedWin",
-      text: "You could have got a new queen: d7 Kb2, d8=Q.",
+      text: "You could have got a new queen: 1. d7 Kb2 2. d8=Q.",
     },
   ]);
 
@@ -1356,6 +1361,39 @@ describe("14. the better move, in words", () => {
       text: "e5 was better: it attacks the knight on f6. You were clearly better, and now you are clearly worse.",
     },
     {
+      name: "both moves bring the bishop out: that is no reason",
+      fen: "r1bqk2r/pppp1ppp/5n2/2b1n3/2P1P3/2N5/PP3PPP/R1BQKBNR w KQkq - 1 6",
+      played: "c1g5",
+      best: "f1e2",
+      before: cp(0),
+      after: cp(200),
+      reply: ["h7h6"],
+      key: "better",
+      text: "Be2 was better. The game was about equal, and now you are clearly worse.",
+    },
+    {
+      name: "both moves castle",
+      fen: "r3k2r/2b1n3/2pq3p/p2p1pp1/P2P1P2/3BP1BP/5QP1/R1R3K1 b kq - 1 26",
+      played: "e8c8",
+      best: "e8g8",
+      before: cp(0),
+      after: cp(100),
+      reply: ["a1b1"],
+      key: "better",
+      text: "O-O was better. The game was about equal, and now you are a little worse.",
+    },
+    {
+      name: "both queen moves attack the knight on e5",
+      fen: "r1bqkb1r/pp1p1ppp/5n2/n2PN3/8/5Q2/PPP2PPP/RNB1KB1R b KQkq - 0 7",
+      played: "d8c7",
+      best: "d8e7",
+      before: cp(0),
+      after: cp(100),
+      reply: ["f1b5"],
+      key: "better",
+      text: "Qe7 was better. The game was about equal, and now you are a little worse.",
+    },
+    {
       name: "a swap of queens",
       fen: "3qk3/8/8/8/8/8/8/3QK3 w - - 0 1",
       played: "e1e2",
@@ -1407,12 +1445,15 @@ describe("14. the better move, in words", () => {
 
   it.each([
     [90, 85, "You are still winning, but by less."],
-    [90, 70, "You were winning, and now you are clearly better."],
+    [90, 70, "You are still clearly better, but no longer winning."],
+    [80, 57, "You are still a little better, but no longer winning."],
+    [70, 60, "You are still a little better, but less than before."],
+    [77, 66, "You are still clearly better, but less than before."],
     [60, 50, "You were a little better, and now it is about equal."],
     [50, 10, "The game was about equal, and now you are losing."],
-    [43, 37, "You were already a little worse."],
-    [30, 25, "You were already clearly worse."],
-    [4, 1, "You were already losing."],
+    [43, 37, "You were already a little worse, and now it is harder."],
+    [30, 25, "You were already clearly worse, and now it is harder."],
+    [4, 1, "You were already losing, and now it is harder."],
   ])("%i%% to %i%%: %s", (from, to, text) => {
     expect(standingChange(from, to)).toBe(text);
   });
@@ -1608,8 +1649,18 @@ describe("saying a stored explanation again", () => {
     ["betterEval", { best: "Nf3", from: "#-6", to: "#-3" }, "Nf3 was better, but you were already losing."],
     [
       "losesLater",
-      { opponent: "Black", lost: "queen on d1, rook, pawn", won: "bishop, pawn, pawn", line: "Bg4 h3, Bxd1" },
-      "You now lose your queen on d1 and rook for a bishop and two pawns: Bg4 h3, Bxd1.",
+      {
+        opponent: "Black",
+        lost: "queen on d1, rook, pawn",
+        won: "bishop, pawn, pawn",
+        line: "9... Bg4 10. h3 Bxd1",
+      },
+      "Black can now win your queen on d1 and a rook for a bishop and two pawns: 9... Bg4 10. h3 Bxd1.",
+    ],
+    [
+      "missedWin",
+      { opponent: "Black", won: "queen, knight on c6", line: "9. Bb5 Qd7 10. Bxc6" },
+      "You could have won Black's queen and knight on c6: 9. Bb5 Qd7 10. Bxc6.",
     ],
   ] as const)("%s", (key, params, text) => {
     expect(renderCoach(key, params)).toBe(text);

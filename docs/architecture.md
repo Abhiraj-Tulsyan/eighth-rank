@@ -227,8 +227,8 @@ UI (move list, board badge, eval bar, engine lines, safety view)
   `coach/outcome.ts` plays the engine's line on the board and counts what is
   won or lost once nothing is left to take; that is only said when the score
   fell with it, and the moves are shown ("White can now win your rook on f8:
-  Qh8+ Kf7, Rh7+ Ke8, Qxf8+ Kxf8, Rxd7."). Otherwise the better move is named,
-  with what it does if that can be seen on the board, and how the game stands
+  21. Qh8+ Kf7 22. Rh7+ Ke8 23. Qxf8+ Kxf8 24. Rxd7."). Otherwise the better move is named,
+  with what it does (and the move played did not) if that can be seen on the board, and how the game stands
   in words, not percentages. `explainMove()` in
   `coach/coach.ts` is the entry point for other features (the "mistakes
   become puzzles" review); its result is `{ key, params, text }`, so it can be

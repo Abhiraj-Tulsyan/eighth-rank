@@ -30,13 +30,14 @@
 import { attacks } from "chessops/attacks";
 import type { Chess } from "chessops/chess";
 import { normalizeMove } from "chessops/chess";
-import { makeSan } from "chessops/san";
+import { makeFen } from "chessops/fen";
+import { makeSan, makeSanAndPlay } from "chessops/san";
 import type { Color, NormalMove, Piece, Role, Square } from "chessops/types";
 import { makeSquare, opposite, parseUci, squareRank } from "chessops/util";
 import { type Score, winningChances } from "@/engine/uciInfo";
 import type { AfterMove, PositionEval } from "@/features/analysis/moveQuality";
 import { materialLost } from "@/features/analysis/moveQuality";
-import { positionFromFen } from "@/features/game/game";
+import { numberLine, positionFromFen } from "@/features/game/game";
 import { type Motif, motifsOf, recapturesAllowingBackRankMate } from "./motifs";
 import { type Outcome, outcomeOfLine, type Taken } from "./outcome";
 import { capturesOn, materialBalance, nullMove, PIECE_VALUE, seeCapture, seeSquare } from "./see";
@@ -150,7 +151,7 @@ const NUMBER = ["no", "a", "two", "three", "four", "five", "six", "seven", "eigh
 
 /**
  * Pieces (as `takenParam` writes them: "rook on d8, knight, pawn") in words.
- * With an owner ("your", "White's"): "your rook on d8 and knight", "both of
+ * With an owner ("your", "White's"): "your rook on d8 and a knight", "both of
  * your bishops", "two of your pawns"; without: "a rook and two pawns".
  */
 function pieces(param: unknown, owner?: string): string {
@@ -161,7 +162,12 @@ function pieces(param: unknown, owner?: string): string {
   const pair = officers.length === 2 && roles[0] === roles[1];
   if (owner) {
     if (pair) return `both of ${owner} ${roles[0]}s`;
-    if (officers.length > 0) return `${owner} ${officers.join(" and ")}`;
+    if (officers.length > 0) {
+      // Without a square "your bishop" would say there is only one: "a bishop".
+      const known = officers.filter((x) => x === "queen" || x.includes(" "));
+      const others = officers.filter((x) => !known.includes(x)).map((x) => `a ${x}`);
+      return [...(known.length > 0 ? [`${owner} ${known.join(" and ")}`] : []), ...others].join(" and ");
+    }
     return pawns.length === 1 ? `${owner} ${pawns[0]}` : `${NUMBER[pawns.length]} of ${owner} pawns`;
   }
   const words = pair ? [`two ${roles[0]}s`] : officers.map((x) => `a ${x}`);
@@ -185,11 +191,13 @@ export function standingChange(from: number, to: number, drawn = false): string 
   const [was, is] = [standing(from), standing(to)];
   const before = was === "equal" ? "The game was about equal" : `You were ${was}`;
   if (drawn) return `${before}, and now it is a draw.`;
+  // "And now you are clearly better" would sound like praise.
+  if (is === "winning") return "You are still winning, but by less.";
+  if (is.endsWith("better")) {
+    return `You are still ${is}, but ${was === "winning" ? "no longer winning" : "less than before"}.`;
+  }
   if (was !== is) return `${before}, and now ${is === "equal" ? "it is about equal" : `you are ${is}`}.`;
-  if (is === "equal") return "The game is still about equal.";
-  if (is === "losing") return "You were already losing.";
-  if (is.endsWith("worse")) return `You were already ${is}.`;
-  return `You are still ${is}, but by less.`;
+  return is === "equal" ? "The game is still about equal." : `You were already ${is}, and now it is harder.`;
 }
 
 /** What the better move does, when it can be seen on the board. */
@@ -227,9 +235,7 @@ const TEMPLATES: Record<CoachKey, (p: CoachParams) => string> = {
   losesLater: (p) =>
     p.promoted
       ? `${p.opponent} can now ${p.promoted === "queen" ? "get a new" : "turn a pawn into a"} ${p.promoted}: ${p.line}.`
-      : p.won
-        ? `You now lose ${pieces(p.lost, "your")} for ${pieces(p.won)}: ${p.line}.`
-        : `${p.opponent} can now win ${pieces(p.lost, "your")}: ${p.line}.`,
+      : `${p.opponent} can now win ${pieces(p.lost, "your")}${p.won ? ` for ${pieces(p.won)}` : ""}: ${p.line}.`,
   missedWin: (p) =>
     p.promoted
       ? `You could have ${p.promoted === "queen" ? "got a new" : "turned a pawn into a"} ${p.promoted}: ${p.line}.`
@@ -574,17 +580,13 @@ function takenParam(taken: readonly Taken[]): string {
   return taken.map((t) => (t.square === null ? t.role : `${t.role} on ${makeSquare(t.square)}`)).join(", ");
 }
 
-/** A line in notation, the two sides' moves in pairs: "Nf7+ Kg8, Nxd8". */
+/** A line in notation, numbered as everywhere in the app: "12. Nf7+ Kg8 13. Nxd8". */
 function lineText(start: Chess, line: readonly NormalMove[]): string {
   const at = start.clone();
-  const sans = line.map((move) => {
-    const san = makeSan(at, move);
-    at.play(move);
-    return san;
-  });
-  const pairs: string[] = [];
-  for (let i = 0; i < sans.length; i += 2) pairs.push(sans.slice(i, i + 2).join(" "));
-  return pairs.join(", ");
+  return numberLine(
+    makeFen(start.toSetup()),
+    line.map((move) => makeSanAndPlay(at, move)),
+  );
 }
 
 /** The cost of the move in centipawns, or null with a mate in either score. */
@@ -659,40 +661,46 @@ function noCastlingSentence(f: Facts): CoachExplanation | null {
   return explanation(sentence("noCastling", { move: f.san, best: makeSan(f.pos, best) }));
 }
 
-/** What the best move does that anyone can see on the board, or nothing. */
-function purposeOf(pos: Chess, best: NormalMove): CoachParams {
-  if (isCastling(pos, best)) return { why: "castle" };
-  const after = played(pos, best);
-  const piece = after.board.get(best.to) as Piece;
-  const taken = pos.board.getRole(best.to);
+/** What a move does that anyone can see on the board, the plainest first. */
+function purposesOf(pos: Chess, move: NormalMove): CoachParams[] {
+  if (isCastling(pos, move)) return [{ why: "castle" }];
+  const after = played(pos, move);
+  const piece = after.board.get(move.to) as Piece;
+  const taken = pos.board.getRole(move.to);
   if (taken) {
-    const fair = taken !== "pawn" && taken === piece.role && capturesOn(after, best.to).length > 0;
-    return fair ? { why: "swap", piece: taken } : {};
+    const fair = taken !== "pawn" && taken === piece.role && capturesOn(after, move.to).length > 0;
+    return fair ? [{ why: "swap", piece: taken }] : [];
   }
-  const mover = pos.board.get(best.from) as Piece;
-  const old = attacks(mover, best.from, pos.board.occupied);
-  const target = [...attacks(piece, best.to, after.board.occupied).intersect(after.board[after.turn])]
-    .filter((s) => {
-      const role = after.board.getRole(s) as Role;
-      if (role === "king" || role === "pawn" || old.has(s)) return false;
-      return (
-        PIECE_VALUE[role] > PIECE_VALUE[piece.role] ||
-        after.kingAttackers(s, after.turn, after.board.occupied).isEmpty()
-      );
-    })
-    .sort(
-      (a, b) => PIECE_VALUE[after.board.getRole(b) as Role] - PIECE_VALUE[after.board.getRole(a) as Role],
-    )[0];
-  const safe = (seeSquare(after, best.to)?.gain ?? 0) <= 0;
-  if (target !== undefined && safe) {
-    return { why: "attack", piece: after.board.getRole(target) as Role, square: makeSquare(target) };
-  }
+  if ((seeSquare(after, move.to)?.gain ?? 0) > 0) return []; // it can simply be taken there
+  const mover = pos.board.get(move.from) as Piece;
+  const old = attacks(mover, move.from, pos.board.occupied);
+  const purposes: CoachParams[] = [
+    ...attacks(piece, move.to, after.board.occupied).intersect(after.board[after.turn]),
+  ]
+    .map((s) => ({ s, role: after.board.getRole(s) as Role }))
+    .filter(
+      ({ s, role }) =>
+        role !== "king" &&
+        role !== "pawn" &&
+        !old.has(s) &&
+        (PIECE_VALUE[role] > PIECE_VALUE[piece.role] ||
+          after.kingAttackers(s, after.turn, after.board.occupied).isEmpty()),
+    )
+    .sort((a, b) => PIECE_VALUE[b.role] - PIECE_VALUE[a.role])
+    .map(({ s, role }) => ({ why: "attack", piece: role, square: makeSquare(s) }));
   const home = pos.turn === "white" ? 0 : 7;
   const minor = mover.role === "knight" || mover.role === "bishop";
-  if (minor && safe && squareRank(best.from) === home && squareRank(best.to) !== home) {
-    return { why: "develop", piece: mover.role };
+  if (minor && squareRank(move.from) === home && squareRank(move.to) !== home) {
+    purposes.push({ why: "develop", piece: mover.role });
   }
-  return {};
+  return purposes;
+}
+
+/** What the best move does and the move played did not: only that is a reason to prefer it. */
+function purposeOf(f: Facts, best: NormalMove): CoachParams {
+  const mine = purposesOf(f.pos, f.move);
+  const same = (a: CoachParams, b: CoachParams) => a.why === b.why && a.square === b.square;
+  return purposesOf(f.pos, best).find((why) => !mine.some((m) => same(m, why))) ?? {};
 }
 
 /** Winning chances, 0 to 100 (uncapped, as moves are judged). */
@@ -722,7 +730,7 @@ function betterSentence(f: Facts): CoachExplanation | null {
   const san = makeSan(f.pos, best);
   if (from > to) {
     const drawn: CoachParams = f.afterEval === "draw" ? { drawn: 1 } : {};
-    return explanation(sentence("better", { best: san, from, to, ...drawn, ...purposeOf(f.pos, best) }));
+    return explanation(sentence("better", { best: san, from, to, ...drawn, ...purposeOf(f, best) }));
   }
   const a = formatOurs(f.before.score);
   const b = formatOurs(ours, true);

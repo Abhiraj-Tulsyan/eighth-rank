@@ -73,3 +73,6 @@ export function forcedMate(pos: Chess, n: number): boolean {
   }
   return false;
 }
+
+/** A text without the move numbers of a line: with the colours swapped it starts with the other side's half. */
+export const unnumbered = (text: string) => text.replace(/\b\d+\.+ /g, "");
