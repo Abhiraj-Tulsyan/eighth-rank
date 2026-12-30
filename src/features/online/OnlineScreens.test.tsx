@@ -1724,6 +1724,28 @@ describe("closing the window during a game", () => {
       "Your friend sees you away.",
     );
   });
+
+  it("promises no way back to a game you left, or to a code nobody entered yet (#179)", async () => {
+    await openApp();
+    const dialog = await openDialog();
+    fireEvent.click(await within(dialog).findByRole("button", { name: "Create game" }));
+    await within(dialog).findByTestId("online-code-text");
+    await friendDoes(() => hooks.requestClose());
+    const confirm = await screen.findByRole("dialog", { name: "Close 8th Rank?" });
+    expect(confirm).toHaveTextContent(
+      "Your game has not started yet. If you close 8th Rank, its code stops working.",
+    );
+    fireEvent.click(within(confirm).getByTestId("online-close-stay"));
+    await friendDoes(() => hooks.friendJoins());
+    await friendDoes(() => hooks.friendResigns());
+    fireEvent.click(await screen.findByTestId("online-leave"));
+    await waitFor(() => expect(useOnlineStore.getState().order).toEqual([]));
+    // Rust still tells the friend (no internet, say), and holds the close.
+    act(() => useOnlineStore.getState().askClose());
+    expect(await screen.findByRole("dialog", { name: "Close 8th Rank?" })).toHaveTextContent(
+      "8th Rank is still telling your friend that you left. If you close it now, it tells them the next time you open it.",
+    );
+  });
 });
 
 describe("Games", () => {

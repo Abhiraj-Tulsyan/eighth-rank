@@ -956,8 +956,8 @@ export function installOnlineMock(
       randomColor = color;
     },
     requestClose() {
-      // Rust holds the close only while a session runs; otherwise the window just closes.
-      if (held().some((g) => g.room)) for (const handler of closeHandlers) handler();
+      // Rust holds the close while a game runs or a code waits; otherwise the window just closes.
+      if (held().some((g) => g.room || g.waitingCode)) for (const handler of closeHandlers) handler();
       else windowsClosed += 1;
     },
     windowsClosed: () => windowsClosed,

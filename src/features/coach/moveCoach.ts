@@ -2,6 +2,7 @@
  * The coach on the Play page and the analysis board: which move to explain,
  * and its explanation from the evaluations move feedback already has.
  */
+import type { Color } from "chessops/types";
 import {
   type AfterMove,
   type MoveQuality,
@@ -40,6 +41,14 @@ export function coachForMove(
   }
   if (!after) return null;
   return explainMove({ fenBefore, played: uci, before, after });
+}
+
+/**
+ * The reason for a move of `mover`, read by the player at the bottom of the board. It says "your" to
+ * the player who moved: for the other side's move it says first whom it means (#180).
+ */
+export function reasonSeenFrom(text: string, mover: Color, bottom: Color): string {
+  return mover === bottom ? text : `For ${mover === "white" ? "White" : "Black"}: ${text}`;
 }
 
 /**

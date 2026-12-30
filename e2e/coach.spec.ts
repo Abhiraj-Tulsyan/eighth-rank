@@ -145,6 +145,11 @@ test.describe("coach", () => {
       "data-quality",
       "blunder",
     );
+    // "Your" is the side at the bottom of the board; for the other side's move it says whose (#180).
+    await page.getByRole("button", { name: "Flip board" }).click();
+    await expect(page.getByTestId("coach")).toHaveText(`For White: ${SENTENCE}`);
+    await page.getByRole("button", { name: "Flip board" }).click();
+    await expect(page.getByTestId("coach")).toHaveText(SENTENCE);
     // Back at the start no move is looked at, so there is no sentence.
     await page.getByRole("button", { name: "First move" }).click();
     await expect(page.getByTestId("coach")).toHaveCount(0);

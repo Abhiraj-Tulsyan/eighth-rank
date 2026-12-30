@@ -90,11 +90,12 @@ describe("one copy of 8th Rank at a time", () => {
     async () => {
       const old = appPid();
       // What the update's Restart button calls (src/features/updates/updater.ts).
-      await app.execute(() => {
+      const restart = app.execute(() => {
         const { invoke } = (window as unknown as { __TAURI_INTERNALS__: { invoke(cmd: string): void } })
           .__TAURI_INTERNALS__;
         invoke("plugin:process|restart");
       });
+      await restart.catch(() => {}); // the app may be gone before the driver's answer (#181)
       await expect.poll(() => logged(appDataDir(), "database ready"), { timeout: 20_000 }).toBe(2);
       expect(appPid()).not.toBe(old);
       expect(logged(appDataDir(), "is already open")).toBe(0);
