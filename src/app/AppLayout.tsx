@@ -23,6 +23,7 @@ import { PageBreaker, pageErrorCaught, TestErrorHooks } from "@/features/errors/
 import { LEARN_SECTIONS } from "@/features/learn/LearnPage";
 import { useLearnStore } from "@/features/learn/learnStore";
 import { useMyPuzzlesStore } from "@/features/myPuzzles/myPuzzlesStore";
+import { OnlineNews } from "@/features/online/OnlineNews";
 import { OnlineCloseConfirm } from "@/features/online/OnlineStart";
 import { useOnlineStore, yourMoveCount } from "@/features/online/onlineStore";
 import { UserReportDialog } from "@/features/report/UserReportDialog";
@@ -282,6 +283,7 @@ export function AppLayout({ children }: { children: ReactNode }) {
       <UserReportDialog kind="feature" />
       <UpdateDialog />
       <OnlineCloseConfirm />
+      <OnlineNews pathname={pathname} />
       <TestErrorHooks />
 
       <AppShell.Footer>

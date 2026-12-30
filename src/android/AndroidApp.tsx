@@ -59,7 +59,13 @@ import { PhoneBoards, WaitingBoard } from "@/features/online/OnlineBoards";
 import { OnlineDialog } from "@/features/online/OnlineDialog";
 import { OnlineGameView, talkState } from "@/features/online/OnlineGame";
 import { startOnlineService } from "@/features/online/onlineService";
-import { boardsShown, onlineGameInProgress, shownState, useOnlineStore } from "@/features/online/onlineStore";
+import {
+  boardsShown,
+  onlineGameInProgress,
+  shownState,
+  useOnlineStore,
+  yourMoveCount,
+} from "@/features/online/onlineStore";
 import { ComputerGameDialog } from "@/features/play/ComputerGameDialog";
 import { FriendGameDialog } from "@/features/play/FriendGameDialog";
 import { maiaName } from "@/features/play/maia";
@@ -906,6 +912,7 @@ export function AndroidApp() {
   const [reminder, setReminder] = useState<Awaited<ReturnType<typeof reminderOnLaunch>>>(null);
   const [updateAvailable, setUpdateAvailable] = useState(false);
   const [status, setStatus] = useState<"opening" | "ready" | "error">("opening");
+  const yourTurn = useOnlineStore((s) => yourMoveCount(s) > 0);
   useEffect(() => {
     if (status === "ready") {
       const stopSave = startAutosave({ engineName: () => "Stockfish 19" });
@@ -1006,6 +1013,7 @@ export function AndroidApp() {
                 type="button"
                 key={name}
                 aria-current={name === page ? "page" : undefined}
+                aria-description={name === "Play" && yourTurn ? "Your move" : undefined}
                 data-back={(name === "Play" && page !== "Play") || undefined}
                 onClick={() => {
                   setGamesStart("computer");
@@ -1013,6 +1021,7 @@ export function AndroidApp() {
                 }}
               >
                 <Icon aria-hidden size={23} stroke={1.8} />
+                {name === "Play" && yourTurn && <span className={classes.turn} />}
                 {name === "Settings" && updateAvailable && (
                   <span role="img" className={classes.update} aria-label="Update available" />
                 )}

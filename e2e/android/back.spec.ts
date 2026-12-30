@@ -1,7 +1,7 @@
 import type { Locator, Page } from "@playwright/test";
 import { expect, TEST_ERROR_MARKER, test } from "../fixtures";
 import { clickMove } from "../helpers";
-import { box, friend, type Name, onlineGame, onTab, open, press, tab } from "./phone";
+import { box, friend, type Name, onlineGame, onTab, open, play, press, tab } from "./phone";
 
 /**
  * Android's Back (#171, src/android/back.ts): it closes the window on top, else goes one step up, else
@@ -259,7 +259,7 @@ test("an online game: its windows and menus close, and Back never leaves the gam
   await page.getByTestId("online-open").click();
   await closes(page, box(page, "Play a friend online"));
   await onlineGame(page);
-  await clickMove(page, "e2", "e4");
+  await play(page, "e2", "e4");
   await friend(page, "friendMove", "e7e5");
   for (const [name, title] of [
     ["Rename this board", "Rename this board"],

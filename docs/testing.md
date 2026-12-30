@@ -483,6 +483,10 @@ side, the relay and the two-app real tests are described in
   at 900×600 and with text ×1.3. `?onlineGate=update|manual|unreachable|failed` sets the version
   gate; `?online=saved` starts with a game to return to. Stable `data-testid`s (`online-…`) are
   kept for the two-app real tests.
+- **Notices** (`src/features/online/news.ts`): what a friend does on a board that is not on the
+  screen (joins, moves, offers a draw, ends the game, asks for a rematch, calls) is told once,
+  with the chime, and a press opens the board. `news.test.ts` has the rules, `onlineNews.spec.ts`
+  the computer's notice, `android/onlineAlerts.spec.ts` the phone's and the mark on its Play tab.
 - Coverage: `src/features/online/**` stays at 95% of lines, functions and statements, and 90% of
   branches (`pnpm test:coverage`).
 

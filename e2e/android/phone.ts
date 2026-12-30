@@ -1,5 +1,5 @@
 import { expect, type Page } from "@playwright/test";
-import { likeliestDraws } from "../helpers";
+import { clickMove, likeliestDraws } from "../helpers";
 
 /** What the tests of the phone's screens share: starting it, its sizes, and seeing that text is whole. */
 
@@ -56,6 +56,16 @@ export async function onlineGame(page: Page) {
   await expect(dialog.getByTestId("online-code-text")).toBeVisible();
   await friend(page, "friendJoins");
   await expect(dialog).toHaveCount(0);
+}
+
+/** The mark on the Play tab while it is your move online. */
+export const marked = (page: Page, on = true) =>
+  expect(tab(page, "Play")).toHaveAccessibleDescription(on ? "Your move" : "");
+
+/** Your move online, recorded before the friend answers it (the board tells the app a moment after the click). */
+export async function play(page: Page, from: string, to: string) {
+  await clickMove(page, from, to);
+  await marked(page, false);
 }
 
 /** Visible text inside `selector` that is cut, on two lines, or outside the screen. */

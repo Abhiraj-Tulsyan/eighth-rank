@@ -146,7 +146,8 @@
   font-weight: 600;
   color: #64716f;
 }
-.update {
+.update,
+.turn {
   position: absolute;
   top: 5px;
   left: calc(50% + 8px);
@@ -154,6 +155,10 @@
   height: 9px;
   background: #da6000;
   border-radius: 50%;
+}
+/* Your move online, green as on the computer. */
+.turn {
+  background: #2f9e44;
 }
 .app > nav button[aria-current] {
   background: none;

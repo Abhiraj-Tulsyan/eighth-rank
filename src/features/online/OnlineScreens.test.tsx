@@ -1904,6 +1904,51 @@ describe("the small boards (docs/online-multi-game-plan.md §15)", () => {
     expect(screen.getByTestId("phone-online-alert")).toHaveTextContent("Your move on Board 1");
   });
 
+  it("phone alerts: in a class only a friend who joined is told, and nothing before the age question", async () => {
+    await openApp();
+    await startGame("black");
+    await anotherBoard("white");
+    const alert = () => screen.queryByTestId("phone-online-alert");
+    renderWithMantine(<OnlineAlerts playing={false} openPlay={() => {}} />);
+    act(() => useClassroom.setState({ phase: "live" }));
+    hooks.select(1);
+    await friendDoes(() => hooks.friendMove("e2e4"));
+    expect(alert()).toBeNull();
+    fireEvent.click(screen.getByTestId("online-new-board"));
+    const dialog = await screen.findByRole("dialog", { name: /^Play a friend online/ });
+    fireEvent.click(await within(dialog).findByRole("button", { name: "Create game" }));
+    fireEvent.click(await within(dialog).findByRole("button", { name: "Done" }));
+    await settle();
+    await friendDoes(() => hooks.friendJoins());
+    expect(alert()).toHaveTextContent(/^Your friend joined [0-9A-Z]{4}\.$/);
+    act(() => useClassroom.setState({ phase: "idle" }));
+    act(() => useFamily.setState(unanswered, true));
+    expect(alert()).toBeNull();
+    await friendDoes(() => hooks.friendResigns());
+    act(() => useFamily.setState({ age: "older" }));
+    // Said while the question was open: it does not come later.
+    expect(alert()).not.toHaveTextContent("resigned");
+  });
+
+  it("on another page: a call is told as long as it rings, and the notice opens the board that was left", async () => {
+    const { router } = await openApp();
+    await startGame();
+    await move("e2", "e4");
+    fireEvent.click(screen.getByTestId("online-leave"));
+    fireEvent.click(await screen.findByTestId("online-leave-confirm-button"));
+    await screen.findByTestId("online-return");
+    await act(async () => router.navigate({ to: "/games" }));
+    await friendDoes(() => hooks.friendCalls());
+    expect(await screen.findByText("Friend is calling")).toBeInTheDocument();
+    await friendDoes(() => hooks.friendHangsUp());
+    await waitFor(() => expect(screen.queryByText("Friend is calling")).toBeNull());
+    await friendDoes(() => hooks.friendMove("e7e5"));
+    fireEvent.click(await screen.findByRole("button", { name: "Your move against your friend" }));
+    await screen.findByTestId("online-game");
+    expect(router.state.location.pathname).toBe("/online");
+    await waitFor(() => expect(screen.queryByText("Your move against your friend")).toBeNull());
+  });
+
   it("phone turn shortcuts stay until played, open the right board and skip finished games", async () => {
     await openApp();
     await startGame("white");

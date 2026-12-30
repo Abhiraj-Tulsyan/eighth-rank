@@ -34,7 +34,6 @@ import { useBoardView } from "@/features/game/boardView";
 import { formatClock, timeLeft } from "@/features/game/clock";
 import { MiniBoard } from "@/features/myPuzzles/MiniBoard";
 import { type OnlineView, useSettingsStore } from "@/features/settings/settingsStore";
-import { playSound } from "@/features/sound/player";
 import { copyText } from "@/lib/clipboard";
 import { errorOf, type GameId } from "./backend";
 import { CodeShown, useTick } from "./CreateGame";
@@ -42,6 +41,7 @@ import { type Call, callOf, useCallStore } from "./callStore";
 import { FriendWords } from "./FriendWords";
 import { friendIn, friendLabel } from "./friendName";
 import { codeLife, endMessage } from "./messages";
+import { chime } from "./news";
 import classes from "./Online.module.css";
 import { OnlineDialog } from "./OnlineDialog";
 import { OnlineGame, onlineOverText } from "./OnlineGame";
@@ -358,9 +358,7 @@ function useChime(): void {
     for (const b of Object.values(useOnlineStore.getState().boards)) hear(b);
     return useOnlineStore.subscribe((state) => {
       for (const id of state.order) {
-        if (!hear(state.boards[id]) || id === state.main) continue;
-        const { soundEnabled, soundVolume } = useSettingsStore.getState().settings;
-        if (soundEnabled) void playSound("chime", soundVolume);
+        if (hear(state.boards[id]) && id !== state.main) chime();
       }
     });
   }, []);

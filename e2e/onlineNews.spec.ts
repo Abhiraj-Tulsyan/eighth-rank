@@ -1,0 +1,114 @@
+import type { Page } from "@playwright/test";
+import { expect, test } from "./fixtures";
+import { clickMove, openApp } from "./helpers";
+
+/**
+ * What a friend does on an online board while another page is open is said once, with the soft chime, and
+ * a click opens the board (#172, src/features/online/OnlineNews.tsx). The phone's: e2e/android/onlineAlerts.spec.ts.
+ */
+const friend = (page: Page, hook: string, ...args: unknown[]) =>
+  page.evaluate(
+    ([name, list]) => {
+      const hooks = window.__eighthRankE2e?.online as unknown as Record<string, (...a: unknown[]) => void>;
+      hooks[name as string]?.(...(list as unknown[]));
+    },
+    [hook, args] as const,
+  );
+const notices = (page: Page) => page.locator(".mantine-Notification-root");
+const played = (page: Page, kind: string) =>
+  page.evaluate((k) => window.__eighthRankE2e?.soundsPlayed().filter((s) => s.kind === k).length, kind);
+const goTo = (page: Page, name: string) =>
+  page.getByRole("navigation", { name: "Main" }).getByRole("link", { name }).click();
+
+/** Your move, recorded before the friend answers it (the board tells the app a moment after the click). */
+async function play(page: Page, from: string, to: string) {
+  await clickMove(page, from, to);
+  await expect(page.getByTestId("nav-online-your-move")).toHaveCount(0);
+}
+
+/** One notice is shown: it says `words`, and `chimes` were heard so far. */
+async function says(page: Page, words: string | RegExp, chimes: number) {
+  await expect(notices(page)).toHaveText(words);
+  expect(await played(page, "chime")).toBe(chimes);
+}
+
+test("from another page: joined, your move, a draw offer, a call, the result, a rematch", async ({
+  page,
+}) => {
+  await openApp(page);
+  await goTo(page, "Online");
+  await page.getByTestId("online-open").click();
+  const dialog = page.getByRole("dialog", { name: /^Play a friend online/ });
+  await dialog.getByText("White", { exact: true }).click();
+  await dialog.getByRole("button", { name: "Create game" }).click();
+  await dialog.getByRole("button", { name: "Done" }).click();
+  await expect(dialog).toBeHidden();
+
+  await goTo(page, "Games");
+  await friend(page, "friendJoins");
+  await says(page, /^Your friend joined [0-9A-Z]{4}\.$/, 1);
+  await notices(page)
+    .getByRole("button", { name: /joined/ })
+    .click();
+  await expect(page.getByTestId("online-game")).toBeVisible();
+  await expect(notices(page)).toHaveCount(0);
+
+  // Looking at the game: the board shows it, nothing else does.
+  await play(page, "e2", "e4");
+  await friend(page, "friendMove", "e7e5");
+  await expect(page.getByTestId("game-status")).toContainText("Your move");
+  await friend(page, "friendOffersDraw");
+  await expect(page.getByTestId("online-draw-accept")).toBeVisible();
+  // At once: a notice would go again by itself.
+  expect(await notices(page).count()).toBe(0);
+  expect(await played(page, "chime")).toBe(1);
+  await play(page, "g1", "f3");
+
+  await goTo(page, "Analysis");
+  await friend(page, "friendMove", "b8c6");
+  await says(page, "Your move against your friend", 2);
+  await friend(page, "friendNamed", "Asha");
+  await friend(page, "friendOffersDraw");
+  await says(page, "Asha offers a draw", 3);
+  // Seen on the board itself.
+  await goTo(page, "Online");
+  await expect(page.getByTestId("online-draw-accept")).toBeVisible();
+  await expect(notices(page)).toHaveCount(0, { timeout: 2_000 });
+  await goTo(page, "Analysis");
+  await friend(page, "friendCalls");
+  await expect(notices(page)).toHaveText("Asha is calling");
+  expect(await played(page, "ring")).toBe(1);
+  await notices(page).getByRole("button", { name: "Asha is calling" }).click();
+  await expect(notices(page)).toHaveCount(0);
+  await page.getByTestId("online-call-decline").click();
+
+  await goTo(page, "Games");
+  await friend(page, "friendResigns");
+  await says(page, "You won! Asha resigned · 1-0", 4);
+  await friend(page, "friendOffersRematch");
+  await says(page, "Asha wants a rematch", 5);
+  await notices(page).getByRole("button", { name: "Asha wants a rematch" }).click();
+  await expect(page.getByTestId("online-rematch-accept")).toBeVisible();
+  expect(await played(page, "chime")).toBe(5);
+});
+
+test("with the boards on the screen a friend who joins another one is told, without a sound", async ({
+  page,
+}) => {
+  await openApp(page);
+  await goTo(page, "Online");
+  const dialog = page.getByRole("dialog", { name: /^Play a friend online/ });
+  const create = async () => {
+    await dialog.getByRole("button", { name: "Create game" }).click();
+    await expect(dialog.getByTestId("online-code-text")).toBeVisible();
+  };
+  await page.getByTestId("online-open").click();
+  await create();
+  await friend(page, "friendJoins");
+  await page.getByTestId("online-new-board").click();
+  await create();
+  await dialog.getByRole("button", { name: "Done" }).click();
+  await expect(dialog).toBeHidden();
+  await friend(page, "friendJoins");
+  await says(page, /^Your friend joined [0-9A-Z]{4}\.$/, 0);
+});

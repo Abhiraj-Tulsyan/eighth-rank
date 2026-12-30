@@ -79,6 +79,14 @@ A new window needs nothing for this as long as it has Mantine's X. The page's ow
 Cancel of a window without an X or whose X would not do, are marked with `data-back`. Add every new
 window, menu and page to `e2e/android/back.spec.ts`.
 
+## Online games behind another tab
+
+When a friend does something on an online board that is not on the screen, a short notice says so
+at the top, with the chime ([OnlineAlerts.tsx](../src/android/OnlineAlerts.tsx)). A tap opens the
+board. The Play tab has a green mark while it is your move. The same news shows on a computer at the
+top right ([OnlineNews.tsx](../src/features/online/OnlineNews.tsx)). This works while the app is on the
+screen: there are no Android notifications.
+
 ## Build on Linux x86-64
 
 Use the project's Node, pnpm and Rust versions. Install JDK 21, the Android
