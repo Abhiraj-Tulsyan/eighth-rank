@@ -276,7 +276,9 @@ export function PuzzleFeedback({ play, compact = false }: { play: PuzzlePlay; co
           data-testid="puzzle-feedback"
           data-feedback={feedback}
         >
-          {FEEDBACK_TEXT[feedback](session.you === "black" ? "Black" : "White")}
+          {compact && feedback === "failed"
+            ? "A mistake, so not counted"
+            : FEEDBACK_TEXT[feedback](session.you === "black" ? "Black" : "White")}
         </Text>
       )}
       {hint && (
