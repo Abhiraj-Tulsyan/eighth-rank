@@ -114,3 +114,54 @@ test("the chart button never throws your analysis away without a question", asyn
   await press(page, chart);
   await expect(question).toBeVisible();
 });
+
+test("a result card and Games ask before they take the place of your own analysis (#185)", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 320, height: 568 });
+  await open(page, [], "./?online=none");
+  const moves = page.locator("[data-node]");
+  const question = box(page, "Replace your analysis?");
+  await tab(page, "Analysis").click();
+  await clickMove(page, "d2", "d4");
+  await expect(moves).toHaveText([/^d4/]);
+  await tab(page, "Play").click();
+  await onlineGame(page);
+  await play(page, "e2", "e4");
+  await friend(page, "friendResigns");
+  const analyse = result(page).getByRole("button", { name: "Analyse" });
+  await analyse.click();
+  await question.getByRole("button", { name: "Cancel" }).click();
+  await expect(question).toHaveCount(0);
+  await expect(analyse).toBeVisible();
+
+  // In Games it is on top of the window it is pressed in, and Android's Back is a no.
+  await tab(page, "Games").click();
+  await press(page, "Online", "Saved game actions");
+  const actions = box(page, "Game actions");
+  await actions.getByRole("button", { name: "Analyse" }).click();
+  await expect(question).toHaveCSS("opacity", "1");
+  expect(await problems(page, '[role="dialog"] >> nth=-1')).toEqual([]);
+  // Nothing lies over its buttons.
+  await question.getByRole("button", { name: "Cancel" }).click({ trial: true });
+  await page.evaluate(() => window.__eighthRankE2e?.back());
+  await expect(question).toHaveCount(0);
+  await expect(actions).toBeVisible();
+  await page.evaluate(() => window.__eighthRankE2e?.back());
+  await expect(actions).toHaveCount(0);
+  await onTab(page, "Games");
+  await tab(page, "Analysis").click();
+  await expect(moves).toHaveText([/^d4/]);
+
+  await tab(page, "Play").click();
+  await analyse.click();
+  await question.getByRole("button", { name: "Replace" }).click();
+  await onTab(page, "Analysis");
+  await expect(moves).toHaveText([/^e4/]);
+  // Nothing of your own was added to it: the same game opens again at once.
+  await tab(page, "Games").click();
+  await press(page, "Online");
+  await page.getByRole("button", { name: /You vs Friend/ }).click();
+  await onTab(page, "Analysis");
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+});

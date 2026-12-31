@@ -1,7 +1,7 @@
 import { ActionIcon, Alert, Button, Group, Loader, Modal, Stack, Text, TextInput } from "@mantine/core";
 import { IconDots, IconSearch } from "@tabler/icons-react";
 import { useEffect, useState } from "react";
-import { loadInAnalysis } from "@/features/analysis/openInAnalysis";
+import { loadInAnalysis, replaceAnalysis } from "@/features/analysis/openInAnalysis";
 import { deleteGame, openSavedGame, readSavedGame, stopOpening } from "@/features/games/deleteGame";
 import { shownPages, useAutosaveStore } from "@/features/games/savedGames";
 import { ChesscomSyncBar } from "@/features/imports/ChesscomSyncBar";
@@ -120,9 +120,12 @@ export function SavedGames({
       // An online game, or one from Chess.com, is analysed here (never continued).
       if (analyse || row?.online || row?.source) {
         const loaded = await readSavedGame(id);
-        if (!loaded) return setBusy(false);
-        loadInAnalysis(loaded.game, loaded.game.moves.length, loaded.playerColor);
-        onOpen(true);
+        setBusy(false);
+        if (loaded)
+          replaceAnalysis(() => {
+            loadInAnalysis(loaded.game, loaded.game.moves.length, loaded.playerColor);
+            onOpen(true);
+          });
         return;
       }
       if (!(await openSavedGame(id))) return setBusy(false);

@@ -6,8 +6,12 @@
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
+import { AndroidApp } from "@/android/AndroidApp";
+import { goBack } from "@/android/back";
 import { SavedGames } from "@/android/SavedGames";
 import type { EngineConnection } from "@/engine/engineService";
+import { useAnalysisBoard } from "@/features/analysis/analysisBoard";
+import { mainLineGame, newTree, playLine, ROOT } from "@/features/analysis/tree";
 import { timeLeft } from "@/features/game/clock";
 import { useGameStore } from "@/features/game/gameStore";
 import { setOnlineBackend } from "@/features/online/backend";
@@ -369,6 +373,44 @@ describe("Games, open while a game is saved", () => {
 });
 
 describe("the phone's Games", () => {
+  it("asks before a game takes the place of your own moves in Analysis, over the window it is pressed in", async () => {
+    mockCommands({
+      settingsGetAll: () => [],
+      enginesList: () => [],
+      gamesList: () => [timed],
+      gamesGet: () => timed,
+    });
+    renderWithMantine(<AndroidApp />);
+    await press("Games");
+    useAnalysisBoard.getState().load(playLine(newTree(), ROOT, ["c2c4"]).tree);
+    const analysed = () => mainLineGame(useAnalysisBoard.getState().tree).moves.map((m) => m.san);
+    const onTab = (name: string) =>
+      expect(screen.getByRole("button", { name })).toHaveAttribute("aria-current", "page");
+    await press("Saved game actions");
+    await press("Analyse");
+    const question = await screen.findByRole("dialog", { name: "Replace your analysis?" });
+    await waitFor(() => expect(question).toHaveStyle({ opacity: 1 }));
+    // The last window in the page is the one on top, and the one Android's Back closes (back.ts).
+    expect(screen.getAllByRole("dialog").at(-1)).toBe(question);
+    goBack();
+    await waitFor(() => expect(question).not.toBeInTheDocument());
+    onTab("Games");
+    expect(analysed()).toEqual(["c4"]);
+    const actions = screen.getByRole("dialog", { name: "Game actions" });
+    // The list can be used again after a no.
+    expect(screen.getByRole("button", { name: "Saved game actions" })).toBeEnabled();
+    await userEvent.click(within(actions).getByRole("button", { name: "Analyse" }));
+    await press("Replace");
+    onTab("Analysis");
+    expect(analysed()).toEqual(["e4"]);
+    // Not changed since: the next one opens at once.
+    await press("Games");
+    await press("Saved game actions");
+    await press("Analyse");
+    await waitFor(() => onTab("Analysis"));
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
   it.each([
     ["a game to continue", false],
     ["a game to analyse", true],

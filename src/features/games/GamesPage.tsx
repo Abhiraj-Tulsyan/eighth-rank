@@ -20,6 +20,7 @@ import { IconChartLine, IconCopy, IconPlayerPlay, IconSearch, IconTrash } from "
 import { useLocation, useNavigate } from "@tanstack/react-router";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
+import { replaceAnalysis } from "@/features/analysis/openInAnalysis";
 import { ChesscomSyncBar } from "@/features/imports/ChesscomSyncBar";
 import { chesscomDetails, outcomeFor } from "@/features/imports/chesscomGames";
 import { timeControlLabel, useChesscomStore } from "@/features/imports/chesscomStore";
@@ -453,7 +454,11 @@ function GamesList({
                             size="compact-xs"
                             variant="default"
                             leftSection={<IconChartLine size={12} />}
-                            onClick={() => void navigate({ to: "/analysis", search: { game: g.id } })}
+                            onClick={() =>
+                              replaceAnalysis(
+                                () => void navigate({ to: "/analysis", search: { game: g.id } }),
+                              )
+                            }
                             aria-label={`Analyse the game ${g.white} vs ${g.black}`}
                           >
                             Analyse
