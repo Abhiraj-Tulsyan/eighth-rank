@@ -66,6 +66,7 @@
  * Sound is silent here: the move sound is recorded instead of played (so a
  * test run makes no noise), and tests read the record through the hooks below.
  */
+import type { Channel, invoke as invokeTauri } from "@tauri-apps/api/core";
 import { setTransportFactory } from "@/engine/engineStore";
 import { FakeEngineTransport } from "@/engine/testing/fakeEngine";
 import soundFixture from "@/features/blindfold/__fixtures__/sounds.json";
@@ -166,6 +167,10 @@ declare global {
       online: OnlineHooks;
       /** Everything the app copied to the clipboard, in order. */
       copied(): string[];
+      /** Android's Back button or swipe, on the phone. */
+      back(): void;
+      /** How often the phone app was left with it. */
+      leftApp(): number;
     };
   }
 }
@@ -872,6 +877,18 @@ export function installE2eMocks(): void {
       })),
   });
 
+  // Android's Back: whoever listens decides (android/back.ts). Without a listener Android leaves the app.
+  const tauri = (window as unknown as { __TAURI_INTERNALS__: { invoke: typeof invokeTauri } })
+    .__TAURI_INTERNALS__;
+  const invoke = tauri.invoke;
+  tauri.invoke = ((command, args, options) => {
+    if (command === "leave_app") leftApp += 1;
+    else if (command === "plugin:app|register_listener")
+      testHooks.back = (args as { handler: Channel }).handler.onmessage.bind(null, {});
+    else return invoke(command, args, options);
+    return Promise.resolve();
+  }) as typeof invokeTauri;
+
   setAnalyserFactory(
     () =>
       new EngineAnalyser({
@@ -905,9 +922,14 @@ const testHooks: {
   chat?: { me: number; receive: (event: ClassroomEvent_Serialize) => void };
   myPuzzleTries: () => { id: string; result: ReviewResult; today: string }[];
   sessionPuzzle?: (notice: PuzzleNotice) => void;
+  back: () => void;
 } = {
   myPuzzleTries: () => [],
+  back: () => {
+    leftApp += 1;
+  },
 };
+let leftApp = 0;
 
 const soundsPlayed: { kind: string; volume: number }[] = [];
 /** When each sound was asked for (performance.now()), to check order and gaps. */
@@ -1241,6 +1263,8 @@ window.__eighthRankE2e = {
   online: onlineMock.hooks,
   sentUserReports: () => [...sentUserReports],
   copied: () => [...copied],
+  back: () => testHooks.back(),
+  leftApp: () => leftApp,
   myPuzzleTries: () => testHooks.myPuzzleTries(),
   sessionPuzzle: (notice) => testHooks.sessionPuzzle?.(notice),
   sentReports: () => [...sentReports],

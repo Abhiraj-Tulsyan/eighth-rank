@@ -14,6 +14,47 @@ All notable changes are listed here. The format follows
 - When there is no such reason, the coach says how the game changed in plain words instead of
   percentages, and what the better move does: "O-O was better: it brings your king to safety. You
   were a little better, and now it is about equal."
+- The eight computer levels are in order now: each one is stronger than the one below, and the
+  rating shown is honest. Levels 2 and 3 are easier than before, levels 4 to 6 are harder.
+- Every board in Learn can be turned round, and an opening for Black is shown from Black's side.
+- Puzzles remembers the level, phase and theme you chose last.
+- Analysis asks before your moves are lost: with Delete, and with New board.
+- On Android, Back closes a window or goes one step up. Before, it closed the whole app.
+- When you are on another page, 8th Rank tells you when your friend online joins, moves, offers a
+  draw or leaves, also with only one game.
+- Analysis: the coach's reason for a move of the player at the top of the board starts with
+  "For Black:" or "For White:". Before, it said "your" and meant the other player.
+- Parallel view shows "Your move" as a small green sign, so the names of the boards have more room.
+
+### Fixed
+
+- Starting 8th Rank a second time says that it is already open. Before, two copies could write over
+  each other's games.
+- Games: a deleted game no longer comes back at the next start, the list shows a result as soon as a
+  game ends, and the buttons of every game stay in view in a small window.
+- An update no longer closes 8th Rank while you play a game without a clock. When an update fails,
+  8th Rank says why, and an update that only waits for a restart is not downloaded again.
+- On Android, Cancel stops an update until the last moment, and an update that was cut off leaves
+  nothing on the phone.
+- The board: the numbers 8, 6, 4 and 2 can be read, and in a small window every letter stands under
+  its own file.
+- Promotion with the keyboard: Enter takes the queen, and the arrow keys go to the other pieces.
+- The coach no longer calls a piece "free" when it was taken back after a fair swap, and no longer
+  takes castling for winning a rook.
+- Learn: every section can be seen in the menu, and the openings are found by their British spelling
+  too, such as "French Defence".
+- On Android, Learn shows the reason and Next after an answer without scrolling, Analysis keeps the
+  shown move in view, and Games counts whole moves.
+- Online: a chat message right after a rematch is no longer lost, and when your friend's connection
+  dies just before their time runs out, you win on time sooner.
+- Closing 8th Rank no longer says that you can come back to an online game you left, or to a game
+  that nobody has joined yet.
+- Sessions: the buttons beside a notice, such as Group chat and Leave session, can be pressed while
+  it shows.
+- The result of a finished game that you closed stays closed when you come back to Play: on Android,
+  and in online games on computers.
+- Sessions: an answer that arrives after the end says "Too late" instead of "No attempt", and the
+  chat names every student as the list does.
 
 ## [0.9.9] — 2026-12-29
 

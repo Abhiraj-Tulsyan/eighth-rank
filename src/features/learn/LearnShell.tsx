@@ -14,7 +14,16 @@ import {
   IconRotate,
 } from "@tabler/icons-react";
 import { opposite } from "chessops/util";
-import { createContext, type ReactNode, useContext, useEffect, useMemo, useRef, useState } from "react";
+import {
+  createContext,
+  type ReactNode,
+  type RefObject,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { Board } from "@/features/board/Board";
 import {
   type Color,
@@ -50,6 +59,33 @@ export function RestartStep({ onClick }: { onClick(): void }) {
   );
 }
 
+/**
+ * For a panel's ScrollArea (`viewportRef`): a new `answer` brings its reason
+ * (`data-reason`, the first to the last) into view, clear of the button that
+ * goes on (`data-go-on`, which stays at the bottom of the panel). A reason too
+ * long for the panel shows its beginning. Nothing moves when it is in view
+ * already. Only the panel scrolls, never the board, and at once: there is no
+ * movement to leave out for reduced motion.
+ */
+export function useAnswerInView(answer: string | null): RefObject<HTMLDivElement | null> {
+  const panel = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const view = panel.current;
+    const reasons = [...(view?.querySelectorAll("[data-reason]") ?? [])]
+      .map((el) => el.getBoundingClientRect())
+      .filter((r) => r.height > 0); // without a reason yet, it is an empty place for one
+    const [first, last] = [reasons[0], reasons.at(-1)];
+    if (answer === null || !view || !first || !last) return;
+    const button = view.querySelector("[data-go-on]")?.getBoundingClientRect().height;
+    const room = view.getBoundingClientRect();
+    const above = first.top - room.top;
+    const below = last.bottom - room.bottom + (button ? button + 8 : 0);
+    if (above < 0) view.scrollTop += above;
+    else if (below > 0) view.scrollTop += Math.min(above, below);
+  }, [answer]);
+  return panel;
+}
+
 export function LearnShell({
   board,
   heading,
@@ -82,7 +118,19 @@ export function LearnShell({
           {!touch && controls}
         </div>
       )}
-      <Paper className={classes.panel} data-board-panel="" withBorder radius={0} data-testid="learn-panel">
+      <Paper
+        className={classes.panel}
+        data-board-panel=""
+        withBorder
+        radius={0}
+        data-testid="learn-panel"
+        // An answer can bring the button that goes on, or another choice, right under the finger:
+        // the second tap of a double tap would press it, unseen.
+        onClickCapture={(e) => {
+          const second = e.detail > 1 && (e.target as Element).closest("[data-go-on], [data-basics-choice]");
+          if (second) e.stopPropagation();
+        }}
+      >
         {!phoneBoard && heading}
         {children}
       </Paper>
@@ -104,7 +152,7 @@ export function PanelHeader({
 }) {
   return (
     <div className={classes.header}>
-      <ActionIcon variant="subtle" color="gray" aria-label={backLabel} onClick={onBack}>
+      <ActionIcon data-back variant="subtle" color="gray" aria-label={backLabel} onClick={onBack}>
         <IconArrowLeft size={18} />
       </ActionIcon>
       <div className={classes.headerTitle}>{title}</div>

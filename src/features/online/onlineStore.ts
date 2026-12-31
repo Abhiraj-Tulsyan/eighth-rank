@@ -21,7 +21,6 @@
  * reach the window (Rust drops their words).
  */
 
-import { notifications } from "@mantine/notifications";
 import { opposite } from "chessops/util";
 import { create } from "zustand";
 import { type Clock, timeLeft } from "@/features/game/clock";
@@ -60,7 +59,6 @@ import { useCallDevicesStore } from "./callDevicesStore";
 import { useCallStore } from "./callStore";
 import { CHAT_GAP_MS, CHAT_KEEP, chatToSend } from "./chat";
 import { readCode } from "./code";
-import { friendIn } from "./friendName";
 import {
   canAbort,
   type EventBody,
@@ -1038,9 +1036,6 @@ export const useOnlineStore = create<OnlineStore>()((set, get) => {
         return;
       case "started": {
         if (session?.game === event.game && session.role === event.role) return;
-        // A code that waited in the list at the top right: its friend is here (said below).
-        const joined =
-          !session && !inDialog && (get().main !== id || get().hidden) && get().boards[id]?.waiting != null;
         // A new room: the last room's device notice is not shown (a rematch keeps it).
         if (!session) useCallDevicesStore.getState().dismiss();
         // Each game its own id from Rust (a rematch a new one): its Games row is saved under it.
@@ -1078,16 +1073,6 @@ export const useOnlineStore = create<OnlineStore>()((set, get) => {
           });
           putOnScreen(id, true);
         }
-        // Said for a few seconds at the top right, as narrow as the rail of small boards (never over
-        // the board being played); the game joins the boards (the main board stays).
-        if (joined)
-          notifications.show({
-            id: `joined-${id}`,
-            message: `${friendIn(get().boards[id]?.friendName ?? null, true)} joined ${get().boards[id]?.name ?? "a board"}.`,
-            autoClose: 4_000,
-            position: "top-right",
-            style: { width: 210, marginLeft: "auto" },
-          });
         return;
       }
       case "log":

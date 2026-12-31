@@ -79,7 +79,7 @@ test.describe("learn: the menu", () => {
   for (const [width, height, fontScale] of [
     [900, 600, 1], // the app's smallest window
     [1280, 800, 1.3], // a wider system font, or larger text
-    [1280, 820, 1], // the app's window at the first start
+    [1280, 780, 1], // a little lower than the app's window at the first start
     [1366, 768, 1], // a small laptop's screen
   ] as const) {
     test(`the sections fit in the menu at ${width}×${height}, text ×${fontScale}`, async ({ page }) => {
@@ -154,6 +154,15 @@ test.describe("learn: the menu", () => {
       expect(await learn.boundingBox()).toEqual(before);
     });
   }
+
+  test("the open section stays in view when the window gets smaller", async ({ page }) => {
+    await openApp(page);
+    await openLearnSection(page, "Championships");
+    const open = page.getByRole("link", { name: "Championships", exact: true });
+    await expect(open).toBeInViewport({ ratio: 1 });
+    await page.setViewportSize({ width: 900, height: 600 });
+    await expect(open).toBeInViewport({ ratio: 1 });
+  });
 });
 
 test.describe("learn: openings", () => {

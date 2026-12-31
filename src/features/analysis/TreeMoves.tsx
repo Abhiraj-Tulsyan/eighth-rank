@@ -1,5 +1,5 @@
 import { ScrollArea, Text } from "@mantine/core";
-import { type ReactNode, useEffect, useRef } from "react";
+import { type ReactNode, useCallback, useEffect, useRef } from "react";
 import { type MoveQuality, QUALITY_LABEL } from "./moveQuality";
 import classes from "./TreeMoves.module.css";
 import { type MoveTree, node, ROOT } from "./tree";
@@ -23,10 +23,16 @@ function moveNumber(fenBefore: string, forceBlack: boolean): string | null {
   return forceBlack ? `${full}...` : null;
 }
 
-/** Scroll on selection changes, leaving manual scrolling alone between moves. */
+/**
+ * Scroll on selection changes, leaving manual scrolling alone between moves.
+ * On a phone's one line, marks that come later make the moves wider and push
+ * the selected one out, and so does turning the phone: it is put back, unless
+ * the line was scrolled by hand.
+ */
 function useMoveViewport(selection: string | readonly string[], horizontal = false) {
   const viewport = useRef<HTMLDivElement>(null);
-  useEffect(() => {
+  const left = useRef(0); // where this put the line: anywhere else, a hand did
+  const show = useCallback(() => {
     const el = viewport.current;
     if (!el) return;
     if (selection.length)
@@ -35,7 +41,23 @@ function useMoveViewport(selection: string | readonly string[], horizontal = fal
         inline: horizontal ? "center" : "nearest",
       });
     else if (horizontal) el.scrollLeft = 0;
+    left.current = el.scrollLeft;
   }, [selection, horizontal]);
+  useEffect(show, [show]);
+  useEffect(() => {
+    if (!horizontal) return;
+    const putBack = () => {
+      const el = viewport.current;
+      if (!el) return;
+      // A line that got longer is moved back to its end by the browser itself: no hand did.
+      const end = el.scrollWidth - el.clientWidth;
+      const atNewEnd = end > 0 && el.scrollLeft < left.current && el.scrollLeft >= end - 1;
+      if (atNewEnd || el.scrollLeft === left.current) show();
+    };
+    putBack();
+    window.addEventListener("resize", putBack); // the phone was turned
+    return () => window.removeEventListener("resize", putBack);
+  });
   return viewport;
 }
 

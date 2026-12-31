@@ -23,12 +23,13 @@ import { useEffect, useMemo, useState } from "react";
 import { RetrySave } from "@/app/AppProviders";
 import { useAppStore } from "@/app/appStore";
 import logoUrl from "@/assets/logo.svg";
+import { useQuestion } from "@/features/analysis/AnalysisPage";
 import { hintReady, useAnalysisStore, useEngineHelp } from "@/features/analysis/analysis";
 import { EngineLines } from "@/features/analysis/EngineLines";
 import { EngineSettingsFields, useMoveFeedback } from "@/features/analysis/EngineSettings";
 import { EvalBar, evalBarState } from "@/features/analysis/EvalBar";
 import { badgeMoveIndex, judgeGame, positionKey, QUALITY_LABEL } from "@/features/analysis/moveQuality";
-import { AnalysisTab, loadInAnalysis } from "@/features/analysis/openInAnalysis";
+import { AnalysisTab, loadInAnalysis, ownMovesInAnalysis } from "@/features/analysis/openInAnalysis";
 import { mainLineGame, newTree, playLine, ROOT } from "@/features/analysis/tree";
 import { BlindfoldMoves } from "@/features/blindfold/BlindfoldMoves";
 import { useBlindfoldStore } from "@/features/blindfold/blindfold";
@@ -39,6 +40,7 @@ import { freeMark, safetyView } from "@/features/coach/safetyView";
 import { ErrorBoundary } from "@/features/errors/ErrorBoundary";
 import { shownPosition } from "@/features/game/boardView";
 import { ClockBar } from "@/features/game/ClockBar";
+import { useClosedResult } from "@/features/game/closedResult";
 import { GameOverCard, gameOverText } from "@/features/game/GameOverCard";
 import {
   checkedColor,
@@ -59,7 +61,13 @@ import { PhoneBoards, WaitingBoard } from "@/features/online/OnlineBoards";
 import { OnlineDialog } from "@/features/online/OnlineDialog";
 import { OnlineGameView, talkState } from "@/features/online/OnlineGame";
 import { startOnlineService } from "@/features/online/onlineService";
-import { boardsShown, onlineGameInProgress, shownState, useOnlineStore } from "@/features/online/onlineStore";
+import {
+  boardsShown,
+  onlineGameInProgress,
+  shownState,
+  useOnlineStore,
+  yourMoveCount,
+} from "@/features/online/onlineStore";
 import { ComputerGameDialog } from "@/features/play/ComputerGameDialog";
 import { FriendGameDialog } from "@/features/play/FriendGameDialog";
 import { maiaName } from "@/features/play/maia";
@@ -229,7 +237,7 @@ function ResumeMatch({ opponent, onResume }: { opponent: "computer" | "friend"; 
       </Text>
     );
   if (!match) return null;
-  const count = match.moves;
+  const count = Math.ceil(match.moves / 2);
   return (
     <Group justify="space-between" wrap="nowrap" gap="xs">
       <div>
@@ -270,7 +278,8 @@ function LocalBoard({ analyse, join }: { analyse: () => void; join: () => void }
   const [preview, setPreview] = useState<{ source: Game; game: Game; step: number; rank: number } | null>(
     null,
   );
-  const [closed, setClosed] = useState<number | null>(null);
+  const [resultClosed, closeResult] = useClosedResult(game);
+  const question = useQuestion();
   const computer = store.mode === "vs_engine";
   const friend = store.mode === "vs_friend";
   const practice = !computer && !friend;
@@ -366,8 +375,16 @@ function LocalBoard({ analyse, join }: { analyse: () => void; join: () => void }
   }, [qualities, game, shown.ply, shown.live]);
   const canMove = shown.live && !pendingPromotion && isHumanTurn(store);
   function openAnalysis() {
-    loadInAnalysis(branch?.game ?? game, shown.ply, store.orientation);
-    analyse();
+    const played = branch?.game ?? game;
+    // Nothing to analyse on an empty board: Analysis opens as you left it.
+    if (!played.moves.length) return analyse();
+    const act = () => {
+      loadInAnalysis(played, shown.ply, store.orientation);
+      analyse();
+    };
+    if (!ownMovesInAnalysis()) return act();
+    const text = "This removes all the moves on the Analysis board.";
+    question.ask({ title: "Replace your analysis?", text, yes: "Replace", act });
   }
   const canHint = visibleComputer && canMove && !store.thinking && !outcome;
   const step = canHint ? analysis.hintStep : 0;
@@ -716,7 +733,7 @@ function LocalBoard({ analyse, join }: { analyse: () => void; join: () => void }
                   finished={!!outcome}
                 />
               )}
-              {outcome && shown.live && closed !== store.gameSerial ? (
+              {outcome && shown.live && !resultClosed ? (
                 <GameOverCard
                   text={gameOverText(
                     outcome,
@@ -724,7 +741,7 @@ function LocalBoard({ analyse, join }: { analyse: () => void; join: () => void }
                     store.playerColor,
                     store.maia === null ? "Stockfish" : maiaName(store.maia),
                   )}
-                  onClose={() => setClosed(store.gameSerial)}
+                  onClose={() => closeResult(true)}
                   onAnalyse={openAnalysis}
                   playAgainLabel="Rematch"
                   onNewGame={practice ? home : undefined}
@@ -735,6 +752,7 @@ function LocalBoard({ analyse, join }: { analyse: () => void; join: () => void }
           }
         />
       </PhoneBoard>
+      {question.dialog}
       <Modal
         opened={confirmHome}
         onClose={() => setConfirmHome(false)}
@@ -906,6 +924,7 @@ export function AndroidApp() {
   const [reminder, setReminder] = useState<Awaited<ReturnType<typeof reminderOnLaunch>>>(null);
   const [updateAvailable, setUpdateAvailable] = useState(false);
   const [status, setStatus] = useState<"opening" | "ready" | "error">("opening");
+  const yourTurn = useOnlineStore((s) => yourMoveCount(s) > 0);
   useEffect(() => {
     if (status === "ready") {
       const stopSave = startAutosave({ engineName: () => "Stockfish 19" });
@@ -1006,12 +1025,15 @@ export function AndroidApp() {
                 type="button"
                 key={name}
                 aria-current={name === page ? "page" : undefined}
+                aria-description={name === "Play" && yourTurn ? "Your move" : undefined}
+                data-back={(name === "Play" && page !== "Play") || undefined}
                 onClick={() => {
                   setGamesStart("computer");
                   setPage(name);
                 }}
               >
                 <Icon aria-hidden size={23} stroke={1.8} />
+                {name === "Play" && yourTurn && <span className={classes.turn} />}
                 {name === "Settings" && updateAvailable && (
                   <span role="img" className={classes.update} aria-label="Update available" />
                 )}

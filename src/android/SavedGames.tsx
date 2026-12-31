@@ -221,6 +221,7 @@ export function SavedGames({
               clear={() => setNotice("")}
             />
           );
+        const moves = Math.ceil(g.plyCount / 2);
         return (
           <div className={classes.record} key={g.id}>
             <button type="button" disabled={busy} onClick={() => void open(g.id)}>
@@ -228,8 +229,7 @@ export function SavedGames({
                 {g.name && <strong>{g.name} · </strong>}
                 {g.white} vs {g.black}
                 <small>
-                  {new Date(g.updatedAt).toLocaleString()} · {g.plyCount}{" "}
-                  {g.plyCount === 1 ? "move" : "moves"}
+                  {new Date(g.updatedAt).toLocaleString()} · {moves} {moves === 1 ? "move" : "moves"}
                 </small>
               </span>
               <strong>{g.online ? "Analyse" : g.status === "in_progress" ? "Continue" : g.result}</strong>

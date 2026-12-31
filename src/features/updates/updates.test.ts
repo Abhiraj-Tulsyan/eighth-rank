@@ -6,6 +6,7 @@
 import type { Channel } from "@tauri-apps/api/core";
 import { mockIPC } from "@tauri-apps/api/mocks";
 import { describe, expect, it, vi } from "vitest";
+import { useAppStore } from "@/app/appStore";
 import { useGameStore } from "@/features/game/gameStore";
 import { useAutosaveStore } from "@/features/games/savedGames";
 import { setOnlineBackend } from "@/features/online/backend";
@@ -14,7 +15,7 @@ import { useOnlineSaves } from "@/features/online/onlineService";
 import { onlineGameInProgress, useOnlineStore } from "@/features/online/onlineStore";
 import { useClassroom } from "@/features/sessions/classroom";
 import { useSettingsStore } from "@/features/settings/settingsStore";
-import { mockCommands } from "@/lib/bindings";
+import { type GameRecord_Serialize, mockCommands } from "@/lib/bindings";
 import { installOnlineMock } from "@/test/e2e/onlineMock";
 import { type BlockMoment, blockMoment } from "./RequiredUpdate";
 import { type DialogMoment, dialogMoment } from "./UpdateDialog";
@@ -91,6 +92,23 @@ function fake(parts: Partial<UpdaterBackend>) {
   });
   return counts;
 }
+
+/** The last unfinished game, as Rust reads it at the start: Black, the person, is to move. */
+const LAST_GAME: GameRecord_Serialize = {
+  id: "01938a6b-0000-7000-8000-0000000000bb",
+  status: "in_progress",
+  mode: "vs_engine",
+  white: "Stockfish 19 · Level 5",
+  black: "You",
+  engineSetupJson: '{"engine":"Stockfish 19","level":5,"playerColor":"black"}',
+  startFen: null,
+  pgn: "1. d4 *",
+  result: "*",
+  termination: null,
+  plyCount: 1,
+  createdAt: 1,
+  updatedAt: 2,
+};
 
 const store = () => useUpdateStore.getState();
 
@@ -322,13 +340,16 @@ describe("installing", () => {
   });
 
   describe("a game without a clock that is played on while it downloads", () => {
-    const playOn = async (kind: AvailableUpdate["install"]["kind"]) => {
-      const game = useGameStore.getState();
+    const game = useGameStore.getState();
+    const playOn = async (
+      kind: AvailableUpdate["install"]["kind"],
+      download: () => unknown = () => game.tryMove("e2", "e4"),
+    ) => {
       game.startFriendGame({ timeControl: null, turnBoard: false });
       const install = { ...OFFERED.install, kind };
       const counts = fake({
         check: async () => ({ kind: "available", ...OFFERED, install }),
-        download: async () => void game.tryMove("e2", "e4"),
+        download: async () => void (await download()),
       });
       await store().check();
       await store().install();
@@ -355,6 +376,60 @@ describe("installing", () => {
         expect(counts.restarts).toBe(1);
       },
     );
+
+    it.each<[string, () => unknown]>([
+      [
+        "a game that ended meanwhile",
+        () => {
+          game.tryMove("e2", "e4");
+          game.resign("black");
+        },
+      ],
+      [
+        "the free board",
+        () => {
+          game.newBoard();
+          game.tryMove("e2", "e4");
+        },
+      ],
+    ])("is not held by %s: nothing there is cut short", async (_, download) => {
+      expect((await playOn("windowsSetup", download)).installs).toBe(1);
+      expect(store().status.kind).toBe("installed");
+    });
+
+    it.each([
+      ["is not held by the last game, which the app itself puts on the board after a slow start", false],
+      ["is held by a move in that game", true],
+    ])("%s", async (_, moves) => {
+      let answer = (_: GameRecord_Serialize) => {};
+      mockCommands({
+        appInfo: () => ({
+          version: "0.3.0",
+          dataDir: "",
+          database: { ok: true, schemaVersion: 1, migratedFrom: null, backupPath: null, error: null },
+        }),
+        settingsGetAll: () => [],
+        enginesList: () => [],
+        gamesLatestUnfinished: () =>
+          new Promise((read) => {
+            answer = read;
+          }),
+      });
+      const install = { ...OFFERED.install, kind: "windowsSetup" as const };
+      const counts = fake({
+        check: async () => ({ kind: "available", ...OFFERED, install }),
+        async download() {
+          answer(LAST_GAME);
+          await starting;
+          expect(useGameStore.getState().savedId).toBe(LAST_GAME.id);
+          if (moves) expect(game.tryMove("d7", "d5")).toBe("played");
+        },
+      });
+      const starting = useAppStore.getState().start();
+      await vi.waitFor(() => expect(store().notice).toBe("0.3.1"));
+      await store().install();
+      expect(counts.installs).toBe(moves ? 0 : 1);
+    });
   });
 
   it("follows the steps and ends ready to restart, with the notice gone", async () => {

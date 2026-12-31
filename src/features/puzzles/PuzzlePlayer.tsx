@@ -59,6 +59,13 @@ const FEEDBACK_TEXT: Record<Feedback, (color: string) => string> = {
   solution: () => "Here is the solution.",
 };
 
+/** Shorter on a phone. The solution needs no words there: its moves are below the board. */
+const PHONE_TEXT: typeof FEEDBACK_TEXT = {
+  ...FEEDBACK_TEXT,
+  "your-turn": (c) => `${c} to move: find the best move`,
+  failed: () => "A mistake, so not counted",
+};
+
 const FEEDBACK_COLOR: Record<Feedback, string> = {
   "your-turn": "dimmed",
   correct: "teal",
@@ -268,7 +275,7 @@ export function PuzzleFeedback({ play, compact = false }: { play: PuzzlePlay; co
           {theirs}
         </Text>
       )}
-      {(!compact || (feedback !== "your-turn" && feedback !== "solution")) && (
+      {(!compact || feedback !== "solution") && (
         <Text
           size="sm"
           fw={600}
@@ -276,7 +283,7 @@ export function PuzzleFeedback({ play, compact = false }: { play: PuzzlePlay; co
           data-testid="puzzle-feedback"
           data-feedback={feedback}
         >
-          {FEEDBACK_TEXT[feedback](session.you === "black" ? "Black" : "White")}
+          {(compact ? PHONE_TEXT : FEEDBACK_TEXT)[feedback](session.you === "black" ? "Black" : "White")}
         </Text>
       )}
       {hint && (

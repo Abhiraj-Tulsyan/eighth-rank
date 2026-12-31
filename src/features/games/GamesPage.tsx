@@ -164,12 +164,14 @@ function GamesList({
   const [query] = useDebouncedValue(search.trim(), 250);
   // Only the answer to the latest request is shown (an older search can answer last).
   const latest = useRef(0);
+  const reading = useRef(false);
   // The buttons of a row stay on one line, unless the window is small.
   const wide = useMediaQuery("(min-width: 1200px)");
 
   const load = useCallback(
     async (offset: number, wanted: string, limit = PAGE_SIZE) => {
       const asked = ++latest.current;
+      reading.current = true;
       try {
         const page = await commands.gamesList(limit, offset, wanted || null, filter);
         if (asked !== latest.current) return;
@@ -180,6 +182,8 @@ function GamesList({
       } catch (err) {
         if (asked !== latest.current) return;
         setListError(`Your games could not be loaded: ${message(err)}`);
+      } finally {
+        if (asked === latest.current) reading.current = false;
       }
     },
     [filter],
@@ -194,6 +198,12 @@ function GamesList({
   useEffect(() => {
     void load(0, query, shownPages(PAGE_SIZE, games.length));
   }, [load, query, version, saving]);
+
+  // Not while the list is being read again: a save puts its game at the top, so the next page would
+  // begin with a game already listed, and the new list would be lost.
+  const older = () => {
+    if (!reading.current) void load(games.length, query);
+  };
 
   const copied = (what: string) => (ok: boolean) => {
     if (ok) setNotice(`${what} copied.`);
@@ -478,11 +488,7 @@ function GamesList({
           </Table.ScrollContainer>
         )}
         {more && (
-          <Button
-            variant="default"
-            onClick={() => void load(games.length, query)}
-            style={{ alignSelf: "center" }}
-          >
+          <Button variant="default" onClick={older} style={{ alignSelf: "center" }}>
             Show older games
           </Button>
         )}

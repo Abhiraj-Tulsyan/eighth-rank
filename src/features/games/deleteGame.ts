@@ -81,8 +81,11 @@ export function askForBoard(id: string | null) {
     const board = useGameStore.getState();
     // A clock that ran out ends the game on the board, also when another one takes its place.
     board.checkFlag();
-    if (loaded && board.savedId !== loaded.id) board.loadGame(loaded);
-    else if (board.engineError) board.setEngineError(null);
+    if (loaded && board.savedId !== loaded.id) {
+      board.loadGame(loaded);
+      // At the start the app does it, not a person: an update pressed meanwhile goes in (`playedSince`).
+      if (id === null) useGameStore.setState({ acts: board.acts });
+    } else if (board.engineError) board.setEngineError(null);
     return true;
   };
   return { wanted, put };

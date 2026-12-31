@@ -8,7 +8,7 @@ import { AnalysisBoardPage } from "@/features/analysis/AnalysisPage";
 import { useAnalysisStore } from "@/features/analysis/analysis";
 import { useAnalysisBoard } from "@/features/analysis/analysisBoard";
 import { positionKey } from "@/features/analysis/moveQuality";
-import { newTree, ROOT } from "@/features/analysis/tree";
+import { newTree, playLine, ROOT } from "@/features/analysis/tree";
 import { useGameStore } from "@/features/game/gameStore";
 import { toGameInput, useAutosaveStore } from "@/features/games/savedGames";
 import { useBasicsStore } from "@/features/learn/basics/basicsStore";
@@ -214,6 +214,25 @@ it.each(["Friend", "Computer"])(
     expect(save).not.toHaveBeenCalled();
   },
 );
+
+it("the unfinished game on Home says how many whole moves it has", async () => {
+  const store = useGameStore.getState();
+  store.startFriendGame({ timeControl: null, turnBoard: false });
+  store.tryMove("e2", "e4");
+  store.tryMove("e7", "e5");
+  store.tryMove("g1", "f3");
+  const record = { ...toGameInput(useGameStore.getState(), ""), id: "existing", updatedAt: 456 };
+  store.newBoard();
+  mockCommands({
+    settingsGetAll: () => [],
+    enginesList: () => [],
+    gamesLatestUnfinished: () => record as never,
+  });
+  renderWithMantine(<AndroidApp />);
+  await screen.findByText("White to move");
+  fireEvent.click(screen.getByRole("button", { name: "Friend" }));
+  expect(await screen.findByText(/ · 2 moves$/)).toBeInTheDocument();
+});
 
 it.each(["Computer", "Friend"])("asks before leaving a new %s game with no moves", async (mode) => {
   const save = vi.fn(() => "unused");
@@ -1123,6 +1142,52 @@ it.each([
   expect(useSettingsStore.getState().settings.analysisDepth).toBe(expected);
 });
 
+it("the chart button asks before it replaces moves of your own on the Analysis board", async () => {
+  mockCommands({ settingsGetAll: () => [], gamesList: () => [], enginesList: () => [] });
+  renderWithMantine(<AndroidApp />);
+  await screen.findByText("White to move");
+  const press = (name: string) => fireEvent.click(screen.getByRole("button", { name }));
+  const analysed = () => Object.keys(useAnalysisBoard.getState().tree.nodes).at(-1);
+  const play = (from: "d2" | "e2", to: "d4" | "e4") =>
+    act(() => void useGameStore.getState().tryMove(from, to));
+  const onTab = (name: string) =>
+    expect(within(screen.getByRole("navigation")).getByRole("button", { name })).toHaveAttribute(
+      "aria-current",
+      "page",
+    );
+  // A pasted game: its moves are nowhere else in the app.
+  act(() => {
+    const { load } = useAnalysisBoard.getState();
+    load(playLine(newTree(), ROOT, ["c2c4"]).tree);
+  });
+  // Nothing on the board in Play: Analysis opens as it was left.
+  press("Analyse this position");
+  onTab("Analysis");
+  expect(analysed()).toBe("c2c4");
+  press("Play");
+  play("e2", "e4");
+  press("Analyse this position");
+  const question = await screen.findByRole("dialog", { name: "Replace your analysis?" });
+  onTab("Play");
+  expect(analysed()).toBe("c2c4");
+  fireEvent.click(within(question).getByRole("button", { name: "Replace" }));
+  onTab("Analysis");
+  expect(analysed()).toBe("e2e4");
+  // That game as it was opened: another one takes its place at once.
+  press("Play");
+  press("Reset board");
+  play("d2", "d4");
+  press("Analyse this position");
+  onTab("Analysis");
+  expect(analysed()).toBe("d2d4");
+  // Nothing on the Analysis board: nothing to ask about.
+  act(() => useAnalysisBoard.getState().load(newTree()));
+  press("Play");
+  press("Analyse this position");
+  onTab("Analysis");
+  expect(analysed()).toBe("d2d4");
+});
+
 it("confirms removal of just the selected Analysis branch and returns to its parent", async () => {
   mockCommands({ settingsGetAll: () => [], gamesList: () => [], enginesList: () => [] });
   const board = useAnalysisBoard.getState();
@@ -1356,6 +1421,15 @@ it("Settings checks for an update, then rechecks before it installs one", async 
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   // The button is still there to try again.
   expect(screen.getByRole("button", { name: "Update" })).toBeEnabled();
+});
+
+it("Settings, Analysis says that Engine lines is for games, not for the Analysis page", async () => {
+  mockCommands({ settingsGetAll: () => [], enginesList: () => [] });
+  renderWithMantine(<PhoneSettings showChesscomGames={() => undefined} />);
+  fireEvent.click(screen.getByRole("button", { name: /^Analysis/ }));
+  expect(await screen.findByRole("switch", { name: /^Engine lines/ })).toHaveAccessibleName(
+    /Only in games against the computer/,
+  );
 });
 
 it("Settings says when it could not check for an update, and checks again", async () => {

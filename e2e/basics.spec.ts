@@ -63,6 +63,7 @@ test.describe("learn: the basics", () => {
     await expect(list.getByRole("button")).toHaveCount(16);
     await expect(list.getByRole("button").first()).toHaveAttribute("data-suggested", "");
     await expect(page.getByTestId("basics-overall")).toHaveText("0 of 16 lessons finished.");
+    await expect(page.getByText("official FIDE Laws of Chess")).toBeInViewport({ ratio: 1 });
     await list.getByRole("button", { name: "Stalemate", exact: true }).click(); // not the suggested one: still open
     await expect(page.getByTestId("basics-lesson")).toHaveText("15. Stalemate");
     await expect(page.getByTestId("basics-counter")).toHaveText("Step 1 / 5");

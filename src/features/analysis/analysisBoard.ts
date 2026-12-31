@@ -12,6 +12,8 @@ interface AnalysisBoardState {
   /** The node shown on the board. */
   current: string;
   orientation: Color;
+  /** The moves as a game was opened here (openInAnalysis.ts): the same as `tree` until they are changed. */
+  opened: MoveTree | null;
   /** Plays a move from the current position (a new side line if it is new). False if illegal. */
   play(uci: string): boolean;
   /** Adds a whole line (an engine line) from the current position and shows its first move. */
@@ -34,6 +36,7 @@ export const useAnalysisBoard = create<AnalysisBoardState>()((set, get) => ({
   tree: newTree(),
   current: ROOT,
   orientation: "white",
+  opened: null,
 
   play(uci) {
     const { tree, current } = get();
