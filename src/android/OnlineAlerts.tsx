@@ -51,6 +51,7 @@ export function OnlineAlerts({ playing, openPlay }: { playing: boolean; openPlay
           old &&
           news === "move" &&
           old.kind !== "move" &&
+          old.kind !== "joined" &&
           stillTrue(old, s.boards[old.id], s.chatPopup === old.id)
             ? old
             : { id: key, kind: news },
@@ -75,11 +76,12 @@ export function OnlineAlerts({ playing, openPlay }: { playing: boolean; openPlay
       }),
     [],
   );
+  // Its time starts when it is seen: not under a call.
   useEffect(() => {
-    if (!notice) return;
+    if (!notice || call) return;
     const timer = window.setTimeout(() => setNotice(null), 4500);
     return () => window.clearTimeout(timer);
-  }, [notice]);
+  }, [notice, call]);
   const news = !call && notice && notice.kind !== "invite" && notice.kind !== "message" ? notice.kind : null;
   // You went to its board: seen, so it does not come back when you leave the board again.
   const seen = news !== null && id === shown;

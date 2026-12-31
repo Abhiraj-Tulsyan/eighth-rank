@@ -121,6 +121,41 @@ test("a game found at the start: its old move is not news, the friend's next thi
   await says(page, "Your friend offers a draw", 1);
 });
 
+test("a friend who joins and moves at once: the move is said last", async ({ page }) => {
+  await open(page, [], "./?online=none");
+  await page.getByTestId("online-open").click();
+  const dialog = box(page, "Play a friend online");
+  await dialog.getByText("Black", { exact: true }).click();
+  await dialog.getByRole("button", { name: "Create game" }).click();
+  await dialog.getByRole("button", { name: "Done" }).click();
+  await tab(page, "Learn").click();
+  await friend(page, "friendJoins");
+  await says(page, /^Your friend joined/, 1);
+  await friend(page, "friendMove", "e2e4");
+  await says(page, "Your move against your friend", 2);
+});
+
+test("what happens while a call rings is said when the call is over", async ({ page }) => {
+  await page.clock.install();
+  await open(page, [], "./?online=none");
+  await onlineGame(page);
+  await play(page, "e2", "e4");
+  await tab(page, "Learn").click();
+  await friend(page, "friendCalls");
+  await expect(alert(page)).toHaveText("Friend is calling");
+  await friend(page, "friendResigns");
+  await marked(page, false);
+  await page.clock.runFor(10_000);
+  await expect(alert(page)).toHaveText("Friend is calling");
+  await friend(page, "friendHangsUp");
+  await says(page, "You won! Your friend resigned · 1-0", 1);
+  // Its own time, from now on.
+  await page.clock.runFor(4_000);
+  await expect(alert(page)).toHaveText("You won! Your friend resigned · 1-0");
+  await page.clock.runFor(1_000);
+  await expect(alert(page)).toHaveCount(0);
+});
+
 test("two boards: each thing is said once, also with one board on the screen; no chime with sounds off", async ({
   page,
 }) => {
