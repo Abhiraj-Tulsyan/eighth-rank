@@ -9,8 +9,8 @@ All notable changes are listed here. The format follows
 ### Changed
 
 - The coach gives a reason for more of your mistakes. It now also says what you lose a few moves
-  later, or what you could have won, and shows the moves: "White can now win your bishop on g4:
-  9. Nxf6+ Qxf6 10. Qxg4."
+  later, or what you could have won, and shows the moves: "White can now win your bishop on
+  g4: 9. Nxf6+ Qxf6 10. Qxg4."
 - When there is no such reason, the coach says how the game changed in plain words instead of
   percentages, and what the better move does: "O-O was better: it brings your king to safety. You
   were a little better, and now it is about equal."
@@ -34,12 +34,13 @@ All notable changes are listed here. The format follows
 - Games: a deleted game no longer comes back at the next start, the list shows a result as soon as a
   game ends, the buttons of every game stay in view in a small window, and a game you tapped no
   longer opens after you changed the list.
-- An update no longer closes 8th Rank while you play a game without a clock. When an update fails,
-  8th Rank says why, and an update that only waits for a restart is not downloaded again.
+- On Windows, an update no longer closes 8th Rank while you play a game without a clock. When an
+  update fails, 8th Rank says why, and an update that only waits for a restart is not downloaded
+  again.
 - On Android, Cancel stops an update until the last moment, and an update that was cut off leaves
   nothing on the phone.
-- On Android, an update no longer closes 8th Rank in the middle of a game after you closed the
-  update's window.
+- On Android, an update no longer closes 8th Rank in the middle of an online game, a session, a
+  call or a game with a clock after you closed the update's window.
 - The board: the numbers 8, 6, 4 and 2 can be read, and in a small window every letter stands under
   its own file.
 - Promotion with the keyboard: Enter takes the queen, and the arrow keys go to the other pieces.
