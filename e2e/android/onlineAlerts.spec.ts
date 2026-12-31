@@ -111,12 +111,12 @@ test("a draw offer still open is not hidden by the friend's move", async ({ page
   await expect(alert(page)).toHaveText("Your friend offers a draw");
 });
 
-test("a game found at the start: its old moves are not news, the friend's next one is", async ({ page }) => {
-  await open(page, [], "./?online=running");
-  await expect(page.getByText("White to move")).toBeVisible();
+test("a game found at the start: its old move is not news, the friend's next thing is", async ({ page }) => {
+  // The age question was answered on another day: it holds no notice back.
+  await open(page, [["play.family.v1", '{"age":"older"}']], "./?online=black");
   await marked(page);
   expect(await played(page, "chime")).toBe(0);
-  await expect(alert(page)).toHaveCount(0);
+  expect(await alert(page).count()).toBe(0);
   await friend(page, "friendOffersDraw");
   await says(page, "Your friend offers a draw", 1);
 });
