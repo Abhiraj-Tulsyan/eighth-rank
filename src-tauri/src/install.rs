@@ -22,6 +22,8 @@ pub enum InstallKind {
     MacApp,
     /// Linux, the `.AppImage`.
     AppImage,
+    /// Linux, installed and refreshed by snapd.
+    Snap,
     /// Linux, the `.deb` package.
     Deb,
     /// Linux, the `.rpm` package.

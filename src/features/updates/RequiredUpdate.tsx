@@ -170,6 +170,22 @@ function ManualUpdate({ update }: { update: AvailableUpdate }) {
   const [error, setError] = useState<string | null>(null);
   const unsaved = useUnsavedGame();
   const kind = update.install.kind;
+  if (kind === "snap") {
+    return (
+      <Stack gap="sm">
+        <Text size="sm" data-testid="required-update-manual">
+          {update.install.reason}
+        </Text>
+        <Text size="sm" fw={600}>
+          Version {update.version} is required before 8th Rank can be used again.
+        </Text>
+        {unsaved && <UnsavedGame />}
+        <Group justify="flex-end">
+          <QuitButton />
+        </Group>
+      </Stack>
+    );
+  }
   const what = kind === "deb" ? "new .deb package" : kind === "rpm" ? "new .rpm package" : "new version";
   return (
     <Stack gap="sm">

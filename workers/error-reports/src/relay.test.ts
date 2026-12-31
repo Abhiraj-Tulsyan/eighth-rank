@@ -85,6 +85,16 @@ describe("a new error", () => {
     expect(await kv.get("fp:3f9a1c0b7d2e4a68")).toBe(JSON.stringify({ issue: 1, state: "open" }));
   });
 
+  test("a Linux Snap report identifies the installation in the issue", async () => {
+    const { send, github } = setUp();
+    const snap = report((r) =>
+      Object.assign(r.app, { os: "linux", osVersion: "6.8.0", installKind: "snap" }),
+    );
+
+    expect(await send(post(snap))).toMatchObject({ status: 201, body: { issue: 1 } });
+    expect(github.issues.get(1)?.body).toContain("| Installed as | `snap` |");
+  });
+
   test("the title is '<kind> in <module>: ' and the message's first 80 characters (not UTF-16 units)", async () => {
     const { send, github } = setUp();
     const message = `${"x".repeat(79)}🙂 and the rest`;
@@ -220,8 +230,8 @@ describe("what is refused", () => {
     ],
     ["another processor", report((r) => Object.assign(r.app, { arch: "i686" })), "app.arch is not valid"],
     [
-      "another install kind",
-      report((r) => Object.assign(r.app, { installKind: "snap" })),
+      "an unknown install kind",
+      report((r) => Object.assign(r.app, { installKind: "snap-store" })),
       "app.installKind is not valid",
     ],
     ["another kind", report((r) => Object.assign(r.error, { kind: "oops" })), "error.kind is not valid"],

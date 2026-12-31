@@ -1114,6 +1114,23 @@ describe("the start-up update dialog", () => {
     expect(useUpdateStore.getState().dialog).toBeNull();
   });
 
+  it("a Snap update offers store instructions without a second installer", async () => {
+    backend();
+    const counts = updates({
+      check: async () => ({
+        kind: "available",
+        ...OFFERED,
+        install: { kind: "snap", canInstall: false, reason: "Quit and run sudo snap refresh eighth-rank." },
+      }),
+    });
+    renderApp("/");
+    const shown = await dialog();
+    expect(within(shown).getByTestId("update-dialog-manual")).toHaveTextContent("snap refresh eighth-rank");
+    expect(within(shown).queryByRole("link", { name: /Open the page of version/ })).not.toBeInTheDocument();
+    expect(within(shown).queryByRole("button", { name: "Update now" })).not.toBeInTheDocument();
+    expect(counts.installs).toBe(0);
+  });
+
   it("a .deb install is given the reason and the release page instead of Update now", async () => {
     backend();
     const opened = browser();
@@ -1393,6 +1410,26 @@ describe("a required update (the whole window is blocked)", () => {
     renderApp("/");
     await userEvent.click(within(await blocking()).getByRole("button", { name: "Quit" }));
     expect(counts.quits).toBe(1);
+    expect(counts.installs).toBe(0);
+  });
+
+  it("a required Snap update keeps Quit and never offers a DEB", async () => {
+    backend();
+    const counts = updates({
+      check: async () => ({
+        kind: "available",
+        ...REQUIRED,
+        install: { kind: "snap", canInstall: false, reason: "Quit and run sudo snap refresh eighth-rank." },
+      }),
+      prepare: async () => ({ version: "0.7.1", confirmed: "published" }),
+      quit: async () => {},
+    });
+    renderApp("/");
+    const shown = await blocking();
+    expect(shown).toHaveTextContent("snap refresh eighth-rank");
+    expect(shown).not.toHaveTextContent("Download it");
+    expect(within(shown).getByRole("button", { name: "Quit" })).toBeVisible();
+    expect(within(shown).queryByRole("button", { name: "Open the download page" })).not.toBeInTheDocument();
     expect(counts.installs).toBe(0);
   });
 

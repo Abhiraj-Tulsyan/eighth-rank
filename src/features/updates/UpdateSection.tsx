@@ -23,6 +23,7 @@ import { RetrySave } from "@/app/AppProviders";
 import { ExternalLink } from "@/app/ExternalLink";
 import { useSettingsStore } from "@/features/settings/settingsStore";
 import { RELEASES_URL } from "@/lib/links";
+import { ManualUpdateLink } from "./ManualUpdateLink";
 import { noteLines } from "./notes";
 import { UNSAVED, useGoingOn, useUnsavedGame } from "./unsaved";
 import type { AvailableUpdate } from "./updater";
@@ -188,9 +189,7 @@ function Available({
           <Text size="sm" data-testid="update-manual">
             {update.install.reason}
           </Text>
-          <div>
-            <ExternalLink url={update.releaseUrl}>Open the page of version {update.version}</ExternalLink>
-          </div>
+          <ManualUpdateLink update={update} />
         </Stack>
       )}
     </Paper>

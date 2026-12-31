@@ -75,6 +75,11 @@ pub fn release_page(version: &str) -> String {
     format!("{RELEASES_URL}/tag/v{version}")
 }
 
+#[cfg(target_os = "linux")]
+fn is_our_snap(name: &str, root: &Path, exe: &Path) -> bool {
+    name == "eighth-rank" && root.is_absolute() && exe == root.join("usr/bin/eighth-rank")
+}
+
 impl InstallKind {
     /// From the bundle type the bundler wrote into this program.
     pub fn from_bundle(bundle: Option<BundleType>) -> InstallKind {
@@ -91,6 +96,17 @@ impl InstallKind {
 
     /// How the running program was installed.
     pub fn current() -> InstallKind {
+        // The Snap contains our published Debian executable. Its embedded
+        // bundle type therefore describes the original file, not its updater.
+        #[cfg(target_os = "linux")]
+        if let (Ok(name), Some(root), Ok(exe)) = (
+            std::env::var("SNAP_NAME"),
+            std::env::var_os("SNAP"),
+            std::env::current_exe(),
+        ) && is_our_snap(&name, Path::new(&root), &exe)
+        {
+            return InstallKind::Snap;
+        }
         InstallKind::from_bundle(tauri::utils::platform::bundle_type())
     }
 }
@@ -209,6 +225,9 @@ pub fn install_support(
         // the system's package tools with the administrator password (pkexec,
         // else a password box piped to sudo, else sudo in a terminal). 8th
         // Rank never asks for that password: the person installs the package.
+        InstallKind::Snap => manual(
+            "The Snap Store updates this copy automatically. To update now, quit 8th Rank and use Ubuntu App Center or run sudo snap refresh eighth-rank in a terminal. If the update is still awaiting release, try again later.",
+        ),
         InstallKind::Deb => manual(
             "8th Rank was installed from its .deb package, which only your system's package manager can update (it asks for your administrator password). Download the new .deb from the release page and open it.",
         ),
