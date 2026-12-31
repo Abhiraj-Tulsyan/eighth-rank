@@ -107,6 +107,27 @@ async function awayFromGame(page: Page) {
   await goTo(page, "Games");
 }
 
+test("a game found at the start: its old move is not news, the friend's next thing is", async ({ page }) => {
+  await openApp(page, "/?online=black");
+  await expect(page.getByTestId("nav-online-your-move")).toHaveCount(1);
+  expect(await played(page, "chime")).toBe(0);
+  expect(await notices(page).count()).toBe(0);
+  await friend(page, "friendOffersDraw");
+  await says(page, "Your friend offers a draw", 1);
+});
+
+test("the notice of an offer goes with the offer: the friend left", async ({ page }) => {
+  await page.clock.install();
+  await awayFromGame(page);
+  await friend(page, "friendResigns");
+  await friend(page, "friendOffersRematch");
+  await expect(notices(page)).toHaveText(["Your friend wants a rematch"]);
+  await friend(page, "friendLeaves");
+  // Long before its four seconds are over.
+  await page.clock.runFor(500);
+  await expect(notices(page)).toHaveCount(0, { timeout: 2_000 });
+});
+
 test("a call that ends before you answer takes its notice with it", async ({ page }) => {
   await awayFromGame(page);
   await friend(page, "friendCalls");

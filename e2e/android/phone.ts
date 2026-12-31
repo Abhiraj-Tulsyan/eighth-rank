@@ -22,7 +22,9 @@ export async function open(page: Page, settings: [string, string][] = [], path =
   await page.addStyleTag({
     content: ":root { --mantine-font-family: 'Liberation Sans', sans-serif !important; }",
   });
-  await page.getByRole("button", { name: "Yes", exact: true }).click();
+  // The age question, unless `settings` have its answer.
+  if (!settings.some(([key]) => key === "play.family.v1"))
+    await page.getByRole("button", { name: "Yes", exact: true }).click();
   await expect(page.getByRole("dialog")).toHaveCount(0);
 }
 

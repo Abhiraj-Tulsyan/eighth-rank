@@ -28,6 +28,7 @@
  *   ?online=saved      a game is saved to return to: 5+3, you White, 1. e4 e5 played, your move
  *                      (kept on disk: it runs once Return is pressed)
  *   ?online=running    the same game, which Rust reconnected by itself at start (0.8.0)
+ *   ?online=black      as running, but you are Black and only 1. e4 was played: your move
  */
 import { opposite } from "chessops/util";
 import type { Color } from "@/features/game/game";
@@ -587,13 +588,15 @@ export function installOnlineMock(
       throw { kind: "online", message: "You have 10 online games. Finish or leave one first." };
   };
 
-  // A game saved to return to (after a restart): 5+3, you White, 1. e4 e5 played.
-  if (params.get("online") === "saved" || params.get("online") === "running") {
+  // A game saved to return to (after a restart): 5+3, you White, 1. e4 e5 played (or Black, 1. e4).
+  const found = params.get("online");
+  if (found === "saved" || found === "running" || found === "black") {
+    const black = found === "black";
     const start = Date.now() - 60_000;
     const g = newGameOf("", "7KQ2");
-    g.running = params.get("online") === "running";
+    g.running = found !== "saved";
     g.saved = {
-      role: "creator",
+      role: black ? "joiner" : "creator",
       setup: SETUP_5_3,
       game: 1,
       startedAt: start,
@@ -612,8 +615,8 @@ export function installOnlineMock(
           delivered: true,
           message: { type: "move", ply: 1, uci: "e7e5", thinkMs: 2_800, board: BOARD_E4_E5 },
         },
-      ],
-      seq: { creator: 1, joiner: 1 },
+      ].slice(0, black ? 1 : 2) as Entry[],
+      seq: { creator: 1, joiner: black ? 0 : 1 },
     };
     lastStamp = start + 4_000;
   }

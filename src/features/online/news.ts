@@ -4,6 +4,7 @@
  * board (#172): on a phone in OnlineAlerts.tsx, on a computer in OnlineNews.tsx.
  */
 import { useEffect } from "react";
+import { currentPosition } from "@/features/game/game";
 import { useSettingsStore } from "@/features/settings/settingsStore";
 import { playSound } from "@/features/sound/player";
 import type { GameId } from "./backend";
@@ -12,6 +13,7 @@ import { endMessage } from "./messages";
 import { onlineOverText } from "./OnlineGame";
 import {
   type Board,
+  endKey,
   inProgress,
   isFinal,
   type Session,
@@ -31,14 +33,24 @@ function offered(s: Session): "draw" | "rematch" | null {
   return offer && offer.by !== s.role ? (end ? "rematch" : "draw") : null;
 }
 
-/** The game ended by what you did yourself: you aborted it, resigned, or agreed to the friend's draw. */
+/** The game ended by what you did yourself: you aborted it, resigned, agreed to a draw, or your move ended it. */
 function endedByYou(s: Session): boolean {
-  const { end } = stampedState(s);
+  const { end, game } = stampedState(s);
   if (end?.kind === "aborted") return end.by === s.role;
   if (end?.kind !== "over") return false;
-  if (end.outcome.kind === "resignation") return end.outcome.winner !== s.you;
-  const accepted = s.log.some((e) => e.sender === s.role && e.body.type === "drawAccept");
-  return end.outcome.kind === "drawAgreed" && accepted;
+  switch (end.outcome.kind) {
+    case "resignation":
+      return end.outcome.winner !== s.you;
+    case "drawAgreed":
+      return s.log.some((e) => e.sender === s.role && e.body.type === "drawAccept");
+    // Nobody does that: yours is news to you as well.
+    case "timeout":
+    case "timeoutDraw":
+      return false;
+    // Checkmate, stalemate and the other draws by the rules: the last move made it.
+    default:
+      return currentPosition(game).turn !== s.you;
+  }
 }
 
 /** What happened on a board between two states of it. */
@@ -46,9 +58,9 @@ export function newsOf(before: Board, now: Board): News | null {
   const [old, s] = [before.session, now.session];
   if (!s) return null;
   if (!old) return before.waiting ? "joined" : null;
-  // A game found at the start of the app comes with all its moves at once: they are old.
-  if (old.log.length === 0 && s.log.length > 1) return null;
-  if (inProgress(old) && !inProgress(s) && !endedByYou(s)) return "over";
+  if (old.catchingUp) return null;
+  const over = inProgress(old) && !inProgress(s) && s.oldEnd !== endKey(stampedState(s));
+  if (over && !endedByYou(s)) return "over";
   const offer = offered(s);
   if (offer && offer !== offered(old)) return offer;
   return yourMove(now) && !yourMove(before) ? "move" : null;

@@ -44,13 +44,14 @@ export function OnlineAlerts({ playing, openPlay }: { playing: boolean; openPlay
         const onPlay = playing && boardsShown(s) && !inClass;
         // The board on the screen shows it itself. In a class only a friend who joined is told.
         if (!ready || (onPlay && s.main === key) || (inClass && news !== "joined")) return;
-        // While Play shows the boards, a move on another one has its chime already (useChime).
-        if (!onPlay || (news !== "move" && news !== "joined")) chime();
+        // While Play shows the boards, a friend who joins another one is told without a sound.
+        if (!onPlay || news !== "joined") chime();
         // A move does not take the place of an alert that says more.
         setNotice((old) =>
           old &&
           news === "move" &&
           old.kind !== "move" &&
+          old.kind !== "joined" &&
           stillTrue(old, s.boards[old.id], s.chatPopup === old.id)
             ? old
             : { id: key, kind: news },
@@ -75,11 +76,12 @@ export function OnlineAlerts({ playing, openPlay }: { playing: boolean; openPlay
       }),
     [],
   );
+  // Its time starts when it is seen: not under a call.
   useEffect(() => {
-    if (!notice) return;
+    if (!notice || call) return;
     const timer = window.setTimeout(() => setNotice(null), 4500);
     return () => window.clearTimeout(timer);
-  }, [notice]);
+  }, [notice, call]);
   const news = !call && notice && notice.kind !== "invite" && notice.kind !== "message" ? notice.kind : null;
   // You went to its board: seen, so it does not come back when you leave the board again.
   const seen = news !== null && id === shown;

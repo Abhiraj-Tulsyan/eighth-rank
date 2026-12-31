@@ -8,14 +8,18 @@ import { onTestReset } from "@/lib/resettable";
 const useClosed = create<{ games: readonly unknown[] }>(() => ({ games: [] }));
 onTestReset(() => useClosed.setState({ games: [] }));
 
-/** Whether the result window of `game` (any value that is one game's own) is closed, and closing or opening it. */
-export function useClosedResult(game: unknown): [boolean, (closed: boolean) => void] {
+/**
+ * Whether the result window of `game` (any value that is one game's own) is closed, and closing or opening
+ * it. While something new is asked in it (`asked`, a value of its own) it is open again; closed with that,
+ * it stays closed when the question goes.
+ */
+export function useClosedResult(game: unknown, asked = game): [boolean, (closed: boolean) => void] {
   return [
-    useClosed((s) => s.games.includes(game)),
+    useClosed((s) => s.games.includes(asked)),
     (closed) =>
       useClosed.setState(({ games }) => {
-        const others = games.filter((g) => g !== game).slice(-20);
-        return { games: closed ? [...others, game] : others };
+        const others = games.filter((g) => g !== game && g !== asked).slice(-20);
+        return { games: closed ? [...others, game, asked] : others };
       }),
   ];
 }

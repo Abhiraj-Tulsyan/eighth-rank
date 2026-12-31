@@ -66,6 +66,25 @@ test("online: a closed result stays closed too, Game result shows it, and an off
   expect(await result(page).count()).toBe(0);
 });
 
+test("online: a result closed with a rematch offer stays closed when the friend leaves", async ({ page }) => {
+  await open(page, [], "./?online=none");
+  await onlineGame(page);
+  await play(page, "e2", "e4");
+  await friend(page, "friendResigns");
+  // Declined: the next offer is a new one.
+  await friend(page, "friendOffersRematch");
+  await page.getByTestId("online-rematch-decline").click();
+  await friend(page, "friendOffersRematch");
+  await expect(result(page)).toContainText("wants a rematch");
+  await result(page).getByRole("button", { name: "Close" }).click();
+  await expect(result(page)).toHaveCount(0);
+  await friend(page, "friendLeaves");
+  await expect(page.getByRole("button", { name: "Voice call" })).toHaveCount(0);
+  expect(await result(page).count()).toBe(0);
+  await press(page, "Game result");
+  await expect(result(page)).toContainText("Your friend left");
+});
+
 test("the chart button never throws your analysis away without a question", async ({ page }) => {
   await page.setViewportSize({ width: 360, height: 640 });
   await open(page);
