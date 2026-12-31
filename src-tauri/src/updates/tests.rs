@@ -45,6 +45,26 @@ fn installers_and_packages_map_to_install_kinds() {
     }
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn a_snap_uses_the_store_even_when_the_original_package_was_a_deb() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("eighth-rank").join("2");
+    let exe = root.join("usr/bin/eighth-rank");
+    assert!(is_our_snap("eighth-rank", &root, &exe));
+    assert!(!is_our_snap("other", &root, &exe));
+    assert!(!is_our_snap(
+        "eighth-rank",
+        &root,
+        &dir.path().join("eighth-rank")
+    ));
+    let support = install_support(InstallKind::Snap, &exe, None, Place::WRITABLE);
+    assert!(!support.can_install);
+    let reason = support.reason.unwrap();
+    assert!(reason.contains("snap refresh eighth-rank"));
+    assert!(!reason.contains(".deb"));
+}
+
 #[test]
 fn windows_installs_update_themselves() {
     for kind in [InstallKind::WindowsSetup, InstallKind::WindowsMsi] {

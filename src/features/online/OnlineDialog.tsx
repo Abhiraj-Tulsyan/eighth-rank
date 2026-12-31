@@ -2,7 +2,7 @@ import { Alert, Button, Group, Loader, Modal, SegmentedControl, Stack, Text } fr
 import { IconDownload, IconRefresh } from "@tabler/icons-react";
 import { useNavigate } from "@tanstack/react-router";
 import { useEffect } from "react";
-import { ExternalLink } from "@/app/ExternalLink";
+import { ManualUpdateLink } from "@/features/updates/ManualUpdateLink";
 import { useUpdateStore } from "@/features/updates/updateStore";
 import { allowed, lockedMessage, useFamily } from "@/lib/family";
 import { CreateGame } from "./CreateGame";
@@ -27,9 +27,7 @@ function Refused() {
       {update && !update.install.canInstall && (
         <Stack gap={4}>
           <Text size="sm">{update.install.reason}</Text>
-          <div>
-            <ExternalLink url={update.releaseUrl}>Open the page of version {update.version}</ExternalLink>
-          </div>
+          <ManualUpdateLink update={update} />
         </Stack>
       )}
       <Group justify="flex-end">

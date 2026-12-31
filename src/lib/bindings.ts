@@ -1441,6 +1441,8 @@ export type InstallKind =
 "macApp" | 
 /**  Linux, the `.AppImage`. */
 "appImage" | 
+/**  Linux, installed and refreshed by snapd. */
+"snap" | 
 /**  Linux, the `.deb` package. */
 "deb" | 
 /**  Linux, the `.rpm` package. */

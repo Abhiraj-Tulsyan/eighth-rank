@@ -1,0 +1,64 @@
+name: Package 8th Rank for Ubuntu
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - packaging/snap/**
+      - .github/workflows/snap.yml
+
+permissions:
+  contents: read
+  attestations: read
+concurrency:
+  group: snap-8th-rank
+  cancel-in-progress: false
+
+jobs:
+  package:
+    if: github.repository == 'Abhiraj-Tulsyan/eighth-rank' && !github.event.release.prerelease
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Check release selection and package metadata
+        run: python3 packaging/snap/test-release.py
+      - name: Check the published release, its checksum and signing workflow
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          set -euo pipefail
+          mkdir verified
+          gh api "repos/$GITHUB_REPOSITORY/releases/latest" >verified/latest.json
+          tag=$(jq -er .tag_name verified/latest.json)
+          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          [[ -z "$EVENT_TAG" || "$EVENT_TAG" = "$tag" ]]
+          commit=$(gh api "repos/$GITHUB_REPOSITORY/commits/$tag" --jq .sha)
+          [[ -z "$EVENT_TAG" || "$GITHUB_SHA" = "$commit" ]]
+          deb="8th.Rank_${tag#v}_amd64.deb"
+          gh release download "$tag" --repo "$GITHUB_REPOSITORY" --dir verified -p "$deb" -p SHA256SUMS.txt
+          gh attestation verify "verified/$deb" --repo "$GITHUB_REPOSITORY" \
+            --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yml" \
+            --source-ref "refs/tags/$tag" --source-digest "$commit"
+          python3 packaging/snap/prepare-release.py "$tag" verified snap-project
+      - uses: canonical/action-build@3bdaa03e1ba6bf59a65f84a751d943d549a54e79 # v1
+        id: build
+        with:
+          path: snap-project
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: eighth-rank-snap-amd64
+          path: ${{ steps.build.outputs.snap }}
+          if-no-files-found: error
+          retention-days: 14
+      - name: Upload for store review only when enabled on a full release
+        if: github.event_name == 'release' && github.event.action == 'published' && vars.SNAP_REVIEW_UPLOAD == 'true'
+        uses: canonical/action-publish@214b86e5ca036ead1668c79afb81e550e6c54d40 # v1
+        env:
+          SNAPCRAFT_STORE_CREDENTIALS: ${{ secrets.SNAPCRAFT_STORE_CREDENTIALS }}
+        with:
+          snap: ${{ steps.build.outputs.snap }}

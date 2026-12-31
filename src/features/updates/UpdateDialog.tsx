@@ -14,17 +14,18 @@
  * Settings → Updates it is not needed:
  * the same update is on screen there.
  */
+
 import { Alert, Button, Group, Modal, Stack, Text } from "@mantine/core";
 import { IconAlertTriangle, IconDownload } from "@tabler/icons-react";
 import { useNavigate, useRouterState } from "@tanstack/react-router";
 import { useEffect } from "react";
-import { ExternalLink } from "@/app/ExternalLink";
 import { useVoiceOfferStore } from "@/features/blindfold/VoiceOffer";
 import { useErrorReportStore } from "@/features/errors/errorReportStore";
 import { outcomeOf } from "@/features/game/game";
 import { useGameStore } from "@/features/game/gameStore";
 import { useReviewStore } from "@/features/myPuzzles/reviewStore";
 import { useNameAskStore } from "@/features/settings/NameAsk";
+import { ManualUpdateLink } from "./ManualUpdateLink";
 import { INSTALL_SAFETY, ReleaseNotes } from "./UpdateSection";
 import { useGoingOn } from "./unsaved";
 import { useUpdateStore } from "./updateStore";
@@ -132,9 +133,7 @@ export function UpdateDialog() {
             <Text size="sm" data-testid="update-dialog-manual">
               {reason}
             </Text>
-            <div>
-              <ExternalLink url={dialog.releaseUrl}>Open the page of version {dialog.version}</ExternalLink>
-            </div>
+            <ManualUpdateLink update={dialog} />
           </Stack>
         )}
         <Group justify="flex-end" gap="sm">

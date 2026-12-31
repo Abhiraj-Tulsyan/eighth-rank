@@ -1,0 +1,47 @@
+name: eighth-rank
+base: core24
+version: "1.0.1"
+title: 8th Rank
+icon: icon.png
+summary: Play chess offline, solve puzzles and analyse your games
+description: |
+  8th Rank is a free, open-source chess trainer. Play against Stockfish
+  or Maia, learn the rules step by step and review your finished games.
+  You can practise offline without an account, ads or a subscription.
+
+  - Learn openings, tactics and endgames.
+  - Solve over 250,000 chess puzzles.
+  - Try other moves on the analysis board and see what changes.
+  - Play a friend online or join a live chess class.
+
+  The Snap Store updates this installation. If the app suggests a DEB
+  download, close the app and update it in Ubuntu App Center instead.
+
+  Source code and licences for 8th Rank, Stockfish and Maia
+  https://github.com/Abhiraj-Tulsyan/eighth-rank/releases/tag/v1.0.1
+grade: stable
+confinement: strict
+license: GPL-3.0-or-later
+website: https://8thrank.app
+source-code: https://github.com/Abhiraj-Tulsyan/eighth-rank
+issues: https://github.com/Abhiraj-Tulsyan/eighth-rank/issues
+platforms:
+  amd64:
+apps:
+  eighth-rank:
+    command: bin/start
+    extensions: [gnome]
+    desktop: usr/share/applications/eighth-rank.desktop
+    plugs: [network, audio-playback, audio-record]
+parts:
+  eighth-rank:
+    plugin: dump
+    source: https://github.com/Abhiraj-Tulsyan/eighth-rank/releases/download/v1.0.1/8th.Rank_1.0.1_amd64.deb
+    source-type: deb
+    source-checksum: sha256/7b4a9beff9db89a0b1887359707e53167cd21cd6ec4f1f827357a3c32449e8b5
+    override-build: |
+      craftctl default
+      cd "$CRAFT_PART_INSTALL"
+      install -Dm755 "$CRAFT_PROJECT_DIR/start" bin/start
+      mv "usr/share/applications/8th Rank.desktop" usr/share/applications/eighth-rank.desktop
+      sed -i 's|^Icon=.*|Icon=${SNAP}/usr/share/icons/hicolor/128x128/apps/eighth-rank.png|' usr/share/applications/eighth-rank.desktop
