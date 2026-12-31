@@ -37,7 +37,7 @@ export const usePhoneUpdate = create<{ step: Step | null; hidden: boolean }>()((
   hidden: false,
 }));
 
-/** Android's part has begun with these, so this copy is not from Google Play (android.rs). */
+/** Android's part has begun with these, so this is a direct copy (android.rs). */
 const REASONS: Record<string, string> = {
   network: "The download stopped. Check your connection.",
   space: "There is not enough free space on this phone for the update.",
@@ -66,7 +66,7 @@ onTestReset(() => {
   lastRun = 0;
   usePhoneUpdate.setState({ step: null, hidden: false });
 });
-/** Update, from Settings, Online and Sessions. Google Play copies get their page, others the APK from GitHub. */
+/** Update, from Settings, Online and Sessions. Managed builds open their store page. Direct builds get the APK from GitHub. */
 export async function updatePhone() {
   // One that Android still installs, its window closed: only the new one is watched from here on.
   if (usePhoneUpdate.getState().hidden) cancel();

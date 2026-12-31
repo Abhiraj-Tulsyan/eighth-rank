@@ -1,5 +1,5 @@
 //! The mobile app uses the desktop release manifest to decide if it can go online.
-//! Google Play only controls delivery, which may be staged or absent on APK installs.
+//! The store or GitHub delivers updates to its own installations.
 
 use crate::error::{CommandError, ErrorKind};
 use semver::Version;
@@ -76,14 +76,16 @@ pub(crate) fn require_current(
 /// How this copy gets the new version. No address comes from the release manifest or the webview.
 #[derive(Debug, PartialEq)]
 pub(crate) enum Update {
-    /// Google Play installed it: its page updates it.
+    /// The store that distributes this build handles its updates.
     Page(&'static str),
     /// Android installs this file over the app.
     Apk(String),
 }
 
 pub(crate) fn update_from(installer: &str, latest: &Version) -> Update {
-    if installer == "com.android.vending" {
+    if installer == "distribution:fdroid" {
+        Update::Page("https://f-droid.org/packages/org.eighthrank.chess/")
+    } else if installer == "com.android.vending" {
         Update::Page(PLAY)
     } else {
         Update::Apk(format!(
@@ -133,6 +135,14 @@ mod tests {
             let latest = fetch("200 OK", &format!(r#"{{"version":"{tag}"}}"#)).unwrap();
             assert_eq!(update_available(&Version::new(0, 9, 2), &latest), expected);
         }
+    }
+
+    #[test]
+    fn fdroid_builds_open_the_package_instead_of_installing_the_github_apk() {
+        assert_eq!(
+            update_from("distribution:fdroid", &Version::new(1, 0, 2)),
+            Update::Page("https://f-droid.org/packages/org.eighthrank.chess/")
+        );
     }
 
     #[test]

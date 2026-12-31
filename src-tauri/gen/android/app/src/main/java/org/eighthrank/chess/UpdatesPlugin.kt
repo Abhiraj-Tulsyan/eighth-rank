@@ -71,7 +71,8 @@ class UpdatesPlugin(private val host: Activity) : Plugin(host) {
 
     @Command
     fun installer(invoke: Invoke) {
-        // The Google Play bundle knows no other way, however it came to this phone.
+        // A managed build keeps its delivery route even after a restore or a sideload.
+        if (BuildConfig.FDROID) return invoke.resolveObject("distribution:fdroid")
         if (!BuildConfig.SELF_UPDATE) return invoke.resolveObject("com.android.vending")
         val manager = host.packageManager
         val source = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {

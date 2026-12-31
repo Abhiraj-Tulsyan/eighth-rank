@@ -121,12 +121,18 @@ jobs:
       - name: Build unsigned release packages and compare both supported architectures
         run: |
           node scripts/retry-rate-limited.mjs -- pnpm tauri android build --apk --aab --target aarch64 x86_64 --ci
+          # Both APKs use the same Gradle output. Preserve the direct APK and
+          # the Play bundle while building the store-only APK from this checkout.
+          apk="$OUTPUT/apk/universal/release/app-universal-release-unsigned.apk"
+          cp "$apk" "$RUNNER_TEMP/direct.apk"
+          cp "$OUTPUT/bundle/universalRelease/app-universal-release.aab" "$RUNNER_TEMP/play.aab"
+          ORG_GRADLE_PROJECT_eighthRankFdroid=true node scripts/retry-rate-limited.mjs -- \
+            pnpm tauri android build --apk --target aarch64 x86_64 --ci
           jar="$RUNNER_TEMP/bundletool.jar"
           curl -fsSL --retry 3 https://github.com/google/bundletool/releases/download/1.18.3/bundletool-all-1.18.3.jar -o "$jar"
           echo "a099cfa1543f55593bc2ed16a70a7c67fe54b1747bb7301f37fdfd6d91028e29  $jar" | sha256sum -c -
           python3 scripts/check-android.py --packages \
-            "$OUTPUT/apk/universal/release/app-universal-release-unsigned.apk" \
-            "$OUTPUT/bundle/universalRelease/app-universal-release.aab" "$jar" | tee "$RUNNER_TEMP/verified.txt"
+            "$RUNNER_TEMP/direct.apk" "$RUNNER_TEMP/play.aab" "$jar" --fdroid "$apk" | tee "$RUNNER_TEMP/verified.txt"
           git rev-parse HEAD >> "$RUNNER_TEMP/verified.txt"
         shell: bash
       # The emulators cannot run the static ARM program and run the x86-64 one

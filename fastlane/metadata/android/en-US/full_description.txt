@@ -1,0 +1,11 @@
+Learn how the pieces move, solve puzzles and play at your own pace. 8th Rank runs on your device without ads or a subscription.
+
+• Play against Stockfish or Maia.
+• Learn the rules with interactive exercises.
+• Practise openings, puzzles and endgames offline.
+• Review a finished game and try different moves on the analysis board.
+• Play a friend online or join a live class with a code.
+
+Online games and classes need an internet connection. A parent can manage communication for younger players. Offline practice works without signing in.
+
+8th Rank and Stockfish use the GPLv3 licence. Maia uses AGPLv3. Source archives are available at https://github.com/Abhiraj-Tulsyan/eighth-rank/releases

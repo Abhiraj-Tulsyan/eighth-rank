@@ -1,0 +1,1 @@
+Learn chess offline, play Stockfish and review your games
