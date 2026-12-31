@@ -39,6 +39,8 @@ if (!existsSync(engine)) fail(`bundled engine not found next to the app: ${engin
 const scratch = mkdtempSync(join(tmpdir(), "eighth-rank-smoke-"));
 const { env: appEnv, database } = appEnvironment(scratch, platform);
 let failed = false;
+/** Every copy of the app started here. */
+const copies = [];
 
 function fail(message) {
   console.error(`✖ ${message}`);
@@ -61,6 +63,7 @@ function run(patterns) {
     const started = Date.now();
     const seconds = () => `${((Date.now() - started) / 1000).toFixed(1)} s`;
     const child = spawn(app, [], { env: { ...process.env, ...appEnv }, stdio: ["ignore", "pipe", "pipe"] });
+    copies.push(child);
     let output = "";
     const took = [];
     const pending = new Set(patterns);
@@ -102,10 +105,8 @@ async function within(ms, check) {
   }
 }
 
-const exited = (child) =>
-  child.exitCode !== null || child.signalCode !== null
-    ? Promise.resolve()
-    : new Promise((r) => child.once("exit", r));
+const running = (child) => child.exitCode === null && child.signalCode === null;
+const exited = (child) => (running(child) ? new Promise((r) => child.once("exit", r)) : Promise.resolve());
 
 /** Kills the app at once, as a crash would, and waits until it has gone. */
 async function crash(child) {
@@ -190,6 +191,8 @@ try {
   failed = true;
   console.error(`✖ ${err.message}`);
 } finally {
+  // A step that failed leaves its copies of the app open. Each takes its Stockfish with it (step 2).
+  await Promise.all(copies.filter(running).map(crash));
   // Windows can hold a file a moment after its program ended: retry, and never fail the test on it.
   try {
     rmSync(scratch, { recursive: true, force: true, maxRetries: 10, retryDelay: 500 });
