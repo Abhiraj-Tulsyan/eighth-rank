@@ -51,6 +51,7 @@ details are in the [CHANGELOG](../CHANGELOG.md).
 | **0.9.7** | The engine fits each device: threads and memory for the computer or phone it runs on, and a time limit on every analysis search. On a computer, analysis starts at depth 15. |
 | **0.9.8** | The engine starts quickly again on a busy computer. |
 | **0.9.9** | **Maia**, a computer opponent that plays like people, from 600 to 2600. The Android app from GitHub updates itself. Saved games, updates and online results are safer. |
+| **1.0.1** | The coach gives a reason for more mistakes, with the moves that show it. Computer levels in order, each stronger than the one below. Notices of online games on every page. Back works on Android. Analysis asks before your moves are lost. |
 
 ## Next
 

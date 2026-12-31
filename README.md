@@ -127,8 +127,8 @@ Talk in Settings. [Android installation and build guide](docs/android.md).
 - **Move feedback:** your moves are marked Best ★, Excellent !, Good ✓, Inaccuracy ?!, Mistake ?
   or Blunder ??, by how much they change your winning chances.
 - **A coach in plain words:** after a mistake, one sentence says why ("Your knight on f6 can be
-  taken for free. Bxf6 wins it.", "After g4, Black can checkmate with Qh4#."), worked out by exact
-  chess logic and checked against the engine, not guessed.
+  taken for free. Bxf6 wins it.", "White can now win your bishop on g4: 9. Nxf6+ Qxf6 10. Qxg4."),
+  worked out by exact chess logic and checked against the engine, not guessed.
 - **Safety view** (one click, next to the board): your pieces that can be taken for free are
   marked, and the opponent's threats are drawn as arrows.
 - **Your games, kept:** every game is saved automatically, an unfinished game resumes when you

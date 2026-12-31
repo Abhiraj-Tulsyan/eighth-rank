@@ -4,7 +4,7 @@ All notable changes are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org).
 
-## [Unreleased]
+## [1.0.1] — 2026-12-31
 
 ### Changed
 
@@ -38,7 +38,8 @@ All notable changes are listed here. The format follows
   8th Rank says why, and an update that only waits for a restart is not downloaded again.
 - On Android, Cancel stops an update until the last moment, and an update that was cut off leaves
   nothing on the phone.
-- On Android, an update that installs after you closed its window waits again when a game begins.
+- On Android, an update no longer closes 8th Rank in the middle of a game after you closed the
+  update's window.
 - The board: the numbers 8, 6, 4 and 2 can be read, and in a small window every letter stands under
   its own file.
 - Promotion with the keyboard: Enter takes the queen, and the arrow keys go to the other pieces.
