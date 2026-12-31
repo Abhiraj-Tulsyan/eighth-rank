@@ -337,10 +337,10 @@ function NewBoard({ compact = false }: { compact?: boolean }) {
 }
 
 /**
- * A soft chime when the friend moves on a board that is not the main one (the
- * main board plays its own move sounds). One move at a time: a board catching
- * up on several (it reconnected) is quiet, and so are the old moves of a game
- * found at the start.
+ * On a computer: a soft chime when the friend moves on a board that is not the
+ * main one (the main board plays its own move sounds). One move at a time: a
+ * board catching up on several (it reconnected) is quiet, and so are the old
+ * moves of a game found at the start. On a phone OnlineAlerts.tsx has the chime.
  */
 function useChime(): void {
   useEffect(() => {
@@ -424,7 +424,6 @@ export function PhoneBoards({ children }: { children?: ReactNode }) {
   const [renaming, setRenaming] = useState(false);
   const { boards, main, order, show } = useOnlineStore();
   const calls = useCallStore((s) => s.calls);
-  useChime();
   if (!main || !boards[main]) return null;
   const current = boards[main];
   const multiple = order.length > 1;

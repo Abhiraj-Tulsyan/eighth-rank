@@ -83,6 +83,15 @@ export function OnlineNews({ pathname }: { pathname: string }) {
       [onScreen, notice],
     ),
   );
+  // An offer that is no longer open (answered, or the friend left) takes its notice with it.
+  useEffect(
+    () =>
+      useOnlineStore.subscribe(({ boards }) => {
+        for (const [id, { news }] of notices.current)
+          if (news !== "call" && !(boards[id] && stillNews(news, boards[id]))) hide(id);
+      }),
+    [hide],
+  );
   useEffect(() => {
     if (!call || !caller) return;
     notice(call, `${caller} is calling`, "call");

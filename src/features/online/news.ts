@@ -4,6 +4,7 @@
  * board (#172): on a phone in OnlineAlerts.tsx, on a computer in OnlineNews.tsx.
  */
 import { useEffect } from "react";
+import { currentPosition } from "@/features/game/game";
 import { useSettingsStore } from "@/features/settings/settingsStore";
 import { playSound } from "@/features/sound/player";
 import type { GameId } from "./backend";
@@ -32,14 +33,24 @@ function offered(s: Session): "draw" | "rematch" | null {
   return offer && offer.by !== s.role ? (end ? "rematch" : "draw") : null;
 }
 
-/** The game ended by what you did yourself: you aborted it, resigned, or agreed to the friend's draw. */
+/** The game ended by what you did yourself: you aborted it, resigned, agreed to a draw, or your move ended it. */
 function endedByYou(s: Session): boolean {
-  const { end } = stampedState(s);
+  const { end, game } = stampedState(s);
   if (end?.kind === "aborted") return end.by === s.role;
   if (end?.kind !== "over") return false;
-  if (end.outcome.kind === "resignation") return end.outcome.winner !== s.you;
-  const accepted = s.log.some((e) => e.sender === s.role && e.body.type === "drawAccept");
-  return end.outcome.kind === "drawAgreed" && accepted;
+  switch (end.outcome.kind) {
+    case "resignation":
+      return end.outcome.winner !== s.you;
+    case "drawAgreed":
+      return s.log.some((e) => e.sender === s.role && e.body.type === "drawAccept");
+    // Nobody does that: yours is news to you as well.
+    case "timeout":
+    case "timeoutDraw":
+      return false;
+    // Checkmate, stalemate and the other draws by the rules: the last move made it.
+    default:
+      return currentPosition(game).turn !== s.you;
+  }
 }
 
 /** What happened on a board between two states of it. */

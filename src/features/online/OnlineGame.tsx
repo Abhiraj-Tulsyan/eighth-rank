@@ -546,8 +546,10 @@ export function OnlineGameView({
   );
   const invited = !!rematch.offer && rematch.offer.by !== session.role;
   // Each game of the room has its own result. On a phone an offered rematch is asked there: it opens again.
+  const result = `${id} ${session.game} ${game.moves.length}`;
   const [resultClosed, closeResult] = useClosedResult(
-    `${id} ${session.game} ${game.moves.length}${phone && invited ? " rematch" : ""}`,
+    result,
+    phone && invited ? `${result} rematch` : result,
   );
   const card =
     over && shown.live && !resultClosed ? (

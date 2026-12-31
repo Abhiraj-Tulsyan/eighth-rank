@@ -2011,6 +2011,21 @@ describe("the small boards (docs/online-multi-game-plan.md §15)", () => {
     await waitFor(() => expect(screen.queryByText("Your move against your friend")).toBeNull());
   });
 
+  it("on another page: the notice of a rematch goes when the friend leaves", async () => {
+    const { router } = await openApp();
+    await startGame();
+    await move("e2", "e4");
+    await act(async () => router.navigate({ to: "/games" }));
+    await friendDoes(() => hooks.friendResigns());
+    await friendDoes(() => hooks.friendOffersRematch());
+    expect(await screen.findByText("Your friend wants a rematch")).toBeInTheDocument();
+    await friendDoes(() => hooks.friendLeaves());
+    // Long before its four seconds are over.
+    await waitFor(() => expect(screen.queryByText("Your friend wants a rematch")).toBeNull(), {
+      timeout: 2_000,
+    });
+  });
+
   it("phone turn shortcuts stay until played, open the right board and skip finished games", async () => {
     await openApp();
     await startGame("white");

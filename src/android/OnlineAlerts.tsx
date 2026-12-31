@@ -44,8 +44,8 @@ export function OnlineAlerts({ playing, openPlay }: { playing: boolean; openPlay
         const onPlay = playing && boardsShown(s) && !inClass;
         // The board on the screen shows it itself. In a class only a friend who joined is told.
         if (!ready || (onPlay && s.main === key) || (inClass && news !== "joined")) return;
-        // While Play shows the boards, a move on another one has its chime already (useChime).
-        if (!onPlay || (news !== "move" && news !== "joined")) chime();
+        // While Play shows the boards, a friend who joins another one is told without a sound.
+        if (!onPlay || news !== "joined") chime();
         // A move does not take the place of an alert that says more.
         setNotice((old) =>
           old &&

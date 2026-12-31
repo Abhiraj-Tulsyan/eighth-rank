@@ -174,3 +174,22 @@ test("two boards: each thing is said once, also with one board on the screen; no
   await friend(page, "friendOffersDraw");
   await says(page, "Your friend offers a drawBoard 1", 0);
 });
+
+test("on Play, a checkmate on the board that is not shown is heard once", async ({ page }) => {
+  await open(page, [], "./?online=none");
+  await onlineGame(page);
+  await play(page, "f2", "f3");
+  await friend(page, "friendMove", "e7e5");
+  await marked(page);
+  await play(page, "g2", "g4");
+  await press(page, "Add board");
+  const dialog = box(page, "Play a friend online");
+  await dialog.getByText("Black", { exact: true }).click();
+  await dialog.getByRole("button", { name: "Create game" }).click();
+  await expect(dialog.getByTestId("online-code-text")).toBeVisible();
+  await friend(page, "friendJoins");
+  await expect(dialog).toHaveCount(0);
+  await friend(page, "select", 1);
+  await friend(page, "friendMove", "d8h4");
+  await says(page, "Your friend won. Checkmate · 0-1Board 1", 1);
+});

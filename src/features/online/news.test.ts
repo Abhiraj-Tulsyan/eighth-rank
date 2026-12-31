@@ -152,6 +152,26 @@ it("a code that waited is told when the friend joins; the moves of a game found 
   expect(newsOf({ ...now, session: { ...session, log: session.log.slice(0, -1) } }, now)).toBe("move");
 });
 
+it("an end your own move made is no news, the friend's is: checkmate, a draw by the rules", async () => {
+  const mate = ["f2f3", "e7e5", "g2g4", "d8h4"];
+  // The third time the same position is on the board, by Black's move.
+  const repeated = ["g1f3", "g8f6", "f3g1", "f6g8", "g1f3", "g8f6", "f3g1", "f6g8"];
+  for (const [moves, end] of [
+    [mate, /^Your friend won\. Checkmate/],
+    [repeated, /^Draw\. .*repetition/i],
+  ] as const)
+    for (const color of ["black", "white"] as const) {
+      await start(color);
+      for (const [ply, uci] of moves.entries()) {
+        told = [];
+        if ((ply % 2 === 0) === (color === "white")) await you(uci.slice(0, 2), uci.slice(2));
+        else await after(() => hooks.friendMove(uci));
+      }
+      expect(stampedState(board().session as Session).end?.kind).toBe("over");
+      expect(told).toEqual(color === "black" ? [] : [expect.stringMatching(end)]);
+    }
+});
+
 // What Rust itself sends of a game, event by event (session.rs, `restore` and `emit_log`).
 const ID = "1".repeat(32);
 const T0 = 1_000_000;
