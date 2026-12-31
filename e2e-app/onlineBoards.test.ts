@@ -858,6 +858,36 @@ describe.runIf(ONLINE)("several boards between real apps", () => {
     for (const seat of [A, B]) expect((await boardIds(seat)).map((g) => g.name)).toEqual([one, two, three]);
   }, 180_000);
 
+  it("a single real click creates a game when the dialog moves between press and release", async () => {
+    online = await startOnline();
+    const { A, B } = online;
+    // On CI the same button moved down 29 px after pointerdown. A release at
+    // the old coordinates hit the surrounding stack and the dialog stayed open.
+    await A.app.execute(() => {
+      const events: string[] = [];
+      const record = (event: Event) => {
+        const button =
+          event.target instanceof Element && event.target.closest('[data-testid="online-create"]');
+        if (!button) return;
+        events.push(event.isTrusted ? event.type : "synthetic");
+        if (event.type === "pointerdown") {
+          const dialog = button.closest<HTMLElement>('[role="dialog"]');
+          const top = button.getBoundingClientRect().top;
+          if (dialog) dialog.style.translate = "0 29px";
+          events.push(`moved ${Math.round(button.getBoundingClientRect().top - top)} px`);
+        }
+      };
+      for (const type of ["pointerdown", "pointerup", "click"]) document.addEventListener(type, record, true);
+      Object.assign(window, { createEvents: events });
+    });
+
+    const name = await startBoard(A, B);
+    expect(await A.app.execute(() => (window as unknown as { createEvents: string[] }).createEvents)).toEqual(
+      ["pointerdown", "moved 29 px", "pointerup", "click"],
+    );
+    for (const seat of [A, B]) expect((await boardIds(seat)).map((g) => g.name)).toEqual([name]);
+  }, 120_000);
+
   it("E9: with ten boards, Add board is greyed out, saying why; the ten keep playing", async () => {
     online = await startOnline();
     const { A, B } = online;

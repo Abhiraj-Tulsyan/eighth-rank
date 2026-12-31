@@ -373,7 +373,17 @@ async function clickCreate(app: App): Promise<void> {
         },
       );
     });
-  await app.elementClick(button.elementId);
+  // Even a still button moved 29 px between pointerdown and pointerup on CI.
+  // Keep one press, then aim at the same element again before releasing it.
+  // A second click could create a second game.
+  const pointer = { id: "create" };
+  try {
+    await app.action("pointer", pointer).move({ origin: button, duration: 0 }).down().perform(true);
+    await waitUntilStill(app, button, "Create game while pressed");
+    await app.action("pointer", pointer).move({ origin: button, duration: 0 }).up().perform(true);
+  } finally {
+    await app.releaseActions();
+  }
   // The form goes away before the relay is asked for a code.
   try {
     await app.waitUntil(() => app.execute(() => !document.querySelector('[data-testid="online-create"]')), {
