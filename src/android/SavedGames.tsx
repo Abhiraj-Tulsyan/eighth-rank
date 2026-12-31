@@ -67,7 +67,10 @@ export function SavedGames({
   const [notice, setNotice] = useState("");
   const [rows, setRows] = useState<Summary[]>([]);
   const [more, setMore] = useState(true);
-  const [busy, setBusy] = useState(true);
+  const [reading, setReading] = useState(true);
+  /** What was asked of a game and is not done yet (each its own object). The list can be read meanwhile. */
+  const [task, setTask] = useState<object | null>(null);
+  const busy = reading || task !== null;
   const [error, setError] = useState(false);
   /** The part of the list to read: at once when it is set, also to the same part. */
   const [page, setPage] = useState(() => pageFrom(0));
@@ -82,7 +85,7 @@ export function SavedGames({
   }
   useEffect(() => {
     // Let the last move or result reach the database before offering Continue or Delete.
-    setBusy(true);
+    setReading(true);
     if (saving) return;
     let active = true;
     setError(false);
@@ -99,7 +102,7 @@ export function SavedGames({
             if (active) setError(true);
           })
           .finally(() => {
-            if (active) setBusy(false);
+            if (active) setReading(false);
           }),
       search ? 160 : 0,
     );
@@ -109,18 +112,27 @@ export function SavedGames({
     };
   }, [page, search, saving, opponent]);
   function resetList() {
+    // The game chosen in the list before this one is not wanted any more.
+    stopOpening();
+    setTask(null);
     setPage(pageFrom(0));
     setRows([]);
     setNotice("");
   }
+  /** Until the function it gives is called, the games cannot be touched. */
+  function begin() {
+    const mine = {};
+    setTask(mine);
+    return () => setTask((now) => (now === mine ? null : now));
+  }
   async function open(id: string, analyse = false) {
-    setBusy(true);
+    const done = begin();
     try {
       const row = rows.find((g) => g.id === id);
       // An online game, or one from Chess.com, is analysed here (never continued).
       if (analyse || row?.online || row?.source) {
         const loaded = await readSavedGame(id);
-        setBusy(false);
+        done();
         if (loaded)
           replaceAnalysis(() => {
             loadInAnalysis(loaded.game, loaded.game.moves.length, loaded.playerColor);
@@ -128,10 +140,10 @@ export function SavedGames({
           });
         return;
       }
-      if (!(await openSavedGame(id))) return setBusy(false);
-      onOpen();
+      if (await openSavedGame(id)) onOpen();
+      else done();
     } catch {
-      setBusy(false);
+      done();
       setError(true);
     }
   }
@@ -139,7 +151,7 @@ export function SavedGames({
     if (kind === "delete" && boardOpen) return;
     setSelected(null);
     setConfirm(false);
-    setBusy(true);
+    const done = begin();
     setError(false);
     try {
       if (kind === "delete") {
@@ -161,7 +173,7 @@ export function SavedGames({
     } catch {
       setError(true);
     } finally {
-      setBusy(false);
+      done();
     }
   }
   return (
