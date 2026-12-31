@@ -23,6 +23,7 @@ import {
   greenArrows,
   openApp,
   squaresMarked,
+  unreachableUnderNotice,
 } from "./helpers";
 
 const panel = (page: Page) => page.getByTestId("session-panel");
@@ -1011,11 +1012,7 @@ test("the buttons beside a notice can be pressed while it shows", async ({ page 
     active: true,
     closed: false,
   } as const);
-  await expect(page.getByRole("alert")).toBeVisible();
-  // `trial`: would the press reach the button?
-  await page.getByRole("button", { name: "Leave session" }).click({ trial: true, timeout: 1000 });
-  await page.getByTestId("chat-open-group").click({ timeout: 1000 });
-  await expect(page.getByRole("alert")).toBeVisible();
+  expect(await unreachableUnderNotice(page, ["session-end", "chat-open-group"])).toEqual([]);
 });
 
 test("alerts a student once for each teacher action and opens published results", async ({ page }) => {

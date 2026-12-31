@@ -1,4 +1,5 @@
 import { expect, type Locator, test } from "@playwright/test";
+import { unreachableUnderNotice } from "../helpers";
 import { open } from "./phone";
 
 const box = async (part: Locator) => {
@@ -57,8 +58,8 @@ for (const [width, height] of [
     await clear("New puzzle. Find the best move. Hints are available below your board.");
     await expect(page.getByTestId("round-hint")).toBeInViewport({ ratio: 1 });
     // The notice is still there, and what it lies over can be pressed.
-    await page.getByTestId("chat-open-group").click({ timeout: 1000 });
-    await expect(page.getByRole("alert")).not.toHaveCount(0);
+    expect(await unreachableUnderNotice(page, ["chat-open-group"])).toEqual([]);
+    await page.getByTestId("chat-open-group").click();
     await expect(page.getByRole("dialog", { name: "Group chat" })).toHaveCSS("opacity", "1");
     await puzzle(2);
     await clear("New puzzle. Find the best move.", page.getByPlaceholder("Message the group"));

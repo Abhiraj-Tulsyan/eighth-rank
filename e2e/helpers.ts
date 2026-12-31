@@ -371,3 +371,23 @@ export async function likeliestDraws(page: Page): Promise<void> {
     Math.random = () => ++n * 1e-9;
   });
 }
+
+/**
+ * The test ids whose middle a press would not reach while a notice shows. The page is read in one go,
+ * at the moment there is a notice: a notice goes by itself, and a slow machine may need a second for a click.
+ */
+export async function unreachableUnderNotice(page: Page, testIds: string[]): Promise<string[]> {
+  const seen = await page.waitForFunction((ids) => {
+    if (!document.querySelector('[role="alert"]')) return null;
+    return {
+      unreachable: ids.filter((id) => {
+        const button = document.querySelector(`[data-testid="${id}"]`);
+        const box = button?.getBoundingClientRect();
+        return (
+          !box || !button?.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2))
+        );
+      }),
+    };
+  }, testIds);
+  return ((await seen.jsonValue()) as { unreachable: string[] }).unreachable;
+}
