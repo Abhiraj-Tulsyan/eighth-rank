@@ -74,6 +74,7 @@ export function OnlineDialog({ phone = false, onUpdate }: { phone?: boolean; onU
   const gate = useOnlineStore((s) => s.gate);
   const tab = useOnlineStore((s) => s.tab);
   const setTab = useOnlineStore((s) => s.setTab);
+  const starting = useOnlineStore((s) => s.join.step === "starting");
   const busy = useOnlineStore((s) => s.create.step !== "form" || s.join.step !== "form");
   // The gate's answer is the newest one about updates when it comes, whatever is pressed then (a phone
   // has its own). Only then: the page may be opened again much later, with the old answer still there.
@@ -91,6 +92,7 @@ export function OnlineDialog({ phone = false, onUpdate }: { phone?: boolean; onU
       opened={opened}
       onClose={close}
       closeOnClickOutside={false}
+      withCloseButton={!starting}
       centered
       size="md"
       title={<Text fw={600}>Play a friend online</Text>}

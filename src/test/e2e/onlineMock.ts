@@ -74,6 +74,9 @@ export interface OnlineHooks {
   nextJoin(outcome: JoinOutcome): void;
   /** The setup the next invitation shows (default 5+3, you Black). */
   invite(minutes: number, increment: number, you: Color): void;
+  /** The next Join is accepted, but its game starts only at `releaseStart` (a slow phone). */
+  holdStart(): void;
+  releaseStart(): void;
   /** The colour "random" gives the creator (default White). */
   randomGives(color: Color): void;
   /** The window is closed during the game: Rust holds it and asks the window (online-close-requested). */
@@ -309,6 +312,7 @@ export function installOnlineMock(
   let joinOutcome: JoinOutcome = "invitation";
   let invitation: { setup: RoomSetup; you: Color } = { setup: SETUP_5_3, you: "black" };
   let randomColor: Color = "white";
+  let heldStart: (() => void) | null | undefined; // undefined: not held
   let latencyMs = 120;
   let skewMs = 0;
   const closeHandlers = new Set<() => void>();
@@ -701,16 +705,20 @@ export function installOnlineMock(
       count("accept");
       const g = check(id);
       const creatorColor = opposite(invitation.you);
-      startGame(g, {
-        role: "joiner",
-        setup: { ...invitation.setup, creatorColor },
-        game: 1,
-        startedAt: relayNow(),
-        entries: [],
-        seq: { creator: 0, joiner: 0 },
-      });
-      emit(g, { type: "friend", here: true, lost: false, since: Date.now() });
-      emit(g, { type: "clock", offsetMs: skewMs, rttMs: latencyMs, upMs: latencyMs / 2 });
+      const start = () => {
+        startGame(g, {
+          role: "joiner",
+          setup: { ...invitation.setup, creatorColor },
+          game: 1,
+          startedAt: relayNow(),
+          entries: [],
+          seq: { creator: 0, joiner: 0 },
+        });
+        emit(g, { type: "friend", here: true, lost: false, since: Date.now() });
+        emit(g, { type: "clock", offsetMs: skewMs, rttMs: latencyMs, upMs: latencyMs / 2 });
+      };
+      if (heldStart === undefined) start();
+      else heldStart = start;
     },
 
     async send(id, message) {
@@ -951,6 +959,13 @@ export function installOnlineMock(
         setup: { timeControl: { minutes, increment }, creatorColor: opposite(color) },
         you: color,
       };
+    },
+    holdStart() {
+      heldStart = null;
+    },
+    releaseStart() {
+      heldStart?.();
+      heldStart = undefined;
     },
     randomGives(color) {
       randomColor = color;

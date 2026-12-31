@@ -465,6 +465,92 @@ describe("a game that is not saved", () => {
   });
 });
 
+describe("closed while Android installs", () => {
+  /** An update that Android has (`percent`: 100, or 101 once it asks), its window closed. */
+  async function closedAt(percent: number) {
+    const phone = android();
+    renderWithMantine(<PhoneUpdate />);
+    act(() => void updatePhone());
+    await waitFor(() => expect(phone.installs).toHaveLength(1));
+    act(() => phone.installs[0]?.percent(percent));
+    fireEvent.click(await screen.findByRole("button", { name: "Close" }));
+    await closed();
+    return phone;
+  }
+  const nothing = async () => {
+    await act(async () => {});
+    expect(screen.queryByRole("dialog")).toBeNull();
+  };
+
+  it("a friend who joins a waiting code still takes the update back, and nothing is shown", async () => {
+    const { backend, hooks } = installOnlineMock(new URLSearchParams());
+    setOnlineBackend(backend);
+    const online = useOnlineStore.getState();
+    await online.createGame({ timeControl: { minutes: 5, increment: 3 }, color: "white" });
+    await waitFor(() => expect(useOnlineStore.getState().create.step).toBe("waiting"));
+    online.keepWaiting();
+    const { calls, installs, stopped } = await closedAt(100);
+    expect(calls).toEqual(["check", "install"]);
+    await act(async () => hooks.friendJoins());
+    await nothing();
+    await act(async () => installs[0]?.fail("cancelled"));
+    await nothing();
+    expect(calls).toEqual(["check", "install", "cancel"]);
+    expect(stopped()).toEqual([0]);
+  });
+
+  it("a save that fails takes it back too, and Update starts a new one", async () => {
+    const { calls, installs, stopped } = await closedAt(100);
+    act(() => useOnlineSaves.setState({ unsaved: 1 }));
+    await nothing();
+    await act(async () => installs[0]?.fail("cancelled"));
+    await nothing();
+    expect(calls).toEqual(["check", "install", "cancel"]);
+    act(() => void updatePhone());
+    await sees(UNSAVED);
+    act(() => useOnlineSaves.setState({ unsaved: 0 }));
+    fireEvent.click(await screen.findByRole("button", { name: "Update" }));
+    await waitFor(() => expect(installs).toHaveLength(2));
+    act(() => installs[1]?.percent(3));
+    await sees(/^Downloading, 3%/);
+    expect(stopped()).toEqual([0]);
+  });
+
+  it("Android's refusal is not shown any more", async () => {
+    const { calls, installs } = await closedAt(100);
+    await act(async () => installs[0]?.fail("failed"));
+    await nothing();
+    expect(calls).toEqual(["check", "install"]);
+  });
+
+  it("Update pressed again takes back the one before: nobody watches over that one any more", async () => {
+    const { installs, stopped } = await closedAt(100);
+    act(() => void updatePhone());
+    await sees("Looking for the newest version…");
+    await waitFor(() => expect(installs).toHaveLength(2));
+    expect(stopped()).toEqual([0]);
+  });
+
+  it("closed at Android's question: the answer to it decides", async () => {
+    const { calls, installs } = await closedAt(101);
+    act(() => useOnlineSaves.setState({ unsaved: 1 }));
+    await nothing();
+    act(() => useOnlineSaves.setState({ unsaved: 0 }));
+    act(() => void updatePhone());
+    await waitFor(() => expect(installs).toHaveLength(2));
+    expect(calls).toEqual(["check", "install", "check", "install"]);
+  });
+
+  it("a question that comes after Close decides as well", async () => {
+    const { calls, installs } = await closedAt(100);
+    act(() => installs[0]?.percent(101));
+    await nothing();
+    act(() => useOnlineSaves.setState({ unsaved: 1 }));
+    await nothing();
+    expect(calls).toEqual(["check", "install"]);
+  });
+});
+
 describe("an old copy that wants to go online", () => {
   function openDialog(gate: () => Promise<object>, backend: OnlineBackend = nativeOnline) {
     setOnlineBackend({ ...backend, gate: gate as never });

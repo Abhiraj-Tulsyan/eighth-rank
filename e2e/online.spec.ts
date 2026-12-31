@@ -306,6 +306,26 @@ test.describe("joining a game", () => {
     ]);
   });
 
+  test("between Join and the board the window stays: Escape and X never lose the game", async ({ page }) => {
+    await openApp(page);
+    const dialog = await openOnline(page);
+    const close = dialog.locator(".mantine-Modal-close");
+    await dialog.getByText("Join a game", { exact: true }).click();
+    await dialog.getByRole("textbox", { name: "Game code" }).fill("03RJ-0XDW-T5HA");
+    await dialog.getByRole("button", { name: "Find the game" }).click();
+    await expect(dialog.getByTestId("online-invitation")).toBeVisible();
+    await expect(close).toBeVisible();
+    await friend(page, "holdStart");
+    await dialog.getByTestId("online-join").click();
+    await expect(close).toHaveCount(0);
+    await page.keyboard.press("Escape");
+    await friend(page, "releaseStart");
+    await expect(dialog).toBeHidden();
+    await expect(page.getByTestId("board")).toHaveAttribute("data-orientation", "black");
+    await expect(status(page)).toContainText("Your friend's move");
+    expect((await calls(page)).leave).toBeUndefined();
+  });
+
   test("every message when a code cannot be used (§10)", async ({ page }) => {
     await openApp(page);
     const dialog = await openOnline(page);

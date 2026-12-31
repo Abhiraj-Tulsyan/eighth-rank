@@ -97,7 +97,8 @@ by `scripts/android-emulators.sh`, which then prints what the phone did.
 
 `pnpm smoke <app>` starts the built app on a new folder, kills it, starts it
 again, starts a second copy beside it (which must not open), and closes and
-opens it at once. Then it removes the folder. Linux keeps the data under
+opens it at once. Then it removes the folder; when a step failed, it first stops the
+copies that are still open, and their Stockfish ends with them. Linux keeps the data under
 `XDG_DATA_HOME`, so the app's normal way of finding its folder is tested too; Windows and macOS use the app's own switch
 `EIGHTH_RANK_DATA_DIR` (Windows finds its folder through a system call that
 ignores `APPDATA`), and on Windows `WEBVIEW2_USER_DATA_FOLDER` moves WebView2's

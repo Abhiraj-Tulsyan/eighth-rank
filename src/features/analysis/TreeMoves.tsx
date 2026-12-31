@@ -49,9 +49,9 @@ function useMoveViewport(selection: string | readonly string[], horizontal = fal
     const putBack = () => {
       const el = viewport.current;
       if (!el) return;
-      // A line that got longer is moved back to its end by the browser itself: no hand did.
+      // A line that got longer, or whole, is moved back to its end by the browser itself: no hand did.
       const end = el.scrollWidth - el.clientWidth;
-      const atNewEnd = end > 0 && el.scrollLeft < left.current && el.scrollLeft >= end - 1;
+      const atNewEnd = el.scrollLeft < left.current && Math.abs(el.scrollLeft - end) <= 1;
       if (atNewEnd || el.scrollLeft === left.current) show();
     };
     putBack();
