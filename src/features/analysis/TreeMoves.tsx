@@ -47,7 +47,12 @@ function useMoveViewport(selection: string | readonly string[], horizontal = fal
   useEffect(() => {
     if (!horizontal) return;
     const putBack = () => {
-      if (viewport.current?.scrollLeft === left.current) show();
+      const el = viewport.current;
+      if (!el) return;
+      // A line that got longer is moved back to its end by the browser itself: no hand did.
+      const end = el.scrollWidth - el.clientWidth;
+      const atNewEnd = end > 0 && el.scrollLeft < left.current && el.scrollLeft >= end - 1;
+      if (atNewEnd || el.scrollLeft === left.current) show();
     };
     putBack();
     window.addEventListener("resize", putBack); // the phone was turned
