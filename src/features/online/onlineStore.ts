@@ -217,6 +217,13 @@ export interface Session {
   friendBoard: { plies: number; board: string } | null;
   /** The game's end as it was when it became final (`endKey`); null before. */
   finalEnd: string | null;
+  /**
+   * The game was found at the start, or Rust started its task again: what the next log brings is old, and
+   * no news (news.ts).
+   */
+  catchingUp: boolean;
+  /** The end that log had already (`endKey`): no news either when it is confirmed later. */
+  oldEnd: string | null;
 }
 
 /** A code on the screen waiting for its friend (Done in the dialog): no game yet. */
@@ -616,6 +623,8 @@ function newSession(game: number, role: Seat, you: Color, room: RoomSetup, onlin
     chat: newChat(),
     friendBoard: null,
     finalEnd: null,
+    catchingUp: false,
+    oldEnd: null,
   };
   return markTurn(session);
 }
@@ -756,6 +765,7 @@ function withLog(
   const friendFrames = entries.filter((e) => !e.mine).length;
   const heard = friendFrames > session.friendFrames;
   const read = { ...session, log, settled, horizon };
+  const now = stampedState(read);
   const next = markTurn({
     ...read,
     unstamped,
@@ -765,6 +775,8 @@ function withLog(
     friendFrames,
     chat: chatWithLog(session.chat, session.game, entries, inView),
     finalEnd: confirmedEnd(read, session.finalEnd),
+    catchingUp: false,
+    oldEnd: session.catchingUp && now.end && !before.end ? endKey(now) : session.oldEnd,
   });
   // A flag that waited for confirmation, gone: a move had reached the relay in time.
   const cancelled = before.end !== null && before.proof !== null && stampedState(next).end === null;
@@ -1348,7 +1360,9 @@ export const useOnlineStore = create<OnlineStore>()((set, get) => {
         set({ dropped: get().dropped + 1 });
         return;
       }
-      if (life > board.life) patch(game, () => ({ life }));
+      // The first event of a game found at the start (life 0 until then), or of its task started again.
+      if (life > board.life)
+        patch(game, ({ session }) => ({ life, session: session && { ...session, catchingUp: true } }));
       handle(game, event);
     },
 

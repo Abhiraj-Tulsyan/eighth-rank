@@ -12,6 +12,7 @@ import { endMessage } from "./messages";
 import { onlineOverText } from "./OnlineGame";
 import {
   type Board,
+  endKey,
   inProgress,
   isFinal,
   type Session,
@@ -46,9 +47,9 @@ export function newsOf(before: Board, now: Board): News | null {
   const [old, s] = [before.session, now.session];
   if (!s) return null;
   if (!old) return before.waiting ? "joined" : null;
-  // A game found at the start of the app comes with all its moves at once: they are old.
-  if (old.log.length === 0 && s.log.length > 1) return null;
-  if (inProgress(old) && !inProgress(s) && !endedByYou(s)) return "over";
+  if (old.catchingUp) return null;
+  const over = inProgress(old) && !inProgress(s) && s.oldEnd !== endKey(stampedState(s));
+  if (over && !endedByYou(s)) return "over";
   const offer = offered(s);
   if (offer && offer !== offered(old)) return offer;
   return yourMove(now) && !yourMove(before) ? "move" : null;

@@ -24,10 +24,11 @@ import { installOnlineMock, type OnlineHooks } from "@/test/e2e/onlineMock";
 import { oneBoard } from "@/test/onlineOneBoard";
 import { renderApp, renderWithMantine } from "@/test/render";
 import { nativeOnline, type OnlineBackend, setOnlineBackend } from "./backend";
+import { boardOfFen } from "./board";
 import { callOf, useCallStore } from "./callStore";
 import { PhoneBoards, summarize } from "./OnlineBoards";
 import { OnlineGameView } from "./OnlineGame";
-import { type Board, setMonotonicClock, useOnlineStore } from "./onlineStore";
+import { type Board, setMonotonicClock, useOnlineStore, yourMove } from "./onlineStore";
 
 let hooks: OnlineHooks;
 let backend: OnlineBackend;
@@ -2402,6 +2403,28 @@ describe("the boards (docs/online-multi-game-plan.md §15)", () => {
     await friendDoes(() => hooks.friendMove("d2d4"));
     expect(chimes()).toBe(1);
     expect(played).toContain("move");
+  });
+
+  it("no chime for what a game brings that Rust started again from its file", async () => {
+    const played: string[] = [];
+    setAudioBackend({ play: async (sound) => void played.push(sound.kind) });
+    await openApp();
+    await board("black");
+    await board("black");
+    const game = hooks.ids()[0] as string;
+    const message = {
+      type: "move",
+      ply: 0,
+      uci: "e2e4",
+      thinkMs: 0,
+      board: boardOfFen("rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1"),
+    } as const;
+    const entries = [{ mine: false, seq: 1, stamp: Date.now(), delivered: true, message }];
+    const event = { type: "log", game: 1, entries, settled: true, horizon: null, friendBoard: null } as const;
+    const { take, boards } = useOnlineStore.getState();
+    await friendDoes(() => take({ game, life: 2, event }, boards[game]?.flow as number));
+    expect(yourMove(useOnlineStore.getState().boards[game])).toBe(true);
+    expect(played).not.toContain("chime");
   });
 
   it("no microphone and speaker button in the call row: they are chosen in Settings, Voice", async () => {

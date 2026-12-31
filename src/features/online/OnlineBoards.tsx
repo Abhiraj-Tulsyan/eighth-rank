@@ -339,7 +339,8 @@ function NewBoard({ compact = false }: { compact?: boolean }) {
 /**
  * A soft chime when the friend moves on a board that is not the main one (the
  * main board plays its own move sounds). One move at a time: a board catching
- * up on several (it reconnected) is quiet.
+ * up on several (it reconnected) is quiet, and so are the old moves of a game
+ * found at the start.
  */
 function useChime(): void {
   useEffect(() => {
@@ -349,7 +350,7 @@ function useChime(): void {
       if (!b || !s) return null;
       const before = heard.get(b.id);
       const now = {
-        game: s.game,
+        game: s.catchingUp ? 0 : s.game,
         moves: s.log.filter((e) => e.sender !== s.role && e.body.type === "move").length,
       };
       heard.set(b.id, now);
