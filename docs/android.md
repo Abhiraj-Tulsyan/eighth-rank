@@ -126,8 +126,8 @@ online game, a call (also one with your voice off), a session or a game whose cl
 first; if a friend joins a waiting code during the download, the download stops. Android closes the
 app for an update, so nothing is downloaded while a game is being saved, and a game that could not
 be saved must be saved first (**Retry save**). The window keeps looking for both while Android
-installs without a question, and takes the update back; once Android asks, the user's answer
-decides. **Cancel** stops the download too. It names the update it stops (the window gives each a
+installs without a question, also once the user closed the window then, and takes the update back;
+once Android asks, the user's answer decides. **Cancel** stops the download too. It names the update it stops (the window gives each a
 number), so it counts also when it arrives before the download began, and never stops an update
 started after it. A Cancel in the very instant Android gets the file takes it back from Android
 (`Cancellation`). The APK is written straight into the installer, so a stopped or refused one leaves

@@ -31,7 +31,11 @@ type Step =
   | { kind: "unsaved" }
   | { kind: "failed"; reason: string; busy?: boolean; github?: boolean };
 
-export const usePhoneUpdate = create<{ step: Step | null }>()(() => ({ step: null }));
+/** `hidden`: closed while Android installs. The update goes on, and nothing of it is shown any more. */
+export const usePhoneUpdate = create<{ step: Step | null; hidden: boolean }>()(() => ({
+  step: null,
+  hidden: false,
+}));
 
 /** Android's part has begun with these, so this copy is not from Google Play (android.rs). */
 const REASONS: Record<string, string> = {
@@ -54,16 +58,19 @@ function inTheWay(): Step | null {
   return unsavedGame() ? { kind: "unsaved" } : null;
 }
 
-/** The update whose messages count, by its number: none once it is over, closed or cancelled. */
+/** The update that is watched, by its number: none once it is over, cancelled, or closed at Android's question. */
 let run: number | null = null;
 let lastRun = 0;
 onTestReset(() => {
   run = null;
   lastRun = 0;
-  usePhoneUpdate.setState({ step: null });
+  usePhoneUpdate.setState({ step: null, hidden: false });
 });
 /** Update, from Settings, Online and Sessions. Google Play copies get their page, others the APK from GitHub. */
 export async function updatePhone() {
+  // One that Android still installs, its window closed: only the new one is watched from here on.
+  if (usePhoneUpdate.getState().hidden) cancel();
+  usePhoneUpdate.setState({ hidden: false });
   // Never a number used before, also when the window was loaded again (Rust keeps the cancelled ones).
   const mine = Math.max(Date.now(), lastRun + 1);
   run = lastRun = mine;
@@ -119,18 +126,24 @@ export async function updatePhone() {
     if (mine === run) run = null;
   }
 }
-function close() {
+function end() {
   run = null;
   usePhoneUpdate.setState({ step: null });
 }
+function close() {
+  const { step } = usePhoneUpdate.getState();
+  // Android installs without a question: what gets in the way must still stop it (`watch`).
+  if (step?.kind === "installing" && !step.asks) usePhoneUpdate.setState({ hidden: true });
+  else end();
+}
 function cancel() {
   const id = run;
-  close();
+  end();
   if (id !== null) cancelUpdate(id);
 }
 
 export function PhoneUpdate() {
-  const step = usePhoneUpdate((s) => s.step);
+  const step = usePhoneUpdate((s) => (s.hidden ? null : s.step));
   return (
     <Modal
       opened={step !== null}
