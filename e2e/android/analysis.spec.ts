@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test";
+import { expect, type Page, test } from "@playwright/test";
 import { clickMove } from "../helpers";
 import { open, PHONES, problems } from "./phone";
 
@@ -27,6 +27,10 @@ for (const [width, height] of PHONES)
     await again.click();
     await expect(page.getByRole("dialog")).toHaveCount(0);
   });
+
+/** The browser has drawn the page at its new size. */
+const twoFrames = (page: Page) =>
+  page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
 
 // The Closed Ruy Lopez, ten moves each: longer than the line of moves on any phone.
 const RUY_LOPEZ =
@@ -57,6 +61,36 @@ test("the move on the board stays in the line of moves when the marks come (#174
     [712, 360],
   ] as const) {
     await page.setViewportSize({ width, height });
+    await expect(shown).toBeInViewport({ ratio: 1 });
+  }
+  // Scrolled back to the first moves by hand: turning leaves it there.
+  const first = page.locator("[data-node]").first();
+  await first.evaluate((el) => el.closest("section")?.parentElement?.scrollTo(0, 0));
+  await page.setViewportSize({ width: 360, height: 640 });
+  await twoFrames(page);
+  await expect(first).toBeInViewport({ ratio: 1 });
+  await expect(shown).not.toBeInViewport();
+});
+
+test("a short line of moves too: whole when the phone is held sideways, longer upright", async ({ page }) => {
+  await page.setViewportSize({ width: 712, height: 360 });
+  await open(page);
+  await page.getByRole("button", { name: "Analysis", exact: true }).click();
+  for (const [i, move] of RUY_LOPEZ.split(" ").slice(0, 6).entries()) {
+    await clickMove(page, move.slice(0, 2), move.slice(2));
+    await expect(page.locator("[data-node]")).toHaveCount(i + 1);
+    await expect(page.getByTestId("move-quality")).toHaveCount(i + 1);
+  }
+  const shown = page.locator("[data-node][data-current]");
+  for (const [width, height] of [
+    [712, 360],
+    [360, 712],
+    [712, 360],
+    [360, 712],
+    [712, 360],
+  ] as const) {
+    await page.setViewportSize({ width, height });
+    await twoFrames(page);
     await expect(shown).toBeInViewport({ ratio: 1 });
   }
 });
