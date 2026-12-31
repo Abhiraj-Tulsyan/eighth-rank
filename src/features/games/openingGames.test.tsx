@@ -6,8 +6,12 @@
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
+import { AndroidApp } from "@/android/AndroidApp";
+import { goBack } from "@/android/back";
 import { SavedGames } from "@/android/SavedGames";
 import type { EngineConnection } from "@/engine/engineService";
+import { useAnalysisBoard } from "@/features/analysis/analysisBoard";
+import { mainLineGame, newTree, playLine, ROOT } from "@/features/analysis/tree";
 import { timeLeft } from "@/features/game/clock";
 import { useGameStore } from "@/features/game/gameStore";
 import { setOnlineBackend } from "@/features/online/backend";
@@ -368,7 +372,116 @@ describe("Games, open while a game is saved", () => {
   });
 });
 
+describe("a list that is changed while a game is read", () => {
+  const change = {
+    "another search": () => fireEvent.change(screen.getByRole("searchbox"), { target: { value: "x" } }),
+    "another filter": () => fireEvent.click(screen.getByRole("button", { name: "Online" })),
+  };
+  it.each([
+    ["another search", "continue"],
+    ["another filter", "continue"],
+    ["another search", "analyse"],
+    ["another filter", "analyse"],
+  ] as const)(
+    "phone, %s: the game to %s does not open, and the list says what it does",
+    async (how, what) => {
+      const [read, search] = [held<GameRecord>(), held<GameSummary[]>()];
+      const analyse = what === "analyse";
+      const row = { ...timed, source: analyse ? "chesscom" : null } as typeof timed;
+      let first = true;
+      mockCommands({
+        gamesList: () => {
+          if (!first) return search.wait();
+          first = false;
+          return [row];
+        },
+        gamesGet: read.wait,
+      });
+      const onOpen = vi.fn();
+      renderWithMantine(
+        <SavedGames onOpen={onOpen} onSettings={() => {}} start={analyse ? "chesscom" : "friend"} />,
+      );
+      await userEvent.click(await screen.findByRole("button", { name: /White vs Black/ }));
+      await waitFor(() => expect(read.asked()).toBe(true));
+      change[how]();
+      await waitFor(() => expect(search.asked()).toBe(true));
+      await read.answer(row);
+      await act(later);
+      expect(onOpen).not.toHaveBeenCalled();
+      expect(game()).toMatchObject({ savedId: null, clock: null });
+      // The new list is still being read: nobody knows yet that it is empty.
+      const none = /^(No matching games\.|Your online games will appear here\.)$/;
+      const spins = () => document.querySelector(".mantine-Loader-root");
+      expect(screen.queryByText(none)).toBeNull();
+      expect(spins()).not.toBeNull();
+      await search.answer([]);
+      expect(await screen.findByText(none)).toBeInTheDocument();
+      expect(spins()).toBeNull();
+    },
+  );
+
+  it("phone: the new list can be used before the game asked for in the old one is read", async () => {
+    const read = held<GameRecord>();
+    mockCommands({ gamesList: () => [timed], gamesGet: read.wait });
+    renderWithMantine(<SavedGames onOpen={() => {}} onSettings={() => {}} start="friend" />);
+    await userEvent.click(await screen.findByRole("button", { name: /White vs Black/ }));
+    await waitFor(() => expect(read.asked()).toBe(true));
+    change["another filter"]();
+    await waitFor(() => expect(screen.getByRole("button", { name: /White vs Black/ })).toBeEnabled());
+  });
+
+  it("computer, another search: the game does not open", async () => {
+    const read = held<GameRecord>();
+    const { router } = app({ gamesGet: read.wait });
+    await press("Continue");
+    await waitFor(() => expect(read.asked()).toBe(true));
+    fireEvent.change(screen.getByRole("textbox", { name: "Search your games" }), { target: { value: "x" } });
+    await read.answer(timed);
+    await act(later);
+    expect(router.state.location.pathname).toBe("/games");
+    expect(game()).toMatchObject({ savedId: null, clock: null });
+  });
+});
+
 describe("the phone's Games", () => {
+  it("asks before a game takes the place of your own moves in Analysis, over the window it is pressed in", async () => {
+    mockCommands({
+      settingsGetAll: () => [],
+      enginesList: () => [],
+      gamesList: () => [timed],
+      gamesGet: () => timed,
+    });
+    renderWithMantine(<AndroidApp />);
+    await press("Games");
+    useAnalysisBoard.getState().load(playLine(newTree(), ROOT, ["c2c4"]).tree);
+    const analysed = () => mainLineGame(useAnalysisBoard.getState().tree).moves.map((m) => m.san);
+    const onTab = (name: string) =>
+      expect(screen.getByRole("button", { name })).toHaveAttribute("aria-current", "page");
+    await press("Saved game actions");
+    await press("Analyse");
+    const question = await screen.findByRole("dialog", { name: "Replace your analysis?" });
+    await waitFor(() => expect(question).toHaveStyle({ opacity: 1 }));
+    // The last window in the page is the one on top, and the one Android's Back closes (back.ts).
+    expect(screen.getAllByRole("dialog").at(-1)).toBe(question);
+    goBack();
+    await waitFor(() => expect(question).not.toBeInTheDocument());
+    onTab("Games");
+    expect(analysed()).toEqual(["c4"]);
+    const actions = screen.getByRole("dialog", { name: "Game actions" });
+    // The list can be used again after a no.
+    expect(screen.getByRole("button", { name: "Saved game actions" })).toBeEnabled();
+    await userEvent.click(within(actions).getByRole("button", { name: "Analyse" }));
+    await press("Replace");
+    onTab("Analysis");
+    expect(analysed()).toEqual(["e4"]);
+    // Not changed since: the next one opens at once.
+    await press("Games");
+    await press("Saved game actions");
+    await press("Analyse");
+    await waitFor(() => onTab("Analysis"));
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
   it.each([
     ["a game to continue", false],
     ["a game to analyse", true],

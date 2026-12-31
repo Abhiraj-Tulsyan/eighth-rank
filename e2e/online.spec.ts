@@ -1010,6 +1010,36 @@ test.describe("debugging and the rest of the app", () => {
     }
   });
 
+  test("Analyse on the result card asks before it takes the place of your own moves (#185)", async ({
+    page,
+  }) => {
+    await openApp(page);
+    const menu = page.getByRole("navigation", { name: "Main" });
+    const list = page.locator('[aria-label="Moves"]');
+    await menu.getByText("Analysis").click();
+    await clickMove(page, "d2", "d4");
+    await expect(list).toContainText("d4");
+    await menu.getByText("Play").click();
+    await createAndStart(page);
+    await play(page, "e2", "e4");
+    await friend(page, "friendResigns");
+    const analyse = page.getByTestId("game-over").getByRole("button", { name: "Analyse" });
+    const question = page.getByRole("dialog", { name: "Replace your analysis?" });
+    await analyse.click();
+    await question.getByRole("button", { name: "Cancel" }).click();
+    await expect(question).toHaveCount(0);
+    await expect(analyse).toBeVisible();
+    await menu.getByText("Analysis").click();
+    await expect(list).toContainText("d4");
+    await expect(list).not.toContainText("e4");
+    await menu.getByText("Online").click();
+    await analyse.click();
+    await question.getByRole("button", { name: "Replace" }).click();
+    await expect(page.getByRole("heading", { name: "Analysis" })).toBeVisible();
+    await expect(list).toContainText("e4");
+    await expect(list).not.toContainText("d4");
+  });
+
   test("Games: the game as You against Friend, marked Online, analysed but not continued there", async ({
     page,
   }) => {

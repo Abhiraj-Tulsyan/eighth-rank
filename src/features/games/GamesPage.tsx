@@ -20,6 +20,7 @@ import { IconChartLine, IconCopy, IconPlayerPlay, IconSearch, IconTrash } from "
 import { useLocation, useNavigate } from "@tanstack/react-router";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
+import { replaceAnalysis } from "@/features/analysis/openInAnalysis";
 import { ChesscomSyncBar } from "@/features/imports/ChesscomSyncBar";
 import { chesscomDetails, outcomeFor } from "@/features/imports/chesscomGames";
 import { timeControlLabel, useChesscomStore } from "@/features/imports/chesscomStore";
@@ -213,6 +214,12 @@ function GamesList({
   // Games was left while Continue reads the game: the board, and the page shown, stay as they are.
   useEffect(() => stopOpening, []);
 
+  // Another search changes the list under the game chosen in it: that one is not wanted any more.
+  const find = (text: string) => {
+    stopOpening();
+    setSearch(text);
+  };
+
   const open = async (summary: GameSummary) => {
     try {
       if (await openSavedGame(summary.id)) await navigate({ to: "/" });
@@ -261,11 +268,11 @@ function GamesList({
             leftSection={<IconSearch size={16} />}
             rightSection={
               search !== "" && (
-                <CloseButton size="sm" aria-label="Clear the search" onClick={() => setSearch("")} />
+                <CloseButton size="sm" aria-label="Clear the search" onClick={() => find("")} />
               )
             }
             value={search}
-            onChange={(e) => setSearch(e.currentTarget.value)}
+            onChange={(e) => find(e.currentTarget.value)}
             maxLength={100}
             maw={380}
             data-testid="games-search"
@@ -453,7 +460,11 @@ function GamesList({
                             size="compact-xs"
                             variant="default"
                             leftSection={<IconChartLine size={12} />}
-                            onClick={() => void navigate({ to: "/analysis", search: { game: g.id } })}
+                            onClick={() =>
+                              replaceAnalysis(
+                                () => void navigate({ to: "/analysis", search: { game: g.id } }),
+                              )
+                            }
                             aria-label={`Analyse the game ${g.white} vs ${g.black}`}
                           >
                             Analyse

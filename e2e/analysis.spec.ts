@@ -155,6 +155,41 @@ test.describe("analysis board", () => {
     await expect.poll(() => treeText(page)).toBe("1. e4 a5");
   });
 
+  test("a game from Games asks before it takes the place of your own moves (#185)", async ({ page }) => {
+    await openAnalysis(page);
+    await move(page, "d2", "d4", "d4");
+    const menu = page.getByRole("navigation", { name: "Main" });
+    await menu.getByText("Play").click();
+    await page.getByRole("button", { name: "Play a friend here" }).click();
+    await page.getByRole("button", { name: "Start game" }).click();
+    await playMoves(page, [["e2", "e4"]]);
+    const analyse = page.getByRole("button", { name: /^Analyse the game/ });
+    const question = page.getByRole("dialog", { name: "Replace your analysis?" });
+    await menu.getByText("Games").click();
+    await analyse.click();
+    await expect(question).toContainText("This removes all the moves on the Analysis board.");
+    await expect(question.getByRole("button", { name: "Cancel" })).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(question).toHaveCount(0);
+    await expect(page.getByRole("heading", { name: "Games" })).toBeVisible();
+    await menu.getByText("Analysis").click();
+    expect(await treeText(page)).toBe("1. d4");
+
+    await menu.getByText("Games").click();
+    await analyse.click();
+    await question.getByRole("button", { name: "Replace" }).click();
+    await expect.poll(() => treeText(page)).toBe("1. e4");
+    await expect(page).toHaveURL(/#\/analysis$/);
+
+    // Not changed since: nothing to lose.
+    await page.getByRole("button", { name: "Last move" }).click();
+    await menu.getByText("Games").click();
+    await analyse.click();
+    await expect(page.getByRole("heading", { name: "Analysis" })).toBeVisible();
+    await expect(current(page)).toHaveCount(0); // opened again, at its start
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+  });
+
   test("the settings menu stays open while changing the eval bar, lines and depth", async ({ page }) => {
     await openAnalysis(page);
     await page.getByRole("button", { name: "Analysis settings" }).click();

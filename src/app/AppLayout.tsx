@@ -17,6 +17,7 @@ import {
 import { Link, useLinkProps, useRouterState } from "@tanstack/react-router";
 import { type ReactNode, useEffect, useId, useRef } from "react";
 import logoUrl from "@/assets/logo.svg";
+import { ReplaceAnalysisQuestion } from "@/features/analysis/Question";
 import { VoiceOffer } from "@/features/blindfold/VoiceOffer";
 import { ErrorBoundary } from "@/features/errors/ErrorBoundary";
 import { ErrorReportDialog } from "@/features/errors/ErrorReportDialog";
@@ -287,6 +288,7 @@ export function AppLayout({ children }: { children: ReactNode }) {
       <UpdateDialog />
       <OnlineCloseConfirm />
       <OnlineNews pathname={pathname} />
+      <ReplaceAnalysisQuestion key={pathname} />
       <TestErrorHooks />
 
       <AppShell.Footer>

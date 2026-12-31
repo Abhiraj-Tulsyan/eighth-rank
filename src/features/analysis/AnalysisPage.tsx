@@ -55,9 +55,11 @@ import { EngineLines } from "./EngineLines";
 import { EngineSettingsFields, MoveFeedbackSwitch, useMoveFeedback } from "./EngineSettings";
 import { EvalBar } from "./EvalBar";
 import { type MoveQuality, moveKey, QUALITY_LABEL } from "./moveQuality";
+import { loadInAnalysis } from "./openInAnalysis";
 import { parsePosition } from "./parsePosition";
+import { useQuestion } from "./Question";
 import { TreeMoves } from "./TreeMoves";
-import { continuation, gameAt, movesTo, newTree, node, ROOT, treeFromGame } from "./tree";
+import { continuation, gameAt, movesTo, newTree, node, ROOT } from "./tree";
 
 const ROLE_LETTER: Record<Role, string> = {
   queen: "q",
@@ -67,46 +69,6 @@ const ROLE_LETTER: Record<Role, string> = {
   king: "",
   pawn: "",
 };
-
-interface Question {
-  title: string;
-  text: string;
-  /** The button that goes on with it. */
-  yes: string;
-  act(): void;
-}
-
-/** Asks before moves are thrown away. The focus is on Cancel: Enter keeps them. */
-export function useQuestion() {
-  const [open, setOpen] = useState(false);
-  const [question, setQuestion] = useState<Question | null>(null);
-  const close = () => setOpen(false);
-  return {
-    ask(next: Question) {
-      setQuestion(next);
-      setOpen(true);
-    },
-    dialog: (
-      <Modal opened={open} onClose={close} title={question?.title} centered size="xs">
-        <Text size="sm">{question?.text}</Text>
-        <Group justify="flex-end" mt="md">
-          <Button variant="default" data-autofocus onClick={close}>
-            Cancel
-          </Button>
-          <Button
-            color="red"
-            onClick={() => {
-              close();
-              question?.act();
-            }}
-          >
-            {question?.yes}
-          </Button>
-        </Group>
-      </Modal>
-    ),
-  };
-}
 
 function AnalysisSettings({ phone }: { phone: boolean }) {
   const settings = useSettingsStore((s) => s.settings);
@@ -252,7 +214,7 @@ export function AnalysisBoardPage({
   const judgeLine = [...shown, ...continuation(tree, current).map((id) => node(tree, id).move?.uci ?? "")];
   useEngineHelp(true, node(tree, ROOT).fen, shown, here.fen, undefined, undefined, judgeLine);
 
-  // "Analyse" from the Games page: open that game, then drop it from the address.
+  // "Analyse" from the Games page, which asked already: open that game, then drop it from the address.
   useEffect(() => {
     if (!gameId) return;
     let cancelled = false;
@@ -260,7 +222,7 @@ export function AnalysisBoardPage({
       try {
         const loaded = fromRecord(await commands.gamesGet(gameId));
         if (cancelled) return;
-        board.load(treeFromGame(loaded.game), loaded.playerColor);
+        loadInAnalysis(loaded.game, 0, loaded.playerColor);
         setLoadError(null);
       } catch (err) {
         if (!cancelled)
@@ -272,7 +234,7 @@ export function AnalysisBoardPage({
     return () => {
       cancelled = true;
     };
-  }, [gameId, clearGame, board.load]);
+  }, [gameId, clearGame]);
 
   // Sounds for moves on the analysis board (the line being looked at).
   const shownGame = useMemo(() => gameAt(tree, current), [tree, current]);

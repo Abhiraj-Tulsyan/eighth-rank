@@ -23,13 +23,13 @@ import { useEffect, useMemo, useState } from "react";
 import { RetrySave } from "@/app/AppProviders";
 import { useAppStore } from "@/app/appStore";
 import logoUrl from "@/assets/logo.svg";
-import { useQuestion } from "@/features/analysis/AnalysisPage";
 import { hintReady, useAnalysisStore, useEngineHelp } from "@/features/analysis/analysis";
 import { EngineLines } from "@/features/analysis/EngineLines";
 import { EngineSettingsFields, useMoveFeedback } from "@/features/analysis/EngineSettings";
 import { EvalBar, evalBarState } from "@/features/analysis/EvalBar";
 import { badgeMoveIndex, judgeGame, positionKey, QUALITY_LABEL } from "@/features/analysis/moveQuality";
-import { AnalysisTab, loadInAnalysis, ownMovesInAnalysis } from "@/features/analysis/openInAnalysis";
+import { AnalysisTab, useOpenInAnalysis } from "@/features/analysis/openInAnalysis";
+import { ReplaceAnalysisQuestion } from "@/features/analysis/Question";
 import { mainLineGame, newTree, playLine, ROOT } from "@/features/analysis/tree";
 import { BlindfoldMoves } from "@/features/blindfold/BlindfoldMoves";
 import { useBlindfoldStore } from "@/features/blindfold/blindfold";
@@ -176,6 +176,7 @@ function OnlineChoice({ enter }: { enter: (go: () => void) => void }) {
 
 function Play({ analyse }: { analyse: () => void }) {
   const board = useOnlineStore((s) => (onlineEnabled && boardsShown(s) && s.main ? s.boards[s.main] : null));
+  const openInAnalysis = useOpenInAnalysis();
   const [joining, setJoining] = useState(false);
   const phase = useClassroom((s) => s.phase);
   // An invitation can return to a hidden game from the idle join form.
@@ -197,10 +198,7 @@ function Play({ analyse }: { analyse: () => void }) {
           key={board.id}
           id={board.id}
           tile={false}
-          openInAnalysis={(...args) => {
-            loadInAnalysis(...args);
-            analyse();
-          }}
+          openInAnalysis={openInAnalysis}
         />
       ) : (
         <WaitingBoard board={board} header={<PhoneBoards />} />
@@ -279,7 +277,7 @@ function LocalBoard({ analyse, join }: { analyse: () => void; join: () => void }
     null,
   );
   const [resultClosed, closeResult] = useClosedResult(game);
-  const question = useQuestion();
+  const openInAnalysis = useOpenInAnalysis();
   const computer = store.mode === "vs_engine";
   const friend = store.mode === "vs_friend";
   const practice = !computer && !friend;
@@ -378,13 +376,7 @@ function LocalBoard({ analyse, join }: { analyse: () => void; join: () => void }
     const played = branch?.game ?? game;
     // Nothing to analyse on an empty board: Analysis opens as you left it.
     if (!played.moves.length) return analyse();
-    const act = () => {
-      loadInAnalysis(played, shown.ply, store.orientation);
-      analyse();
-    };
-    if (!ownMovesInAnalysis()) return act();
-    const text = "This removes all the moves on the Analysis board.";
-    question.ask({ title: "Replace your analysis?", text, yes: "Replace", act });
+    openInAnalysis(played, shown.ply, store.orientation);
   }
   const canHint = visibleComputer && canMove && !store.thinking && !outcome;
   const step = canHint ? analysis.hintStep : 0;
@@ -752,7 +744,6 @@ function LocalBoard({ analyse, join }: { analyse: () => void; join: () => void }
           }
         />
       </PhoneBoard>
-      {question.dialog}
       <Modal
         opened={confirmHome}
         onClose={() => setConfirmHome(false)}
@@ -919,6 +910,7 @@ function LocalBoard({ analyse, join }: { analyse: () => void; join: () => void }
 export function AndroidApp() {
   const ask = useFamily((s) => s.age === null);
   const [page, setPage] = useState<Page>("Play");
+  const analyse = () => setPage("Analysis");
   // Settings' "Your Chess.com games" opens Games on the Chess.com games.
   const [gamesStart, setGamesStart] = useState<"computer" | "chesscom">("computer");
   const [reminder, setReminder] = useState<Awaited<ReturnType<typeof reminderOnLaunch>>>(null);
@@ -988,37 +980,32 @@ export function AndroidApp() {
           {onlineEnabled && <OnlineDialog phone onUpdate={updatePhone} />}
           <PhoneUpdate />
           <main data-android-page={page.toLowerCase()}>
-            <ErrorBoundary resetKey={page}>
-              {page === "Play" && <Play analyse={() => setPage("Analysis")} />}
-              {page === "Analysis" && <PhoneAnalysis />}
-              {page === "Settings" && (
-                <PhoneSettings
-                  available={updateAvailable}
-                  showChesscomGames={() => {
-                    setGamesStart("chesscom");
-                    setPage("Games");
-                  }}
-                />
-              )}
-              {page === "Learn" && (
-                <AnalysisTab.Provider value={() => setPage("Analysis")}>
-                  <PhoneLearn />
-                </AnalysisTab.Provider>
-              )}
-              {page === "Puzzles" && (
-                <AnalysisTab.Provider value={() => setPage("Analysis")}>
-                  <PuzzlesPage phone />
-                </AnalysisTab.Provider>
-              )}
-              {page === "Games" && (
-                <SavedGames
-                  onOpen={(analysis) => setPage(analysis ? "Analysis" : "Play")}
-                  onSettings={() => setPage("Settings")}
-                  start={gamesStart}
-                />
-              )}
-            </ErrorBoundary>
+            <AnalysisTab.Provider value={analyse}>
+              <ErrorBoundary resetKey={page}>
+                {page === "Play" && <Play analyse={analyse} />}
+                {page === "Analysis" && <PhoneAnalysis />}
+                {page === "Settings" && (
+                  <PhoneSettings
+                    available={updateAvailable}
+                    showChesscomGames={() => {
+                      setGamesStart("chesscom");
+                      setPage("Games");
+                    }}
+                  />
+                )}
+                {page === "Learn" && <PhoneLearn />}
+                {page === "Puzzles" && <PuzzlesPage phone />}
+                {page === "Games" && (
+                  <SavedGames
+                    onOpen={(analysis) => setPage(analysis ? "Analysis" : "Play")}
+                    onSettings={() => setPage("Settings")}
+                    start={gamesStart}
+                  />
+                )}
+              </ErrorBoundary>
+            </AnalysisTab.Provider>
           </main>
+          <ReplaceAnalysisQuestion key={page} />
           <nav aria-label="Main">
             {pages.map(([name, Icon]) => (
               <button
