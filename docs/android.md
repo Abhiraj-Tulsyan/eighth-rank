@@ -10,9 +10,9 @@ Windows, macOS or Linux. Android students can switch boards, play an
 assigned colour, solve puzzles and follow published scores. A student's
 individual attempts, mistakes, hints and time remain private to the teacher.
 
-## One Android app for both downloads
+## One Android app for all downloads
 
-The direct APK and Google Play bundle use the same source revision, package ID,
+The direct APK, Google Play bundle and F-Droid APK use the same source revision, package ID,
 version, version code and features. Keep product decisions in the common Android
 app. Packaging, signing and the installation or update mechanism can differ.
 
@@ -51,6 +51,24 @@ For parental-control tests, install the same `pnpm android:local` APK on
 both disposable emulators. Build the local voice service as described below
 and run `node scripts/android-family.mjs`. The test clears both profiles,
 checks both age paths and uses a local relay for invitations and calls.
+
+## F-Droid packaging
+
+Keep the direct APK and Play bundle from the first command under separate filenames before the
+F-Droid build. The second build reuses the same APK output path. Use the same clean revision.
+Set the Gradle property for this command only.
+
+```sh
+ORG_GRADLE_PROJECT_eighthRankFdroid=true pnpm tauri android build --apk --target aarch64 x86_64 --ci
+python3 scripts/check-android.py --packages DIRECT_APK PLAY_AAB BUNDLETOOL_JAR --fdroid FDROID_APK
+```
+
+Both store builds omit installer permissions and installer code. F-Droid opens the package page at
+https://f-droid.org/packages/org.eighthrank.chess/ even when installed by a different client. Store
+builds still use the shared version check for online compatibility. A lagging store may temporarily
+block new connections. Check the publication schedule before making an update mandatory.
+Never put Play upload keys or direct APK signing credentials into F-Droid build jobs.
+The F-Droid repository submission and signing arrangements are separate from this local check.
 
 ## Shared code
 
@@ -119,7 +137,7 @@ failed. Offline play stays available. Settings checks the same GitHub release.
 
 ## Updating
 
-**Update** opens the Google Play page for a copy that came from Google Play. Every other copy
+**Update** opens the corresponding listing for Google Play and F-Droid builds. The direct APK
 downloads the release's APK (`8th.Rank_VERSION_android.apk`, about 200 MB) and hands it to Android's
 own installer (`UpdatesPlugin.kt`). The user decides when: nothing downloads by itself, and an
 online game, a call (also one with your voice off), a session or a game whose clock runs must end

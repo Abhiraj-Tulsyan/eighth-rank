@@ -180,7 +180,7 @@ def check_libraries(direct, play):
             print(f'PASS {name} is the universal Stockfish:', ', '.join(STOCKFISH_LEVELS[abi][1]))
 
 
-def check_packages(apk, bundle, bundletool):
+def check_packages(apk, bundle, bundletool, fdroid=None):
     direct_manifest = subprocess.check_output(['apkanalyzer', 'manifest', 'print', apk])
     play_manifest = subprocess.check_output(['java', '-jar', bundletool, 'dump', 'manifest', '--bundle=' + bundle])
     config = json.loads((MAIN.parents[4] / 'tauri.conf.json').read_text())
@@ -200,13 +200,29 @@ def check_packages(apk, bundle, bundletool):
         check_maia(play, 'base/', *maia)
         print('PASS One shared Maia model with its licence', hashlib.sha256(maia[0]).hexdigest())
         check_libraries(direct, play)
+        if fdroid:
+            manifest = ET.fromstring(subprocess.check_output(['apkanalyzer', 'manifest', 'print', fdroid]))
+            check_metadata(direct_manifest, manifest, config)
+            with ZipFile(fdroid) as store:
+                check_update('F-Droid APK', manifest, store, False)
+                marker = b'distribution:fdroid'
+                for archive, expected in ((direct, False), (play, False), (store, True)):
+                    if any(marker in archive.read(f) for f in archive.namelist() if f.endswith('.dex')) != expected:
+                        raise ValueError('Only the F-Droid APK should select the F-Droid delivery route')
+                check_puzzles(store, '', source)
+                check_maia(store, '', *maia)
+                check_libraries(store, play)
+                print('PASS F-Droid delivery, shared content and identical native libraries')
 
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--packages', nargs=3, metavar=('APK', 'AAB', 'BUNDLETOOL'))
+    parser.add_argument('--fdroid', metavar='FDROID_APK')
     args = parser.parse_args()
+    if args.fdroid and not args.packages:
+        parser.error('--fdroid requires --packages')
     check_backup(MAIN)
     print('PASS Android cloud backup and device transfer exclusions')
     if args.packages:
-        check_packages(*args.packages)
+        check_packages(*args.packages, fdroid=args.fdroid)
