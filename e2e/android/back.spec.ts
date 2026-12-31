@@ -1,7 +1,7 @@
 import type { Locator, Page } from "@playwright/test";
 import { expect, TEST_ERROR_MARKER, test } from "../fixtures";
 import { clickMove } from "../helpers";
-import { box, friend, type Name, onlineGame, onTab, open, play, press, tab } from "./phone";
+import { box, friend, marked, type Name, onlineGame, onTab, open, play, press, tab } from "./phone";
 
 /**
  * Android's Back (#171, src/android/back.ts): it closes the window on top, else goes one step up, else
@@ -337,6 +337,28 @@ test("an online game: its windows and menus close, and Back never leaves the gam
   expect(await page.evaluate(() => window.__eighthRankE2e?.online.sent().map((m) => m.type))).toEqual([
     "move",
   ]);
+});
+
+test("between Join and the board of an online game, Back waits: the game is never lost", async ({ page }) => {
+  await open(page, [], "./?online=none");
+  await page.getByTestId("online-open").click();
+  const dialog = box(page, "Play a friend online");
+  await dialog.getByText("Join a game", { exact: true }).click();
+  await dialog.getByTestId("online-code-input").fill("03RJ-0XDW-T5HA");
+  await dialog.getByTestId("online-find").click();
+  await expect(dialog.getByTestId("online-invitation")).toBeVisible();
+  await friend(page, "holdStart");
+  await dialog.getByTestId("online-join").click();
+  await expect(dialog.getByTestId("online-join")).toBeDisabled();
+  await back(page);
+  await friend(page, "releaseStart");
+  await expect(dialog).toHaveCount(0);
+  await expect(page.getByTestId("board")).toHaveAttribute("data-orientation", "black");
+  await friend(page, "friendMove", "e2e4");
+  await marked(page);
+  expect(await leftApp(page)).toBe(0);
+  const calls = await page.evaluate(() => window.__eighthRankE2e?.online.calls());
+  expect(calls?.leave ?? 0).toBe(0);
 });
 
 test("a saved online game: its question closes, and the game is kept", async ({ page }) => {

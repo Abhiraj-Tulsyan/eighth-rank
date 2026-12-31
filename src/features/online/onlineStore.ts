@@ -1176,6 +1176,8 @@ export const useOnlineStore = create<OnlineStore>()((set, get) => {
 
     closeDialog() {
       const { create, join } = get();
+      // Join was pressed: the game has begun, and its board or a failure comes at once.
+      if (join.step === "starting") return;
       // Closing gives up a code that is waiting, or an invitation not yet taken.
       const waiting = create.step === "creating" || create.step === "waiting";
       const joining = join.step === "connecting" || join.step === "invitation";

@@ -219,6 +219,23 @@ describe("joining a game", () => {
     expect(store().join).toEqual({ step: "form", error: null });
   });
 
+  it("cannot be closed between Join and the board: the game has begun", async () => {
+    store().openDialog();
+    await settle(40);
+    await store().joinGame("03RJ-0XDW-T5HA");
+    await settle();
+    hooks.holdStart();
+    await store().acceptJoin();
+    store().closeDialog();
+    expect(store()).toMatchObject({ dialogOpen: true, join: { step: "starting" } });
+    hooks.releaseStart();
+    await settle();
+    expect(store().dialogOpen).toBe(false);
+    expect(session()).toMatchObject({ game: 1, role: "joiner", you: "black" });
+    expect(useOnlineStore.getState().main).toBe(hooks.ids()[0]);
+    expect(hooks.calls().leave).toBeUndefined();
+  });
+
   it("says why a code cannot be used", async () => {
     hooks.nextJoin("busy");
     await store().joinGame("03RJ-0XDW-T5HA");
@@ -256,6 +273,8 @@ describe("joining a game", () => {
     expect(store().join).toEqual({ step: "failed", code: "03RJ-0XDW-T5HA", message: "online: gone" });
     await store().acceptJoin(); // nothing to accept now
     expect(store().join.step).toBe("failed");
+    store().closeDialog();
+    expect(store().join).toEqual({ step: "form", error: null });
   });
 
   it("says when the relay could not be reached, and Retry tries the same code again", async () => {
