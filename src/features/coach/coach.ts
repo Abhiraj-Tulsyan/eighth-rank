@@ -472,6 +472,24 @@ function hangingSentence(f: Facts): CoachExplanation | null {
   const tookValue = took === undefined ? 0 : PIECE_VALUE[f.pos.board.getRole(took) as Role];
   // A queen that took a knight and goes: what the line loses then says nothing about another piece.
   const movedIsLost = tookValue > 1 && (seeSquare(f.after, f.move.to)?.gain ?? 0) > tookValue;
+  // Told here, by the one move that takes it: what comes after may win other things, or never come to rest.
+  if (
+    movedIsLost &&
+    reply &&
+    replyTakes === f.move.to &&
+    !missedMore(f) &&
+    (outcomes(f).ours?.net ?? 0) < 0
+  ) {
+    const [lostRole, won] = [f.after.board.getRole(f.move.to), f.pos.board.getRole(took as Square)];
+    return explanation(
+      sentence("losesLater", {
+        opponent: colorName(f.them),
+        line: lineText(f.after, [reply]),
+        lost: `${lostRole} on ${makeSquare(f.move.to)}`,
+        won: won as Role,
+      }),
+    );
+  }
   const candidates: { square: Square; role: Role; capture: NormalMove }[] = [];
   for (const square of f.after.board[f.us]) {
     const role = f.after.board.getRole(square);
@@ -511,6 +529,9 @@ function freePieceSentence(f: Facts): CoachExplanation | null {
   const takes = capturedSquare(f.pos, best);
   if (takes === undefined) return null;
   const role = f.pos.board.getRole(takes) as Role;
+  // The move loses more than that piece: this is the reason, when it can be told (10).
+  const lost = -(outcomes(f).ours?.net ?? 0);
+  if (lost > PIECE_VALUE[role] && !missedMore(f) && losesLaterSentence(f)) return null;
   const ourTakes = capturedSquare(f.pos, f.move);
   if (ourTakes === takes) return null; // we took it too (with another piece)
   const after = played(f.pos, best);
