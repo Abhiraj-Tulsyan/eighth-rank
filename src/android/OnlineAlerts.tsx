@@ -82,14 +82,15 @@ export function OnlineAlerts({ playing, openPlay }: { playing: boolean; openPlay
     const timer = window.setTimeout(() => setNotice(null), 4500);
     return () => window.clearTimeout(timer);
   }, [notice, call]);
-  const news = !call && notice && notice.kind !== "invite" && notice.kind !== "message" ? notice.kind : null;
-  // You went to its board: seen, so it does not come back when you leave the board again.
-  const seen = news !== null && id === shown;
+  const told = notice && notice.kind !== "invite" && notice.kind !== "message" ? notice.kind : null;
+  const news = call ? null : told;
+  // You went to its board, also while another one rings: seen, so it does not come back later.
+  const seen = told !== null && notice?.id === shown;
   useEffect(() => {
     if (seen) setNotice(null);
   }, [seen]);
 
-  if (!ready || seen || !id || !board || (inClass && news !== "joined")) return null;
+  if (!ready || (seen && !call) || !id || !board || (inClass && news !== "joined")) return null;
   if (call ? !board.session || board.session.ended : !notice || !stillTrue(notice, board, reading))
     return null;
 

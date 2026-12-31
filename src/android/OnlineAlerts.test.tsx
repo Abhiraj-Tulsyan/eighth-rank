@@ -45,13 +45,13 @@ async function move(from: string, to: string) {
   await act(async () => void store().tryMove(store().main as string, from as never, to as never));
   await wait(10);
 }
-const show = (playing: boolean) =>
-  renderWithMantine(
-    <>
-      {playing && <PhoneBoards />}
-      <OnlineAlerts playing={playing} openPlay={() => {}} />
-    </>,
-  );
+const phone = (playing: boolean) => (
+  <>
+    {playing && <PhoneBoards />}
+    <OnlineAlerts playing={playing} openPlay={() => {}} />
+  </>
+);
+const show = (playing: boolean) => renderWithMantine(phone(playing));
 
 it("a move takes the place of 'joined', not of a draw offer that is open", async () => {
   await code("black");
@@ -86,6 +86,30 @@ it("a call covers a notice, whose time starts when the call is over; an offer go
   await friend(() => hooks.friendCalls());
   await friend(() => hooks.friendOffersRematch());
   await friend(() => hooks.friendLeaves());
+  await friend(() => hooks.friendHangsUp());
+  expect(alert()).toBeNull();
+});
+
+it("a notice seen on its own board while another board rings is not said again", async () => {
+  await code("white");
+  await friend(() => hooks.friendJoins());
+  await move("e2", "e4");
+  await code("white");
+  await friend(() => hooks.friendJoins());
+  const [first, second] = store().order as [string, string];
+  const { rerender } = show(false);
+  hooks.select(1);
+  await friend(() => hooks.friendResigns());
+  expect(alert()).toBe("You won! Your friend resigned · 1-0Board 1");
+  hooks.select(2);
+  await friend(() => hooks.friendCalls());
+  act(() => store().show(first));
+  rerender(phone(true));
+  await wait(1_000);
+  expect(alert()).toBe("Friend is callingBoard 2");
+  act(() => store().show(second));
+  await wait(10);
+  expect(alert()).toBeNull();
   await friend(() => hooks.friendHangsUp());
   expect(alert()).toBeNull();
 });

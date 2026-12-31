@@ -111,7 +111,9 @@ test("the move on the board stays in the line of moves when the marks come (#174
   await expect(shown).not.toBeInViewport();
 });
 
-test("a short line of moves too: whole when the phone is held sideways, longer upright", async ({ page }) => {
+test("a short line of moves too: whole on an upright phone, not when it is held sideways", async ({
+  page,
+}) => {
   await page.setViewportSize({ width: 712, height: 360 });
   await open(page);
   await page.getByRole("button", { name: "Analysis", exact: true }).click();
