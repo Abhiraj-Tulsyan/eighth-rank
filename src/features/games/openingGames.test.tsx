@@ -441,6 +441,21 @@ describe("a list that is changed while a game is read", () => {
     expect(router.state.location.pathname).toBe("/games");
     expect(game()).toMatchObject({ savedId: null, clock: null });
   });
+
+  it("computer, another game to analyse: the first does not open under the question", async () => {
+    useAnalysisBoard.getState().load(playLine(newTree(), ROOT, ["c2c4"]).tree);
+    const read = held<GameRecord>();
+    const { router } = app({ gamesList: () => [timed, untimed], gamesGet: read.wait });
+    await userEvent.click((await screen.findAllByRole("button", { name: "Continue" }))[0] as HTMLElement);
+    await waitFor(() => expect(read.asked()).toBe(true));
+    await userEvent.click(screen.getAllByRole("button", { name: /^Analyse the game/ })[1] as HTMLElement);
+    await screen.findByRole("dialog", { name: "Replace your analysis?" });
+    await read.answer(timed);
+    await act(later);
+    expect(router.state.location.pathname).toBe("/games");
+    expect(game()).toMatchObject({ savedId: null, clock: null });
+    expect(screen.getByRole("dialog", { name: "Replace your analysis?" })).toBeInTheDocument();
+  });
 });
 
 describe("the phone's Games", () => {

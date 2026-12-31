@@ -460,11 +460,13 @@ function GamesList({
                             size="compact-xs"
                             variant="default"
                             leftSection={<IconChartLine size={12} />}
-                            onClick={() =>
+                            onClick={() => {
+                              // The question keeps Games open: a game that Continue still reads stays away.
+                              stopOpening();
                               replaceAnalysis(
                                 () => void navigate({ to: "/analysis", search: { game: g.id } }),
-                              )
-                            }
+                              );
+                            }}
                             aria-label={`Analyse the game ${g.white} vs ${g.black}`}
                           >
                             Analyse
