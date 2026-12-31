@@ -1,5 +1,13 @@
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it, onTestFinished, vi } from "vitest";
@@ -44,7 +52,8 @@ it.skipIf(process.platform === "win32")(
   "a step that fails leaves no copy of the app and no Stockfish running",
   { timeout: 60_000 },
   async () => {
-    const dir = mkdtempSync(join(tmpdir(), "eighth-rank-smoke-test-"));
+    // The folder as `ps` shows it: on macOS the temp folder is a link.
+    const dir = realpathSync(mkdtempSync(join(tmpdir(), "eighth-rank-smoke-test-")));
     onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
     const app = join(dir, "eighth-rank");
     writeFileSync(app, APP, { mode: 0o755 });

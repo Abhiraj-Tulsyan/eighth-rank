@@ -18,7 +18,8 @@ All notable changes are listed here. The format follows
   rating shown is honest. Levels 2 and 3 are easier than before, levels 4 to 6 are harder.
 - Every board in Learn can be turned round, and an opening for Black is shown from Black's side.
 - Puzzles remembers the level, phase and theme you chose last.
-- Analysis asks before your moves are lost: with Delete, and with New board.
+- Analysis asks before your own moves are lost: with Delete, with New board, and when you analyse
+  another game.
 - On Android, Back closes a window or goes one step up. Before, it closed the whole app.
 - When you are on another page, 8th Rank tells you when your friend online joins, moves, offers a
   draw or leaves, also with only one game.
@@ -31,11 +32,13 @@ All notable changes are listed here. The format follows
 - Starting 8th Rank a second time says that it is already open. Before, two copies could write over
   each other's games.
 - Games: a deleted game no longer comes back at the next start, the list shows a result as soon as a
-  game ends, and the buttons of every game stay in view in a small window.
+  game ends, the buttons of every game stay in view in a small window, and a game you tapped no
+  longer opens after you changed the list.
 - An update no longer closes 8th Rank while you play a game without a clock. When an update fails,
   8th Rank says why, and an update that only waits for a restart is not downloaded again.
 - On Android, Cancel stops an update until the last moment, and an update that was cut off leaves
   nothing on the phone.
+- On Android, an update that installs after you closed its window waits again when a game begins.
 - The board: the numbers 8, 6, 4 and 2 can be read, and in a small window every letter stands under
   its own file.
 - Promotion with the keyboard: Enter takes the queen, and the arrow keys go to the other pieces.
@@ -47,6 +50,8 @@ All notable changes are listed here. The format follows
   shown move in view, and Games counts whole moves.
 - Online: a chat message right after a rematch is no longer lost, and when your friend's connection
   dies just before their time runs out, you win on time sooner.
+- Online: the Join window stays until the board is there. Before, closing it in that moment left your
+  friend in a game that you could not see.
 - Closing 8th Rank no longer says that you can come back to an online game you left, or to a game
   that nobody has joined yet.
 - Sessions: the buttons beside a notice, such as Group chat and Leave session, can be pressed while
