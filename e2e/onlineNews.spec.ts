@@ -14,6 +14,7 @@ const friend = (page: Page, hook: string, ...args: unknown[]) =>
     },
     [hook, args] as const,
   );
+/** Ask for a list, `[words]`: a notice that has just been replaced is still on the page while it goes. */
 const notices = (page: Page) => page.locator(".mantine-Notification-root");
 const played = (page: Page, kind: string) =>
   page.evaluate((k) => window.__eighthRankE2e?.soundsPlayed().filter((s) => s.kind === k).length, kind);
@@ -28,7 +29,7 @@ async function play(page: Page, from: string, to: string) {
 
 /** One notice is shown: it says `words`, and `chimes` were heard so far. */
 async function says(page: Page, words: string | RegExp, chimes: number) {
-  await expect(notices(page)).toHaveText(words);
+  await expect(notices(page)).toHaveText([words]);
   expect(await played(page, "chime")).toBe(chimes);
 }
 
@@ -76,7 +77,7 @@ test("from another page: joined, your move, a draw offer, a call, the result, a 
   await expect(notices(page)).toHaveCount(0, { timeout: 2_000 });
   await goTo(page, "Analysis");
   await friend(page, "friendCalls");
-  await expect(notices(page)).toHaveText("Asha is calling");
+  await expect(notices(page)).toHaveText(["Asha is calling"]);
   expect(await played(page, "ring")).toBe(1);
   await notices(page).getByRole("button", { name: "Asha is calling" }).click();
   await expect(notices(page)).toHaveCount(0);
@@ -109,7 +110,7 @@ async function awayFromGame(page: Page) {
 test("a call that ends before you answer takes its notice with it", async ({ page }) => {
   await awayFromGame(page);
   await friend(page, "friendCalls");
-  await expect(notices(page)).toHaveText("Friend is calling");
+  await expect(notices(page)).toHaveText(["Friend is calling"]);
   await friend(page, "friendHangsUp");
   await expect(notices(page)).toHaveCount(0);
 });
@@ -118,13 +119,13 @@ test("a second notice has its own four seconds", async ({ page }) => {
   await page.clock.install();
   await awayFromGame(page);
   await friend(page, "friendMove", "e7e5");
-  await expect(notices(page)).toHaveText("Your move against your friend");
+  await expect(notices(page)).toHaveText(["Your move against your friend"]);
   await page.clock.runFor(3_000);
   await friend(page, "friendResigns");
-  await expect(notices(page)).toHaveText(/^You won!/);
+  await expect(notices(page)).toHaveText([/^You won!/]);
   // The first one's time is over now, not the second one's.
   await page.clock.runFor(3_000);
-  await expect(notices(page)).toHaveText(/^You won!/);
+  await expect(notices(page)).toHaveText([/^You won!/]);
   await page.clock.runFor(2_000);
   await expect(notices(page)).toHaveCount(0);
 });
@@ -132,10 +133,10 @@ test("a second notice has its own four seconds", async ({ page }) => {
 test("a draw offer still open is not hidden by the friend's move", async ({ page }) => {
   await awayFromGame(page);
   await friend(page, "friendOffersDraw");
-  await expect(notices(page)).toHaveText("Your friend offers a draw");
+  await expect(notices(page)).toHaveText(["Your friend offers a draw"]);
   await friend(page, "friendMove", "e7e5");
   await expect(page.getByTestId("nav-online-your-move")).toHaveCount(1);
-  await expect(notices(page)).toHaveText("Your friend offers a draw");
+  await expect(notices(page)).toHaveText(["Your friend offers a draw"]);
 });
 
 test("with the boards on the screen a friend who joins another one is told, without a sound", async ({
