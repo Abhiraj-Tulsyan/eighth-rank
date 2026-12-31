@@ -268,7 +268,7 @@ now** opens it. On Windows the app closes and reopens by itself. Installed with 
   from Downloads cannot replace itself (the app tells you).
 - **Android:** the app from GitHub updates itself from version 0.9.9: press **Update**, and Android
   installs it (the first time it asks for your permission). The app from Google Play is updated by
-  Google Play.
+  Google Play. The F-Droid build opens its F-Droid page for updates.
 - **Coming from 0.1.0:** download the latest version once (above); after that, updates come
   from inside the app.
 - **Privacy:** the check fetches one file, `latest.json`, from GitHub's release page. Nothing
